@@ -16,6 +16,15 @@ import type { FirstPartySigner } from "./signer.js";
 const NULL_UUID = "00000000-0000-0000-0000-000000000000";
 const MAX_PACKAGE_NAME_LENGTH = 512;
 const MAX_ERROR_BODY_BYTES = 2048;
+/** Largest successful answer read for a single-package query or a publish. */
+const MAX_QUERY_BODY_BYTES = 1024 * 1024;
+/** Largest successful answer read for a batch query. */
+const MAX_BATCH_BODY_BYTES = 10 * 1024 * 1024;
+const MIN_TRUST_LEVEL = 0;
+const MAX_TRUST_LEVEL = 4;
+/** Trust scores arrive as a 0-1 fraction or on a 0-100 scale; both are accepted. */
+const MIN_TRUST_SCORE = 0;
+const MAX_TRUST_SCORE = 100;
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 
 function validatePackageName(name: string): void {
@@ -42,7 +51,10 @@ export interface RegistryClientOptions {
    * Format: `<cli-name>/<cli-version>`, e.g. `ai-trust/0.3.1`.
    */
   userAgent: string;
-  /** Per-request timeout in ms. Default: 10000. */
+  /**
+   * Time limit in ms for a whole call: the wait for headers and the reading of
+   * the body together. Default: 10000.
+   */
   timeoutMs?: number;
   /** Enable in-memory TTL cache on read methods. Default: true. */
   cache?: boolean;
@@ -122,7 +134,11 @@ export class RegistryClient {
     if (type) params.set("type", type);
 
     const url = `${this.baseUrl}/api/v1/trust/query?${params.toString()}`;
-    const data = await this.request<TrustAnswer>(url, { method: "GET" }, name);
+    const data = await this.request(url, { method: "GET" }, {
+      maxBytes: MAX_QUERY_BODY_BYTES,
+      validate: (value, status) => validateTrustAnswer(value, "answer", status),
+      packageNameForNotFound: name,
+    });
     data.found = !!data.packageId && data.packageId !== NULL_UUID;
 
     this.trustCache?.set(cacheKey, data);
@@ -141,16 +157,27 @@ export class RegistryClient {
     if (hit) return hit;
 
     const url = `${this.baseUrl}/api/v1/trust/batch`;
-    const raw = await this.request<RawBatchResponse>(url, {
-      method: "POST",
-      body: JSON.stringify({ packages }),
-      headers: { "Content-Type": "application/json" },
-    });
+    const raw = await this.request(
+      url,
+      {
+        method: "POST",
+        body: JSON.stringify({ packages }),
+        headers: { "Content-Type": "application/json" },
+      },
+      { maxBytes: MAX_BATCH_BODY_BYTES, validate: validateRawBatch },
+    );
 
     for (const r of raw.results) {
       r.found = !!r.packageId && r.packageId !== NULL_UUID;
     }
     const found = raw.results.filter((r) => r.found).length;
+    if (raw.total < found) {
+      throw new RegistryApiError(
+        `Registry returned an unexpected answer: batch total ${raw.total} is less than the ${found} packages found`,
+        "invalid_response",
+        200,
+      );
+    }
     const response: BatchResponse = {
       results: raw.results,
       meta: {
@@ -197,52 +224,78 @@ export class RegistryClient {
       }
     }
     const url = `${this.baseUrl}/api/v1/trust/publish`;
-    const response = await this.request<PublishResponse>(url, {
-      method: "POST",
-      body: JSON.stringify(body),
-      headers: { "Content-Type": "application/json" },
-    });
+    const response = await this.request(
+      url,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+      },
+      { maxBytes: MAX_QUERY_BODY_BYTES, validate: validatePublish },
+    );
     return { ...response, signing };
   }
 
   private async request<T>(
     url: string,
     init: RequestInit,
-    packageNameForNotFound?: string,
+    options: RequestOptions<T>,
   ): Promise<T> {
+    // One time limit for the whole call: the wait for headers and the reading
+    // of the body both race the same deadline, so a server that sends headers
+    // and then stalls still ends in a `timeout` error.
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-
-    let response: Response;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(timeoutError(this.timeoutMs));
+        controller.abort();
+      }, this.timeoutMs);
+    });
+    deadline.catch(() => {});
     try {
-      response = await this.fetchImpl(url, {
-        ...init,
-        signal: controller.signal,
-        headers: {
-          Accept: "application/json",
-          "User-Agent": this.userAgent,
-          ...(init.headers ?? {}),
-        },
-      });
-    } catch (err) {
-      const isAbort =
-        err instanceof Error &&
-        (err.name === "AbortError" || err.name === "TimeoutError");
-      throw new RegistryApiError(
-        isAbort
-          ? `Registry request timed out after ${this.timeoutMs}ms`
-          : `Registry network error: ${err instanceof Error ? err.message : String(err)}`,
-        isAbort ? "timeout" : "network",
-      );
+      return await this.send(url, init, options, controller.signal, deadline);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async send<T>(
+    url: string,
+    init: RequestInit,
+    options: RequestOptions<T>,
+    signal: AbortSignal,
+    deadline: Promise<never>,
+  ): Promise<T> {
+    let response: Response;
+    try {
+      response = await within(
+        this.fetchImpl(url, {
+          ...init,
+          signal,
+          headers: {
+            Accept: "application/json",
+            "User-Agent": this.userAgent,
+            ...(init.headers ?? {}),
+          },
+        }),
+        deadline,
+      );
+    } catch (err) {
+      if (err instanceof RegistryApiError) throw err;
+      if (isAbortError(err)) throw timeoutError(this.timeoutMs);
+      throw new RegistryApiError(
+        `Registry network error: ${err instanceof Error ? err.message : String(err)}`,
+        "network",
+      );
+    }
 
     if (!response.ok) {
-      if (response.status === 404 && packageNameForNotFound) {
-        throw new PackageNotFoundError(packageNameForNotFound);
+      if (response.status === 404 && options.packageNameForNotFound) {
+        discardBody(response);
+        throw new PackageNotFoundError(options.packageNameForNotFound);
       }
-      const body = await safeText(response);
+      const body = await safeText(response, deadline);
       throw new RegistryApiError(
         `Registry API returned ${response.status}`,
         classifyHttpStatus(response.status),
@@ -251,21 +304,164 @@ export class RegistryClient {
       );
     }
 
-    try {
-      return (await response.json()) as T;
-    } catch (err) {
-      throw new RegistryApiError(
-        `Registry returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-        "invalid_response",
-        response.status,
-      );
+    let data: unknown;
+    const stream = bodyStream(response);
+    if (stream) {
+      let read: CappedRead;
+      try {
+        read = await readCapped(stream, options.maxBytes, deadline);
+      } catch (err) {
+        if (err instanceof RegistryApiError) throw err;
+        if (isAbortError(err)) throw timeoutError(this.timeoutMs);
+        throw new RegistryApiError(
+          `Registry network error while reading the answer: ${err instanceof Error ? err.message : String(err)}`,
+          "network",
+          response.status,
+        );
+      }
+      if (read.truncated) {
+        throw new RegistryApiError(
+          `Registry answer exceeds the ${options.maxBytes}-byte limit`,
+          "invalid_response",
+          response.status,
+        );
+      }
+      try {
+        data = JSON.parse(new TextDecoder().decode(read.bytes));
+      } catch (err) {
+        throw invalidJson(err, response.status);
+      }
+    } else {
+      // Responses without a readable stream (hand-built fakes) fall back to json().
+      try {
+        data = await within(response.json() as Promise<unknown>, deadline);
+      } catch (err) {
+        if (err instanceof RegistryApiError) throw err;
+        throw invalidJson(err, response.status);
+      }
     }
+
+    return options.validate(data, response.status);
   }
 }
 
-async function safeText(response: Response): Promise<string | undefined> {
+interface RequestOptions<T> {
+  /** Largest body, in bytes, accepted for a successful answer. */
+  maxBytes: number;
+  /** Checks the parsed answer's shape; throws `invalid_response` on a mismatch. */
+  validate: (data: unknown, status: number) => T;
+  packageNameForNotFound?: string;
+}
+
+interface CappedRead {
+  bytes: Uint8Array;
+  /** True when the body had more than `maxBytes` bytes; `bytes` holds the first `maxBytes`. */
+  truncated: boolean;
+}
+
+function within<T>(promise: Promise<T>, deadline: Promise<never>): Promise<T> {
+  return Promise.race([promise, deadline]);
+}
+
+function timeoutError(timeoutMs: number): RegistryApiError {
+  return new RegistryApiError(
+    `Registry request timed out after ${timeoutMs}ms`,
+    "timeout",
+  );
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err.name === "AbortError" || err.name === "TimeoutError")
+  );
+}
+
+function invalidJson(err: unknown, status: number): RegistryApiError {
+  return new RegistryApiError(
+    `Registry returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    "invalid_response",
+    status,
+  );
+}
+
+function bodyStream(response: Response): ReadableStream<Uint8Array> | undefined {
+  const body = (response as { body?: unknown }).body;
+  if (
+    body &&
+    typeof body === "object" &&
+    typeof (body as ReadableStream).getReader === "function"
+  ) {
+    return body as ReadableStream<Uint8Array>;
+  }
+  return undefined;
+}
+
+function discardBody(response: Response): void {
+  const stream = bodyStream(response);
+  if (stream && !stream.locked) stream.cancel().catch(() => {});
+}
+
+/**
+ * Read at most `maxBytes` bytes of a body, stopping (and cancelling the
+ * stream) as soon as the limit is passed, so an oversized body is never held
+ * in memory whole.
+ */
+async function readCapped(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  deadline: Promise<never>,
+): Promise<CappedRead> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
   try {
-    const raw = await response.text();
+    for (;;) {
+      const { done, value } = await within(reader.read(), deadline);
+      if (done) break;
+      if (!value) continue;
+      const chunk: Uint8Array =
+        typeof value === "string" ? new TextEncoder().encode(value) : value;
+      if (total + chunk.byteLength > maxBytes) {
+        chunks.push(chunk.subarray(0, maxBytes - total));
+        total = maxBytes;
+        truncated = true;
+        break;
+      }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } catch (err) {
+    reader.cancel().catch(() => {});
+    throw err;
+  }
+  if (truncated) reader.cancel().catch(() => {});
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    bytes.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { bytes, truncated };
+}
+
+async function safeText(
+  response: Response,
+  deadline: Promise<never>,
+): Promise<string | undefined> {
+  try {
+    const stream = bodyStream(response);
+    if (stream) {
+      const { bytes, truncated } = await readCapped(
+        stream,
+        MAX_ERROR_BODY_BYTES,
+        deadline,
+      );
+      const text = new TextDecoder().decode(bytes);
+      return truncated ? text + "... [truncated]" : text;
+    }
+    const raw = await within(response.text(), deadline);
     if (raw.length > MAX_ERROR_BODY_BYTES) {
       return raw.slice(0, MAX_ERROR_BODY_BYTES) + "... [truncated]";
     }
@@ -273,6 +469,81 @@ async function safeText(response: Response): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function invalidShape(message: string, status: number): RegistryApiError {
+  return new RegistryApiError(
+    `Registry returned an unexpected answer: ${message}`,
+    "invalid_response",
+    status,
+  );
+}
+
+function validateTrustAnswer(
+  value: unknown,
+  where: string,
+  status: number,
+): TrustAnswer {
+  if (!isRecord(value)) {
+    throw invalidShape(`${where} is not an object`, status);
+  }
+  const { packageId, trustLevel, trustScore } = value;
+  if (packageId !== undefined && packageId !== null && typeof packageId !== "string") {
+    throw invalidShape(`${where}.packageId is not a string`, status);
+  }
+  if (trustLevel !== undefined && trustLevel !== null) {
+    if (
+      typeof trustLevel !== "number" ||
+      !Number.isInteger(trustLevel) ||
+      trustLevel < MIN_TRUST_LEVEL ||
+      trustLevel > MAX_TRUST_LEVEL
+    ) {
+      throw invalidShape(
+        `${where}.trustLevel is not an integer from ${MIN_TRUST_LEVEL} to ${MAX_TRUST_LEVEL}`,
+        status,
+      );
+    }
+  }
+  if (trustScore !== undefined && trustScore !== null) {
+    if (
+      typeof trustScore !== "number" ||
+      !Number.isFinite(trustScore) ||
+      trustScore < MIN_TRUST_SCORE ||
+      trustScore > MAX_TRUST_SCORE
+    ) {
+      throw invalidShape(
+        `${where}.trustScore is not a number from ${MIN_TRUST_SCORE} to ${MAX_TRUST_SCORE}`,
+        status,
+      );
+    }
+  }
+  return value as unknown as TrustAnswer;
+}
+
+function validateRawBatch(value: unknown, status: number): RawBatchResponse {
+  if (!isRecord(value)) {
+    throw invalidShape("batch answer is not an object", status);
+  }
+  if (!Array.isArray(value.results)) {
+    throw invalidShape("batch answer has no results array", status);
+  }
+  value.results.forEach((r, i) => validateTrustAnswer(r, `results[${i}]`, status));
+  const { total } = value;
+  if (typeof total !== "number" || !Number.isInteger(total) || total < 0) {
+    throw invalidShape("batch answer total is not a non-negative integer", status);
+  }
+  return value as unknown as RawBatchResponse;
+}
+
+function validatePublish(value: unknown, status: number): PublishResponse {
+  if (!isRecord(value)) {
+    throw invalidShape("publish answer is not an object", status);
+  }
+  return value as unknown as PublishResponse;
 }
 
 function canonicalBatchKey(packages: PackageQuery[]): string {
