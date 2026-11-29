@@ -368,3 +368,86 @@ describe('verify does not guess a scoped package is an MCP server', () => {
     expect(lines).toContain('Dependencies     1 risk');
   });
 });
+
+// A Blocked answer had no word and no next step, and a package the registry
+// lists but never scanned was shown as a red "0 / 100".
+describe('verify words the trust answer', () => {
+  const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
+
+  function registry(trustAnswer: Record<string, unknown>): void {
+    mockFetch.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/api/v1/trust/query') && u.includes('includeProfile')) {
+        return { ok: true, status: 200, json: async () => trustAnswer, text: async () => '' };
+      }
+      if (u.includes('/api/v1/trust/query')) {
+        return { ok: true, status: 200, json: async () => ({ contentVerification: { status: 'verified' } }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    });
+  }
+
+  async function run(format?: 'json'): Promise<{ exitCode: number; output: string }> {
+    vi.spyOn(_internals, 'resolvePackagePath').mockReturnValue({ mainFile: __filename, version: '0.7.2' });
+    return captureStdout(() => verify({
+      packageName: 'hackmyagent',
+      registryUrl: 'https://test-registry.example.com',
+      ci: true,
+      format,
+    }));
+  }
+
+  const base = { packageId: '11111111-1111-1111-1111-111111111111', name: 'hackmyagent', version: '0.7.2' };
+
+  it('shows Blocked beside its level, and the next step', async () => {
+    registry({ ...base, trustScore: 0.1, trustLevel: 0, verdict: 'blocked' });
+    const { output } = await run();
+    const lines = output.replace(STRIP_ANSI, '').split('\n').map(l => l.trim());
+    expect(lines).toContain('Trust Level      Blocked (level 0 of 4), do not use');
+    expect(lines).toContain('Next             opena2a check hackmyagent');
+  });
+
+  it('shows Warning beside its level, and the next step', async () => {
+    registry({ ...base, trustScore: 0.5, trustLevel: 1, verdict: 'warning' });
+    const { output } = await run();
+    const lines = output.replace(STRIP_ANSI, '').split('\n').map(l => l.trim());
+    expect(lines).toContain('Trust Level      Warning (level 1 of 4), review before use');
+    expect(lines).toContain('Next             opena2a check hackmyagent');
+  });
+
+  it('shows a listed, never-scanned package as not scanned, with no 0 / 100', async () => {
+    registry({ ...base, trustScore: 0, trustLevel: 2, verdict: 'listed', scanStatus: '' });
+    const { output } = await run();
+    const plain = output.replace(STRIP_ANSI, '');
+    expect(plain).toContain('not scanned');
+    expect(plain).not.toContain('0 / 100');
+    expect(plain.split('\n').map(l => l.trim())).toContain('Trust Score      Listed (level 2 of 4), not scanned');
+    expect(plain).not.toContain('Next ');
+  });
+
+  it('shows a scanned answer with its word and no next step', async () => {
+    registry({ ...base, trustScore: 0.9, trustLevel: 3, verdict: 'passed' });
+    const { output } = await run();
+    const lines = output.replace(STRIP_ANSI, '').split('\n').map(l => l.trim());
+    expect(lines).toContain('Trust Score      90 / 100 (scanned 0.7.2)');
+    expect(lines).toContain('Trust Level      Scanned (level 3 of 4)');
+    expect(output).not.toContain('opena2a check');
+  });
+
+  it('adds the level, its word, not-scanned and the next step to JSON, keeping trustScore', async () => {
+    registry({ ...base, trustScore: 0.1, trustLevel: 0, verdict: 'blocked' });
+    const blocked = JSON.parse((await run('json')).output).packages[0];
+    expect(blocked).toMatchObject({
+      trustScore: 0.1,
+      trustVerdict: 'blocked',
+      trustLevel: 0,
+      trustWord: 'Blocked',
+      notScanned: false,
+      nextStep: 'opena2a check hackmyagent',
+    });
+
+    registry({ ...base, trustScore: 0, trustLevel: 2, verdict: 'listed' });
+    const listed = JSON.parse((await run('json')).output).packages[0];
+    expect(listed).toMatchObject({ trustScore: 0, trustLevel: 2, trustWord: 'Listed', notScanned: true, nextStep: null });
+  });
+});

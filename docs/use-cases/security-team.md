@@ -147,9 +147,11 @@ The report is the same one Step 1 prints. What `--registry` changes is the `MCP 
 
 | What is known about the server | Label appended to its row |
 |---|---|
-| The registry has a record of it | `Trust: 92/100 \| 45 shared scans (unverified)` (the count is dropped when it is zero) |
+| The registry has a record of it | `Scanned (level 3 of 4) \| Trust: 92/100 \| 45 shared scans (unverified)` (the count is dropped when it is zero) |
 | No record, but a local scan ran | `Scanned: 95/100 \| 0 critical` |
-| Neither | `No trust data \| scan: opena2a detect --registry --auto-scan` |
+| Neither | `No trust data \| scan: opena2a detect --registry --auto-scan` (`Listed (level 2 of 4), not scanned` in place of `No trust data` when the registry lists it but never scanned it) |
+
+The level is shown as its word beside its number, worded as `opena2a check` words it. A Blocked answer (`Blocked (level 0 of 4), do not use`, in red) or a Warning one (`Warning (level 1 of 4), review before use`, in yellow) is followed by a line with the command that shows why: `Next: opena2a check <package>`.
 
 No capture of this command is pasted here: its output depends on what the live registry holds for your servers on the day you run it, and a frozen copy of that is exactly the kind of thing the rest of this page used to get wrong. Run it and read your own.
 

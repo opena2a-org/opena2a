@@ -6,6 +6,15 @@ import { bold, dim, green, yellow, red, cyan, gray } from '../util/colors.js';
 import { getVersion } from '../util/version.js';
 import { registryNameFor } from '../util/mcp-registry-name.js';
 import {
+  describeTrustAnswer,
+  loadTrustWords,
+  paintTrust,
+  trustNextStep,
+  trustNextStepLine,
+  type TrustAnswerView,
+  type TrustWords,
+} from '../util/trust-answer.js';
+import {
   findMcpIdentityFile,
   legacyMcpIdentityPath,
   mcpIdentityStoreDir,
@@ -192,10 +201,14 @@ interface TrustResult {
   registryName: string | null;
   trustLookup: TrustLookup;
   trustScore: number | null;
+  /** The registry's 0-4 level, when it answered with a record that gives one. */
+  trustLevel?: number;
+  /** The registry's verdict, when it answered with a record. */
+  verdict?: string;
 }
 
 interface TrustClient {
-  checkTrust(name: string, type?: string): Promise<{ found: boolean; trustScore: number; verdict: string }>;
+  checkTrust(name: string, type?: string): Promise<{ found: boolean; trustScore: number; verdict: string; trustLevel?: number }>;
 }
 
 /** One registry client per command run, created by the first lookup and shared by the rest. */
@@ -228,10 +241,14 @@ async function lookupTrust(
     const client = await getClient();
     const data = await client.checkTrust(registryName, 'mcp_server');
     if (!data.found) return { registryName, trustLookup: 'notInRegistry', trustScore: null };
-    if (data.verdict === 'listed') return { registryName, trustLookup: 'notScanned', trustScore: null };
+    const answer = {
+      ...(typeof data.trustLevel === 'number' ? { trustLevel: data.trustLevel } : {}),
+      ...(typeof data.verdict === 'string' ? { verdict: data.verdict } : {}),
+    };
+    if (data.verdict === 'listed') return { registryName, trustLookup: 'notScanned', trustScore: null, ...answer };
     // trustScore is 0-1 from the registry, convert to 0-100
     if (typeof data.trustScore !== 'number') return { registryName, trustLookup: 'failed', trustScore: null };
-    return { registryName, trustLookup: 'scored', trustScore: Math.round(data.trustScore * 100) };
+    return { registryName, trustLookup: 'scored', trustScore: Math.round(data.trustScore * 100), ...answer };
   } catch (err) {
     // A 404 is an answer: the registry holds no record of the package.
     const notFound = (err as { code?: unknown } | null)?.code === 'not_found';
@@ -239,10 +256,26 @@ async function lookupTrust(
   }
 }
 
-function trustLabel(result: TrustResult | undefined): string {
+/** The registry's answer in words, for a lookup that got a record; null otherwise. */
+function trustAnswer(result: TrustResult | undefined, words: TrustWords): TrustAnswerView | null {
+  if (result?.trustLookup === 'notScanned') {
+    return describeTrustAnswer({ trustLevel: result.trustLevel, verdict: 'listed' }, words);
+  }
+  if (result?.trustLookup !== 'scored') return null;
+  return describeTrustAnswer(result, words);
+}
+
+/** The next step for a Blocked or Warning answer, or null. */
+function trustNextStepFor(result: TrustResult | undefined, words: TrustWords): string | null {
+  const view = trustAnswer(result, words);
+  return view?.needsAction && result?.registryName ? trustNextStep(result.registryName) : null;
+}
+
+function trustLabel(result: TrustResult | undefined, words: TrustWords): string {
+  const view = trustAnswer(result, words);
   switch (result?.trustLookup) {
-    case 'scored': return cyan(`trust: ${result.trustScore}`);
-    case 'notScanned': return dim('listed, not scanned');
+    case 'scored': return paintTrust(view!, `${view!.text} · trust: ${result.trustScore}`);
+    case 'notScanned': return view!.text;
     case 'notInRegistry': return dim('not in registry');
     case 'noPackage': return dim('no package to look up');
     case 'skipped': return dim('not looked up (--ci)');
@@ -302,6 +335,7 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
   const noPackageCount = lookups.filter(l => l === 'noPackage').length;
   const failedCount = lookups.filter(l => l === 'failed').length;
   const lookedUpCount = options.ci ? 0 : total - noPackageCount;
+  const words = await loadTrustWords();
 
   if (isJson) {
     const result = {
@@ -319,6 +353,9 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
         registryName: trustResults.get(s)?.registryName ?? null,
         trustLookup: trustResults.get(s)?.trustLookup ?? 'failed',
         trustScore: trustResults.get(s)?.trustScore ?? null,
+        trustLevel: trustAnswer(trustResults.get(s), words)?.level ?? null,
+        trustWord: trustAnswer(trustResults.get(s), words)?.word ?? null,
+        nextStep: trustNextStepFor(trustResults.get(s), words),
       })),
       summary: {
         total,
@@ -370,7 +407,11 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
       const nameCol = server.name.padEnd(20);
       const transportCol = server.transport.padEnd(8);
 
-      process.stdout.write(`  ${nameCol} ${dim(transportCol)} ${dim(commandStr.substring(0, 45).padEnd(45))}  ${signLabel}  ${trustLabel(trustResults.get(server))}\n`);
+      process.stdout.write(`  ${nameCol} ${dim(transportCol)} ${dim(commandStr.substring(0, 45).padEnd(45))}  ${signLabel}  ${trustLabel(trustResults.get(server), words)}\n`);
+      const trust = trustResults.get(server);
+      if (trustNextStepFor(trust, words) && trust?.registryName) {
+        process.stdout.write(`                       ${trustNextStepLine(trust.registryName)}\n`);
+      }
 
       if (options.verbose) {
         if (server.pinnedVersion) {
@@ -596,6 +637,9 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
 
   // Look up the trust score of the package the server runs
   const trust = await lookupTrust(server, trustClientOnce());
+  const words = await loadTrustWords();
+  const view = trustAnswer(trust, words);
+  const nextStep = trustNextStepFor(trust, words);
 
   // Compute fingerprint
   let fingerprint = '';
@@ -619,6 +663,9 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
       trustScore: trust.trustScore,
       registryName: trust.registryName,
       trustLookup: trust.trustLookup,
+      trustLevel: view?.level ?? null,
+      trustWord: view?.word ?? null,
+      nextStep,
       createdAt: identity.createdAt,
     }, null, 2) + '\n');
     return passed ? 0 : 1;
@@ -635,8 +682,10 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
   process.stdout.write(`  Config match:    ${configMatch ? green('current config matches signed config') : (server ? red('config has changed since signing') : yellow('server not found in current configs'))}\n`);
 
   const lookedUpAs = trust.registryName ? dim(` (${trust.registryName})`) : '';
-  const trustText = trust.trustLookup === 'scored' ? cyan(String(trust.trustScore)) : trustLabel(trust);
-  process.stdout.write(`  Trust score:     ${trustText}${lookedUpAs}\n`);
+  process.stdout.write(`  Trust score:     ${trustLabel(trust, words)}${lookedUpAs}\n`);
+  if (nextStep) {
+    process.stdout.write(`  Next step:       ${nextStep}\n`);
+  }
 
   process.stdout.write('\n');
 

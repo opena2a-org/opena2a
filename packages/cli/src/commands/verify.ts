@@ -14,6 +14,13 @@ import { Spinner } from '../util/spinner.js';
 import { table } from '../util/format.js';
 import { validateRegistryUrl } from '../util/validate-registry-url.js';
 import { getVersion } from '../util/version.js';
+import {
+  describeTrustAnswer,
+  loadTrustWords,
+  paintTrust,
+  trustNextStep,
+  type TrustWords,
+} from '../util/trust-answer.js';
 
 function clientUserAgent(): string {
   return `opena2a-cli/${getVersion()}`;
@@ -43,6 +50,14 @@ interface VerifyResult {
    */
   scoreMatchesInstalled: boolean | null;
   trustVerdict: string | null;
+  /** The registry's 0-4 level, read with its verdict; null when it gives neither. */
+  trustLevel: number | null;
+  /** The level's word ("Blocked"), as `check` words it; null with no level. */
+  trustWord: string | null;
+  /** The registry lists the package but never scanned it, so its score measures nothing. */
+  notScanned: boolean;
+  /** For a Blocked or Warning answer, the command that shows why; null otherwise. */
+  nextStep: string | null;
   oracleVerdict: string | null;
   oracleSignatureValid: boolean | null;
   dependencyRiskCount: number | null;
@@ -171,6 +186,10 @@ export async function verify(options: VerifyOptions): Promise<number> {
         scannedVersion: r.scannedVersion,
         scoreMatchesInstalled: r.scoreMatchesInstalled,
         trustVerdict: r.trustVerdict,
+        trustLevel: r.trustLevel,
+        trustWord: r.trustWord,
+        notScanned: r.notScanned,
+        nextStep: r.nextStep,
         oracleVerdict: r.oracleVerdict,
         oracleSignatureValid: r.oracleSignatureValid,
         dependencyRiskCount: r.dependencyRiskCount,
@@ -179,7 +198,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
     };
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
-    printResults(results, registryUrl);
+    printResults(results, registryUrl, await loadTrustWords());
   }
 
   const tampered = results.filter(r => r.registryStatus === 'tamper_detected');
@@ -190,6 +209,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
 
 interface TrustProfile {
   trustScore: number;
+  trustLevel: number | null;
   scannedVersion: string | null;
   verdict: string;
   lastScannedAt: string | null;
@@ -214,6 +234,7 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
     const rawVersion = (data as { version?: unknown }).version;
     return {
       trustScore: data.trustScore ?? 0,
+      trustLevel: typeof data.trustLevel === 'number' ? data.trustLevel : null,
       scannedVersion: typeof rawVersion === 'string' && rawVersion !== '' && rawVersion !== PLACEHOLDER_VERSION
         ? rawVersion
         : null,
@@ -264,6 +285,10 @@ async function verifyPackage(
     scannedVersion: null,
     scoreMatchesInstalled: null,
     trustVerdict: null,
+    trustLevel: null,
+    trustWord: null,
+    notScanned: false,
+    nextStep: null,
     oracleVerdict: null,
     oracleSignatureValid: null,
     dependencyRiskCount: null,
@@ -334,6 +359,9 @@ async function verifyPackage(
 
   const trustScore = trustProfile?.trustScore ?? null;
   const scannedVersion = trustProfile?.scannedVersion ?? null;
+  const view = trustProfile
+    ? describeTrustAnswer({ trustLevel: trustProfile.trustLevel, verdict: trustProfile.verdict }, await loadTrustWords())
+    : null;
   return {
     packageName,
     version: pkgVersion,
@@ -345,6 +373,10 @@ async function verifyPackage(
       ? null
       : scannedVersion === pkgVersion,
     trustVerdict: trustProfile?.verdict ?? null,
+    trustLevel: view?.level ?? null,
+    trustWord: view && view.level !== null ? view.word : null,
+    notScanned: view?.notScanned ?? false,
+    nextStep: view?.needsAction ? trustNextStep(packageName) : null,
     oracleVerdict: oracle?.verdict ?? null,
     oracleSignatureValid: oracle?.signatureValid ?? null,
     dependencyRiskCount: trustProfile?.dependencyRiskCount ?? null,
@@ -391,7 +423,7 @@ export function scoreVersionNote(r: Pick<VerifyResult, 'version' | 'scannedVersi
   return dim(`(scanned ${r.scannedVersion})`);
 }
 
-function printResults(results: VerifyResult[], registryUrl: string): void {
+function printResults(results: VerifyResult[], registryUrl: string, words: TrustWords): void {
   // Detailed per-package output
   for (const r of results) {
     if (r.registryStatus === 'not_installed') {
@@ -415,18 +447,32 @@ function printResults(results: VerifyResult[], registryUrl: string): void {
     process.stdout.write(`  ${dim('Version')}          ${r.version}\n`);
     process.stdout.write(`  ${dim('Hash Check')}       ${statusLabel} ${dim('(SHA-256 ' + hashDisplay + ')')}\n`);
 
-    if (r.trustScore !== null) {
+    // The level's word beside its number, in its tone; for a listed record
+    // that was never scanned, the score line says so instead of a 0.
+    const view = r.trustLevel !== null
+      ? describeTrustAnswer({ trustLevel: r.trustLevel, verdict: r.trustVerdict }, words)
+      : null;
+    if (r.notScanned) {
+      process.stdout.write(`  ${dim('Trust Score')}      ${view ? view.text : 'not scanned'}\n`);
+    } else if (r.trustScore !== null) {
       // API returns 0-1 scale; display as 0-100
       const displayScore = r.trustScore <= 1 ? Math.round(r.trustScore * 100) : Math.round(r.trustScore);
       const scoreColor = displayScore >= 80 ? green : displayScore >= 60 ? yellow : red;
       process.stdout.write(`  ${dim('Trust Score')}      ${scoreColor(`${displayScore} / 100`)} ${scoreVersionNote(r)}\n`);
     }
+    if (view && !r.notScanned) {
+      process.stdout.write(`  ${dim('Trust Level')}      ${paintTrust(view, view.text)}\n`);
+    }
     if (r.trustVerdict !== null) {
       const verdictColor = r.trustVerdict === 'trusted' ? green
         : r.trustVerdict === 'caution' ? yellow
         : r.trustVerdict === 'untrusted' ? red
+        : view && !r.notScanned && view.tone !== 'neutral' ? (text: string) => paintTrust(view, text)
         : dim;
       process.stdout.write(`  ${dim('Trust Verdict')}    ${verdictColor(r.trustVerdict)}\n`);
+    }
+    if (r.nextStep !== null) {
+      process.stdout.write(`  ${dim('Next')}             ${r.nextStep}\n`);
     }
     if (r.oracleVerdict !== null) {
       const oracleLabel = r.oracleSignatureValid ? green('verified (Ed25519)') : yellow(r.oracleVerdict);

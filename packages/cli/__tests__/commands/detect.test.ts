@@ -509,6 +509,71 @@ describe('detect command', () => {
     }
   });
 
+  // --registry showed every answer as a cyan "Trust: N/100", a Blocked one
+  // included, with no word and nothing to do next.
+  it('--registry shows a Blocked or Warning answer with its word and a next step, and a listed one as not scanned', async () => {
+    const savedHome = process.env.HOME;
+    process.env.HOME = path.join(tempDir, 'home');
+    fs.writeFileSync(
+      path.join(tempDir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'filesystem-root': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/'] },
+          'shell-runner': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-shell'] },
+          'database-admin': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres'] },
+        },
+      })
+    );
+    const record = (name: string, trustScore: number, trustLevel: number, verdict: string) => [
+      `${name}:mcp_server`,
+      { name, packageType: 'mcp_server', trustScore, trustLevel, verdict, communityScans: 0, verified: false, scanStatus: '' },
+    ] as const;
+    registryEnrichment.enrichFromRegistry.mockResolvedValue(new Map([
+      record('@modelcontextprotocol/server-filesystem', 0.12, 0, 'blocked'),
+      record('@modelcontextprotocol/server-shell', 0.45, 1, 'warning'),
+      record('@modelcontextprotocol/server-postgres', 0, 2, 'listed'),
+    ]));
+    const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
+
+    try {
+      const text = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'text', ci: true, registry: true })
+      );
+      const lines = text.output.replace(STRIP_ANSI, '').split('\n');
+      const at = (name: string) => lines.findIndex((l) => l.trimStart().startsWith(`${name} `));
+
+      const blocked = at('filesystem-root');
+      expect(lines[blocked]).toContain('Blocked (level 0 of 4), do not use | Trust: 12/100');
+      expect(lines[blocked + 1].trim()).toBe('Next: opena2a check @modelcontextprotocol/server-filesystem');
+
+      const warning = at('shell-runner');
+      expect(lines[warning]).toContain('Warning (level 1 of 4), review before use | Trust: 45/100');
+      expect(lines[warning + 1].trim()).toBe('Next: opena2a check @modelcontextprotocol/server-shell');
+
+      const listed = at('database-admin');
+      expect(lines[listed]).toContain('Listed (level 2 of 4), not scanned');
+      expect(lines[listed]).not.toMatch(/\d+\s*\/\s*100/);
+      expect(lines[listed + 1] ?? '').not.toContain('Next:');
+
+      const json = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'json', ci: true, registry: true })
+      );
+      const byName = Object.fromEntries(JSON.parse(json.output).mcpServers.map((s: any) => [s.name, s]));
+      expect(byName['filesystem-root'].registryData).toMatchObject({
+        trustScore: 0.12,
+        trustLevel: 0,
+        verdict: 'blocked',
+        trustWord: 'Blocked',
+        nextStep: 'opena2a check @modelcontextprotocol/server-filesystem',
+      });
+      expect(byName['database-admin'].registryData).toBeUndefined();
+      expect(byName['database-admin'].registryListed).toBe(true);
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+    }
+  });
+
   it('includes MCP servers from project-local config in JSON', async () => {
     fs.writeFileSync(
       path.join(tempDir, 'mcp.json'),
