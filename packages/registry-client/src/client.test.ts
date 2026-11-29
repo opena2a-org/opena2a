@@ -501,4 +501,217 @@ describe("RegistryClient", () => {
       ).rejects.toMatchObject({ code: "rate_limited", statusCode: 429 });
     });
   });
+
+  describe("whole-call timeout", () => {
+    const TIMEOUT_MS = 100;
+
+    function clientWith(fetchImpl: typeof fetch): RegistryClient {
+      return new RegistryClient({
+        baseUrl: "https://api.example.com",
+        userAgent: UA,
+        timeoutMs: TIMEOUT_MS,
+        fetch: fetchImpl,
+      });
+    }
+
+    /** A body whose stream sends nothing and never ends. */
+    function stalledBody(status = 200): Response {
+      return new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }), {
+        status,
+      });
+    }
+
+    async function expectTimeoutInTime(call: () => Promise<unknown>): Promise<void> {
+      const started = Date.now();
+      const outcome = await call().then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      const elapsed = Date.now() - started;
+      expect(outcome).toBeInstanceOf(RegistryApiError);
+      expect((outcome as RegistryApiError).code).toBe("timeout");
+      expect(elapsed).toBeLessThan(TIMEOUT_MS + 100);
+    }
+
+    it("rejects with timeout when headers arrive but the body never ends", async () => {
+      const c = clientWith((async () => stalledBody()) as unknown as typeof fetch);
+      await expectTimeoutInTime(() => c.checkTrust("p"));
+    }, 2000);
+
+    it("rejects with timeout when json() never settles (fake without a stream)", async () => {
+      const fake = {
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+        text: () => new Promise(() => {}),
+      } as unknown as Response;
+      const c = clientWith((async () => fake) as unknown as typeof fetch);
+      await expectTimeoutInTime(() => c.batchQuery([{ name: "p" }]));
+    }, 2000);
+
+    it("ends in time when an error body never ends", async () => {
+      const c = clientWith((async () => stalledBody(500)) as unknown as typeof fetch);
+      const started = Date.now();
+      await expect(c.checkTrust("p")).rejects.toBeInstanceOf(RegistryApiError);
+      expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 100);
+    }, 2000);
+
+    it("still answers when the body arrives in time", async () => {
+      const c = clientWith((async () =>
+        new Response(
+          JSON.stringify({ packageId: "x", name: "p", trustLevel: 3, trustScore: 0.8, verdict: "safe" }),
+        )) as unknown as typeof fetch);
+      const r = await c.checkTrust("p");
+      expect(r.found).toBe(true);
+      expect(r.trustLevel).toBe(3);
+    });
+  });
+
+  describe("answer shape and size", () => {
+    async function expectInvalid(call: () => Promise<unknown>): Promise<void> {
+      const outcome = await call().then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(outcome).toBeInstanceOf(RegistryApiError);
+      expect((outcome as RegistryApiError).code).toBe("invalid_response");
+    }
+
+    /** A stream of `chunks` chunks of `chunkSize` bytes making one valid JSON answer. */
+    function largeJsonBody(answerPrefix: string, chunkSize: number, chunks: number) {
+      const encoder = new TextEncoder();
+      let sent = 0;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent === 0) {
+            controller.enqueue(encoder.encode(`${answerPrefix}"pad":"`));
+          } else if (sent <= chunks) {
+            controller.enqueue(new Uint8Array(chunkSize).fill(0x78)); // "x"
+            pulled += chunkSize;
+          } else {
+            controller.enqueue(encoder.encode('"}'));
+            controller.close();
+          }
+          sent++;
+        },
+      });
+      return { response: new Response(stream), pulledBytes: () => pulled };
+    }
+
+    it("rejects a null body", async () => {
+      fetchMock.mockResolvedValue(jsonResponse(null));
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects a null body from a real stream", async () => {
+      fetchMock.mockResolvedValue(new Response("null"));
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects a null body for batch and publish", async () => {
+      fetchMock.mockResolvedValue(jsonResponse(null));
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+      await expectInvalid(() =>
+        client.publishScan({
+          name: "p",
+          score: 0,
+          maxScore: 100,
+          findings: [],
+          tool: "x",
+          toolVersion: "0.0.0",
+          scanTimestamp: "2026-01-01T00:00:00Z",
+        }),
+      );
+    });
+
+    it("rejects {} as a batch answer", async () => {
+      fetchMock.mockResolvedValue(jsonResponse({}));
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
+    it('rejects {"results":5} as a batch answer', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ results: 5 }));
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
+    it("rejects a batch answer without total", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ results: [{ name: "p", trustLevel: 0, trustScore: 0, verdict: "unknown" }] }),
+      );
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
+    it("rejects a string trustLevel", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ packageId: "x", name: "p", trustLevel: "4", trustScore: 0.9, verdict: "safe" }),
+      );
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects a string trustLevel inside a batch", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          results: [{ packageId: "x", name: "p", trustLevel: "4", trustScore: 0.9, verdict: "safe" }],
+          total: 1,
+          queriedAt: "2026-01-01T00:00:00Z",
+        }),
+      );
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
+    it("rejects an out-of-range trustLevel or trustScore", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ packageId: "x", name: "p", trustLevel: 9, trustScore: 0.9, verdict: "safe" }),
+      );
+      await expectInvalid(() => client.checkTrust("p"));
+      client.clearCache();
+      fetchMock.mockResolvedValue(
+        jsonResponse({ packageId: "x", name: "p", trustLevel: 3, trustScore: -1, verdict: "safe" }),
+      );
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects a query answer over the 1 MB cap and stops reading", async () => {
+      const big = largeJsonBody(
+        '{"packageId":"x","name":"p","trustLevel":3,"trustScore":0.8,"verdict":"safe",',
+        64 * 1024,
+        64, // 4 MB of padding
+      );
+      fetchMock.mockResolvedValue(big.response);
+      await expectInvalid(() => client.checkTrust("p"));
+      expect(big.pulledBytes()).toBeLessThanOrEqual(2 * 1024 * 1024);
+    });
+
+    it("rejects a batch answer over the 10 MB cap", async () => {
+      const big = largeJsonBody(
+        '{"results":[],"total":0,"queriedAt":"2026-01-01T00:00:00Z",',
+        1024 * 1024,
+        12,
+      );
+      fetchMock.mockResolvedValue(big.response);
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
+    it("stops reading an error body at 2 KB", async () => {
+      let pulled = 0;
+      const fourMb = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulled >= 4 * 1024 * 1024) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new Uint8Array(1024).fill(0x65)); // "e"
+          pulled += 1024;
+        },
+      });
+      fetchMock.mockResolvedValue(new Response(fourMb, { status: 502 }));
+      const err = (await client.checkTrust("p").catch((e: unknown) => e)) as RegistryApiError;
+      expect(err).toBeInstanceOf(RegistryApiError);
+      expect(err.code).toBe("server_error");
+      expect(err.body!.length).toBeLessThanOrEqual(2048 + "... [truncated]".length);
+      expect(err.body!.endsWith("... [truncated]")).toBe(true);
+      expect(pulled).toBeLessThan(64 * 1024);
+    }, 2000);
+  });
 });
