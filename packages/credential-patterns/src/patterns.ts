@@ -16,6 +16,14 @@ export interface CredentialPattern {
   regex: RegExp;
   envPrefix: string;
   category?: string;
+  /**
+   * The form a widened pattern matched before it was widened. Every match of
+   * it is a complete match of `regex` too. When `regex` takes a longer span
+   * that the allowlist sets aside (a placeholder word or a documented example
+   * glued to a key), `isKnownExample` and `findRealMatch` judge each match of
+   * this form inside that span by itself, so widening never reports less.
+   */
+  narrow?: RegExp;
 }
 
 /**
@@ -49,7 +57,17 @@ export const CREDENTIAL_PATTERNS: CredentialPattern[] = [
   { id: 'fireworks', name: 'Fireworks AI Key', regex: /fw_[a-zA-Z0-9]{20,}/, envPrefix: 'FIREWORKS_API_KEY', category: 'ai-ml' },
 
   // ── Cloud Providers (category: cloud) ─────────────────────────────────
-  { id: 'aws-access', name: 'AWS Access Key', regex: /AKIA[0-9A-Z]{16}/, envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud' },
+  // AWS access key ids: the IAM API reference gives `AccessKeyId` a length of
+  // 16 to 128 characters (https://docs.aws.amazon.com/IAM/latest/APIReference/API_AccessKey.html);
+  // the classic long-term id is `AKIA` plus 16 upper-case letters and digits.
+  // The classic form is still its own match anywhere, as before. A longer or
+  // shorter id (16 to 128 characters in all) is taken only as a whole token:
+  // no [0-9A-Z] directly before `AKIA` or after the id, so upper-case text
+  // glued to a key never becomes part of a longer match. The lookbehind sits
+  // after the literal so the quick-check still derives `AKIA`. `narrow` keeps
+  // the classic form, which the allowlist judges by itself inside a longer
+  // match it would set aside.
+  { id: 'aws-access', name: 'AWS Access Key', regex: /AKIA(?:(?<![0-9A-Z]AKIA)[0-9A-Z]{12,124}(?![0-9A-Z])|[0-9A-Z]{16})/, envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud', narrow: /AKIA[0-9A-Z]{16}/ },
   { id: 'aws-sts', name: 'AWS STS Temporary Key', regex: /ASIA[0-9A-Z]{16}/, envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud' },
   // AWS secret access key: 40-char [A-Za-z0-9/+] with NO prefix, so it must be
   // name-gated or it floods on every base64 blob/hash. The credential NAME is

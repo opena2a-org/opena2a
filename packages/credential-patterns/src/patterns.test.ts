@@ -631,6 +631,7 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
   const BODY = 'aB3xQ9zK7mR2tY5wL8pN4vC6hJ1sD0gF';
   const B64_BODY = 'aB3x+Q9zK7/mR2tY5wL8pN4vC6hJ1sD0gF';
   const HEX_BODY = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+  const UPPER_BODY = 'Q7RT2MZ9KX4BHN6WJ3C5PD8LGV';
   const run = (alphabet: string, n: number): string => alphabet.repeat(Math.ceil(n / alphabet.length)).slice(0, n);
   const pattern = (id: string) => {
     const p = CREDENTIAL_PATTERNS.find(c => c.id === id);
@@ -671,6 +672,13 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
       const value = slack('p', run(HEX_BODY, n));
       return { id: 'slack', at: `xoxp secret ${n}`, line: `SLACK_TOKEN=${value}`, value };
     }),
+    // AWS access key id: the IAM API reference gives 16 to 128 characters. The
+    // minimum, one over, the classic 20, well over, and the maximum, each as a
+    // whole token (quoted, after `=` with a space, and at the end of a line).
+    ...[16, 17, 20, 64, 128].flatMap(n => ['"%"', 'aws_access_key_id = %', 'id: %'].map(shape => {
+      const value = ['AK', 'IA', run(UPPER_BODY, n - 4)].join('');
+      return { id: 'aws-access', at: `${n} chars as ${shape}`, line: shape.replace('%', value), value };
+    })),
     // Square: the documented 64-character token, quoted, unquoted, and as a bearer value
     ...['"%"', "'%'", 'token: %', 'Authorization: Bearer %', '%'].map(shape => {
       const value = ['EAAA', run(BODY, 60)].join('');
@@ -699,6 +707,7 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
       id, letters: prefix, placeholder: [prefix, '_', 'placeholder', run(BODY, 25)].join(''),
     })),
     { id: 'square-access-token', letters: 'EAAA', placeholder: ['EAAA', 'EXAMPLE', run(BODY, 53)].join('') },
+    { id: 'aws-access', letters: 'AKIA', placeholder: ['AK', 'IA', 'EXAMPLE', run(UPPER_BODY, 30)].join('') },
   ];
 
   for (const { id, letters, placeholder } of TOUCHED) {
@@ -720,6 +729,46 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
       expect(findRealMatch(placeholder, p)).toBeNull();
     });
   }
+});
+
+describe('aws-access: the classic form stays its own match (secretless-ai#135)', () => {
+  const aws = CREDENTIAL_PATTERNS.find(p => p.id === 'aws-access')!;
+  const BODY16 = 'Q7RT2MZ9KX4BHN6W';
+  const KEY = ['AK', 'IA', BODY16].join('');
+
+  it('takes the classic 20 characters when upper-case text is glued in front, as before', () => {
+    // Text glued after a key with nothing in front forms one whole token, which
+    // is an id when it is 16 to 128 characters long; text glued in front never does.
+    for (const line of [`X${KEY}`, `9${KEY}EXTRA`, `"Q${KEY}"`, `${KEY}${'Q'.repeat(200)}`]) {
+      const m = line.match(aws.regex);
+      expect(m?.[0], line).toBe(KEY);
+      expect(findRealMatch(line, aws)?.[0], line).toBe(KEY);
+    }
+  });
+
+  it('a token over 128 characters still yields the classic 20 characters', () => {
+    const token = ['AK', 'IA', BODY16.repeat(8), 'Q7RT2MZ9KX4B', 'H'].join('');
+    expect(token.length).toBe(145);
+    expect(`"${token}"`.match(aws.regex)?.[0]).toBe(KEY);
+  });
+
+  it('a short id is matched only as a whole token', () => {
+    const short = ['AK', 'IA', BODY16.slice(0, 12)].join('');
+    expect(`"${short}"`.match(aws.regex)?.[0]).toBe(short);
+    expect(aws.regex.test(`X${short}"`)).toBe(false);
+    expect(aws.regex.test(`7${short}"`)).toBe(false);
+    expect(aws.regex.test(`"${short.slice(0, 15)}"`)).toBe(false);
+  });
+
+  it('the narrow form is the classic form and every narrow match is a match of the pattern', () => {
+    expect(aws.narrow?.source).toBe(['AK', 'IA', '[0-9A-Z]{16}'].join(''));
+    expect(KEY.match(aws.narrow!)?.[0]).toBe(KEY);
+    expect(KEY.match(aws.regex)?.[0]).toBe(KEY);
+  });
+
+  it('the quick-check still derives AKIA', () => {
+    expect(CREDENTIAL_PREFIX_QUICK_CHECK.test(`x = "${['AK', 'IA', BODY16.slice(0, 12)].join('')}"`)).toBe(true);
+  });
 });
 
 describe('detection preserved for assembled fixtures', () => {

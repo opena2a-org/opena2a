@@ -317,3 +317,70 @@ describe('quickCredentialScan severity for a catalog token in a generic assignme
     expect(forValue[0].severity).toBe('high');
   });
 });
+
+// The widened `aws-access` catalog entry (AWS access key ids of 16 to 128
+// characters) comes before the Stripe, Slack and GitHub entries. A token whose
+// body holds `AKIA` and twelve to fifteen upper-case letters and digits, with a
+// lower-case letter on each side, now matches it too. With the first matching
+// entry as the label, such a Stripe live key assigned to an `api_key` name was
+// relabelled "AWS Access Key" at the medium of the generic rule, and the
+// breadth pass dropped its own critical Stripe finding as a duplicate. The
+// label is now the entry that gives the highest severity. Values are assembled
+// from parts so the source never holds a contiguous token shape.
+const AWS_RUN = ['AK', 'IA', 'Q7RT2MZ9KX4B'].join('');
+const STRIPE_WITH_AWS_RUN = ['sk_', 'live_', 'x9fG2h', AWS_RUN, 'pq8w3e7r'].join('');
+const SLACK_WITH_AWS_RUN = ['xox', 'b-', '1234567890-', '1234567890-', 'tq3nh', AWS_RUN, 'pzw8vk'].join('');
+const GITHUB_OAUTH_WITH_AWS_RUN = ['gh', 'o_', 'tq3nh', AWS_RUN, 'pzw8vk3m9r7d4b2y5g'].join('');
+
+describe('a catalog token holding an AWS-looking run keeps its own label and severity', () => {
+  const CASES: Array<[string, string, string, string]> = [
+    ['Stripe live key', STRIPE_WITH_AWS_RUN, 'Stripe Live Key', 'critical'],
+    ['Slack token', SLACK_WITH_AWS_RUN, 'Slack Token', 'high'],
+    ['GitHub OAuth token', GITHUB_OAUTH_WITH_AWS_RUN, 'GitHub OAuth Token', 'high'],
+  ];
+
+  it('the fixtures hold a run the widened aws-access entry matches', () => {
+    const aws = catalog.find(p => p.id === 'aws-access')!;
+    for (const [, value] of CASES) expect(value.match(aws.regex)?.[0]).toBe(AWS_RUN);
+  });
+
+  for (const [label, value, title, severity] of CASES) {
+    it(`refineCredentialLabel keeps a ${label} at ${severity}`, () => {
+      const refined = refineCredentialLabel('CRED-004', value, GENERIC_ASSIGNMENT, catalog);
+      expect(refined.title).toBe(title);
+      expect(refined.severity).toBe(severity);
+    });
+
+    it(`classifyCredentialValue labels a ${label} by its own entry`, () => {
+      expect(classifyCredentialValue(value, catalog)?.title).toBe(title);
+    });
+  }
+
+  it('never lowers the local severity when only a partial catalog match is left', () => {
+    // A value only aws-access matches, in part: the label changes, the severity does not.
+    const refined = refineCredentialLabel('CRED-002', ['sk-', 'abcd', AWS_RUN, 'wxyz'].join(''),
+      { title: 'OpenAI API Key', envVarPrefix: 'OPENAI_API_KEY', severity: 'critical' }, catalog);
+    expect(refined.severity).toBeUndefined();
+  });
+
+  describe('quickCredentialScan (integration)', () => {
+    let tmpDir: string;
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-aws-run-'));
+    });
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    for (const [label, value, title, severity] of CASES) {
+      it(`reports a ${label} assigned to api_key once, as ${title} at ${severity}`, async () => {
+        fs.writeFileSync(path.join(tmpDir, 'config.js'), `const api_key = "${value}";\n`);
+        const matches = await quickCredentialScan(tmpDir);
+        const hits = matches.filter(x => x.value === value);
+        expect(hits).toHaveLength(1);
+        expect(hits[0].title).toBe(title);
+        expect(hits[0].severity).toBe(severity);
+      });
+    }
+  });
+});

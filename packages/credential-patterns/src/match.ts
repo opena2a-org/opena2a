@@ -127,12 +127,52 @@ function isPlaceholderGluedToValue(
  * `pattern` is optional. When given, a placeholder word that directly follows
  * a value which is a complete match of the pattern on its own does not mark
  * that value as a placeholder (see {@link isPlaceholderGluedToValue}).
- * Without it the placeholder test runs on the whole value, as before.
+ * Without it the placeholder test runs on the whole value, as before. When the
+ * pattern has a `narrow` form (the form it had before it was widened), a match
+ * is set aside only when no match of the narrow form inside it is real on its
+ * own, so a documented example or placeholder text glued to a key, before or
+ * after it, never makes the key an example.
  */
 export function isKnownExample(
   line: string,
   match: RegExpMatchArray,
-  pattern?: Pick<CredentialPattern, 'regex'>,
+  pattern?: Pick<CredentialPattern, 'regex' | 'narrow'>,
+): boolean {
+  if (!isExampleValue(line, match, pattern)) return false;
+  // A widened pattern's longer match is set aside only when no match of the
+  // form it had before widening, inside it, is a real key on its own: a
+  // documented example or a placeholder word next to a key never hides it.
+  return realNarrowMatch(line, match, pattern) === null;
+}
+
+/**
+ * The first match of `pattern.narrow` inside the span of `match` that is not
+ * an example by itself, or null. Only for a value-only match of a pattern that
+ * has a narrow form; the narrow match is read from `line`, so its `index` is
+ * its position in the line.
+ */
+function realNarrowMatch(
+  line: string,
+  match: RegExpMatchArray,
+  pattern: Pick<CredentialPattern, 'regex' | 'narrow'> | undefined,
+): RegExpExecArray | null {
+  const narrow = pattern?.narrow;
+  if (!narrow || match[1] !== undefined || match.index === undefined) return null;
+  const start = match.index;
+  const end = start + match[0].length;
+  const re = new RegExp(narrow.source, narrow.flags.replace(/[gy]/g, '') + 'g');
+  re.lastIndex = start;
+  for (let n = re.exec(line); n && n.index + n[0].length <= end; n = re.exec(line)) {
+    if (!isExampleValue(line, n, { regex: narrow })) return n;
+  }
+  return null;
+}
+
+/** The allowlist rules on the matched value alone (see {@link isKnownExample}). */
+function isExampleValue(
+  line: string,
+  match: RegExpMatchArray,
+  pattern: Pick<CredentialPattern, 'regex'> | undefined,
 ): boolean {
   // Prefer the captured value (group 1) when a pattern is name-gated — its
   // match[0] is "name = value", so the example/placeholder checks must run on
@@ -156,6 +196,9 @@ export function isKnownExample(
 /**
  * Return the first match in `line` for `pattern.regex` that is NOT a known
  * example, or null if every match is an example (or there are no matches).
+ * When that match is longer than the key it holds (a widened pattern took a
+ * placeholder word or a documented example glued to the key), the match
+ * returned is the key: the first real match of `pattern.narrow` inside it.
  *
  * For /g regexes this iterates all matches via matchAll so that a known
  * example of a given pattern on a line does not shadow a real credential
@@ -171,7 +214,13 @@ export function findRealMatch(line: string, pattern: CredentialPattern): RegExpM
     : new RegExp(pattern.regex.source, pattern.regex.flags + 'g');
   globalRegex.lastIndex = 0;
   for (const m of line.matchAll(globalRegex)) {
-    if (!isKnownExample(line, m, pattern)) return m;
+    if (!isKnownExample(line, m, pattern)) {
+      // A longer match that holds a placeholder word or a documented example
+      // next to a key is reported as that key: the first match of the narrow
+      // form inside it that is real on its own.
+      if (isExampleValue(line, m, undefined)) return realNarrowMatch(line, m, pattern) ?? m;
+      return m;
+    }
   }
   return null;
 }

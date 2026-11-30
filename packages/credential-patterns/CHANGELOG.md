@@ -2,7 +2,32 @@
 
 All notable changes to `@opena2a/credential-patterns` will be documented in this file.
 
-## Unreleased
+## 0.1.5 — 2026-11-30
+
+### `aws-access` matches AWS access key ids of 16 to 128 characters (opena2a-org/secretless-ai#135)
+
+The IAM API reference gives an access key id a length of 16 to 128
+characters; the pattern matched only the classic form, the `AKIA` prefix and
+16 upper-case letters and digits, so an id of another length was missed or
+reported in part. The classic form is still its own match anywhere on a line,
+exactly as before. An id of another length is taken only as a whole token: no
+upper-case letter or digit directly before `AKIA` or after the id, so text
+glued to a key cannot become part of a longer match. The id, name,
+`envPrefix` and category are unchanged, and `CREDENTIAL_PREFIX_QUICK_CHECK`
+still extracts `AKIA`.
+
+### A placeholder or documented example glued to a key never hides it
+
+`CredentialPattern` has an optional `narrow` field: the form a widened pattern
+matched before it was widened. `aws-access` carries the classic form there.
+When a longer match holds a documented example key or a placeholder word
+(`EXAMPLE`, `FAKE`, `XXXX`) glued to a key, before or after it,
+`isKnownExample` judges each match of the narrow form inside it by itself and
+sets the longer match aside only when none of them is a real key, and
+`findRealMatch` returns that key, at its own position, rather than the longer
+match. Only a value that is a known example or a placeholder in whole is set
+aside. A pattern without `narrow` is judged as before.
+
 
 ### A run of words after HRKU-, fo1_, glpat-, GR1348941 or dckr_pat_ is not a token
 
