@@ -223,9 +223,22 @@ function connectToProxy(proxy: URL): net.Socket {
     : net.connect({ host, port });
 }
 
+/**
+ * The user name or password of a proxy URL, percent-decoded. A '%' that does
+ * not start a valid escape is reported by naming the part it is in, never by
+ * its value, so the error does not print the credential.
+ */
+function decodeCredential(value: string, part: 'user name' | 'password'): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new Error(`the proxy ${part} is not valid percent-encoding`);
+  }
+}
+
 function proxyAuthorization(proxy: URL): Record<string, string> {
   if (!proxy.username && !proxy.password) return {};
-  const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+  const credentials = `${decodeCredential(proxy.username, 'user name')}:${decodeCredential(proxy.password, 'password')}`;
   return { 'proxy-authorization': `Basic ${Buffer.from(credentials).toString('base64')}` };
 }
 
@@ -251,6 +264,12 @@ function fetchThroughProxy(target: URL, proxy: URL, init: RequestInit): Promise<
     }));
   }
   if (body !== undefined) headers['content-length'] = String(Buffer.byteLength(body));
+  let authorization: Record<string, string>;
+  try {
+    authorization = proxyAuthorization(proxy);
+  } catch (err) {
+    return Promise.reject(new TypeError('fetch failed', { cause: err }));
+  }
   const signal = init.signal ?? undefined;
 
   return new Promise<Response>((resolve, reject) => {
@@ -312,7 +331,7 @@ function fetchThroughProxy(target: URL, proxy: URL, init: RequestInit): Promise<
       // Absolute-form request: the proxy forwards it to the target.
       send({
         path: target.href,
-        headers: { ...headers, host: target.host, ...proxyAuthorization(proxy) },
+        headers: { ...headers, host: target.host, ...authorization },
         createConnection: () => track(connectToProxy(proxy)),
       }, http);
       return;
@@ -322,7 +341,7 @@ function fetchThroughProxy(target: URL, proxy: URL, init: RequestInit): Promise<
     const tunnel = http.request({
       method: 'CONNECT',
       path: authority,
-      headers: { host: authority, ...proxyAuthorization(proxy) },
+      headers: { host: authority, ...authorization },
       createConnection: () => track(connectToProxy(proxy)),
     });
     const refused = (res: http.IncomingMessage): void => {
