@@ -7,8 +7,6 @@ import { CREDENTIAL_PATTERNS } from './patterns.js';
 const AWS_DOCS_EXAMPLE = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
 const AWS_REAL_SHAPED = ['AKIA', 'REALKEY1234567890'].join('');
 const AWS_EXAMPLE_SHAPED = ['AKIA', 'EXAMPLEKEY1234567'].join('');
-// The AWS Access Key regex is AKIA[0-9A-Z]{16}: a match is exactly 20 chars.
-const AWS_REAL_SHAPED_MATCH = AWS_REAL_SHAPED.slice(0, 20);
 
 function patternByName(name: string) {
   const p = CREDENTIAL_PATTERNS.find(p => p.name === name);
@@ -271,8 +269,8 @@ describe('findRealMatch (issue #51 — known-example shadowing)', () => {
     const awsPattern = patternByName('AWS Access Key');
     const match = findRealMatch(line, awsPattern);
     expect(match).not.toBeNull();
-    // AWS regex is AKIA[0-9A-Z]{16} — match is exactly 20 chars, trailing digits truncated.
-    expect(match![0]).toBe(AWS_REAL_SHAPED_MATCH);
+    // AccessKeyId is 16 to 128 characters, so the 21-character key matches whole.
+    expect(match![0]).toBe(AWS_REAL_SHAPED);
   });
 
   it('returns null when every match on the line is a known example', () => {
@@ -321,7 +319,7 @@ describe('findRealMatch (0.1.1 — multi-real per-pattern-category coverage)', (
       category: 'cloud',
       pattern: 'AWS Access Key',
       line: `aws_examples="${AWS_DOCS_EXAMPLE}" aws_real="${AWS_REAL_SHAPED}"`,
-      expected: AWS_REAL_SHAPED_MATCH,
+      expected: AWS_REAL_SHAPED,
     },
     {
       category: 'communication',

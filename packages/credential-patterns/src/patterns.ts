@@ -36,6 +36,29 @@ export interface CredentialPattern {
  */
 const NOT_A_WORD_RUN = '(?!(?=[a-z_-]{1,255}(?![a-zA-Z0-9_-]))[-_]*[a-z]+[-_]+[a-z])';
 
+/**
+ * Words at which the AWS access key ID body stops once it is past 20
+ * characters, the length of every key AWS issues today: the next `AKIA`, and
+ * each `PLACEHOLDER_INDICATORS` entry written in the body's alphabet. Kept
+ * equal to that list by a test (PLACEHOLDER_INDICATORS is declared below the
+ * catalog, so it cannot be read here).
+ */
+const AWS_ACCESS_STOP_WORDS = ['AKIA', 'EXAMPLE', 'PLACEHOLDER', 'XXX', 'FAKE', 'DUMMY', 'SAMPLE', 'TODO'];
+
+/**
+ * One body character of an AWS access key ID past its 20th character, taken
+ * only when no stop word covers it: no stop word begins at it or in the
+ * characters just before it and runs on to it. The body therefore ends where
+ * the first such word begins, or at 20 characters when a word begins inside
+ * the first 20 and runs past them, which is where the 20-character pattern
+ * ended. So a word glued after a key (`AKIA<16 characters>EXAMPLE`, or a key
+ * ending `F` then `AKE`) stays outside the match, as it did, and the key is
+ * reported whether or not the caller passes the pattern to `isKnownExample`;
+ * and a key glued after an example key (`AKIA…EXAMPLE` then `AKIA…`) is a
+ * match of its own, as it was.
+ */
+const AWS_ACCESS_TAIL_CHAR = `(?<!${AWS_ACCESS_STOP_WORDS.map(w => `(?=${w})[0-9A-Z]{0,${w.length - 1}}`).join('|')})[0-9A-Z]`;
+
 export const CREDENTIAL_PATTERNS: CredentialPattern[] = [
   // ── AI/ML (category: ai-ml) ──────────────────────────────────────────
   { id: 'anthropic', name: 'Anthropic API Key', regex: /sk-ant-api\d{2}-[a-zA-Z0-9_-]{20,}/, envPrefix: 'ANTHROPIC_API_KEY', category: 'ai-ml' },
@@ -49,7 +72,12 @@ export const CREDENTIAL_PATTERNS: CredentialPattern[] = [
   { id: 'fireworks', name: 'Fireworks AI Key', regex: /fw_[a-zA-Z0-9]{20,}/, envPrefix: 'FIREWORKS_API_KEY', category: 'ai-ml' },
 
   // ── Cloud Providers (category: cloud) ─────────────────────────────────
-  { id: 'aws-access', name: 'AWS Access Key', regex: /AKIA[0-9A-Z]{16}/, envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud' },
+  // AWS access key ID: the IAM API gives AccessKeyId a length of 16 to 128
+  // characters (https://docs.aws.amazon.com/IAM/latest/APIReference/API_AccessKey.html),
+  // so `AKIA` and 12 to 124 more. Keys issued today are 20 characters; up to
+  // there the body is read as before, and past it the body stops at a
+  // placeholder word or the next `AKIA` (see AWS_ACCESS_TAIL_CHAR).
+  { id: 'aws-access', name: 'AWS Access Key', regex: new RegExp(`AKIA[0-9A-Z]{12,16}(?:${AWS_ACCESS_TAIL_CHAR}){0,108}`), envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud' },
   { id: 'aws-sts', name: 'AWS STS Temporary Key', regex: /ASIA[0-9A-Z]{16}/, envPrefix: 'AWS_ACCESS_KEY_ID', category: 'cloud' },
   // AWS secret access key: 40-char [A-Za-z0-9/+] with NO prefix, so it must be
   // name-gated or it floods on every base64 blob/hash. The credential NAME is

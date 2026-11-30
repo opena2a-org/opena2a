@@ -2,7 +2,44 @@
 
 All notable changes to `@opena2a/credential-patterns` will be documented in this file.
 
-## Unreleased
+## 0.2.0 — 2026-11-30
+
+A minor release, as the versioning rule in the README asks of a pattern that
+matches more or less than before: `aws-access` matches more, and the
+`heroku`, `fly-io`, `gitlab`, `gitlab-runner` and `dockerhub` patterns match
+less. Consumers that pin the catalog take the change at their next pin.
+
+### `aws-access` matches access key IDs of 16 to 128 characters (opena2a-org/secretless-ai#135)
+
+The IAM API gives `AccessKeyId` a length of 16 to 128 characters. The pattern
+matched exactly `AKIA` and 16 more, so a shorter key was not seen and a
+longer one was cut at 20 characters. It now matches `AKIA` and 12 to 124 more.
+
+Up to 20 characters the body is read as before. Past 20 it stops where a
+placeholder word (each `PLACEHOLDER_INDICATORS` entry written in `[0-9A-Z]`:
+`EXAMPLE`, `PLACEHOLDER`, `XXX`, `FAKE`, `DUMMY`, `SAMPLE`, `TODO`) or the
+next `AKIA` begins, and it stops at 20 characters when such a word begins
+inside the first 20 and runs past them. That keeps the boundary the
+20-character pattern had wherever something is glued to a key:
+
+- A key followed directly by a placeholder word (`AKIA<16>EXAMPLE`), or by
+  the rest of one (a key ending `F` followed by `AKE`), matches without the
+  word. The key is reported whether or not the caller passes the pattern
+  to `isKnownExample`. If the body read on past 20, the whole value would
+  hold the word and the key would be set aside.
+- A key written directly after an example key (`AKIA…EXAMPLE` then `AKIA…`)
+  is still a match of its own, and `findRealMatch` returns it. If the body
+  read on, both would be one match holding `EXAMPLE` and set aside.
+- An example key, and a value with a placeholder word in its first 20
+  characters, are still set aside.
+
+`aws-sts` (`ASIA`) is unchanged.
+
+The vendor-format sweep covers `aws-access` at 16, 17, 20 and 128 characters,
+and `github-refresh` alongside the other GitHub prefixes. New tests check each
+of the cases above, with and without the pattern passed, for every
+placeholder word in the list. They fail if the body is a plain
+`[0-9A-Z]{12,124}`.
 
 ### A run of words after HRKU-, fo1_, glpat-, GR1348941 or dckr_pat_ is not a token
 

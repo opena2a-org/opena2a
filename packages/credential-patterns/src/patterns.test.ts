@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { CONFIG_FILES, CREDENTIAL_PATTERNS, CREDENTIAL_PREFIX_QUICK_CHECK } from './patterns.js';
-import { findRealMatch } from './match.js';
+import { CONFIG_FILES, CREDENTIAL_PATTERNS, CREDENTIAL_PREFIX_QUICK_CHECK, KNOWN_EXAMPLE_KEYS, PLACEHOLDER_INDICATORS } from './patterns.js';
+import { findRealMatch, isKnownExample } from './match.js';
 
 /**
  * Test data for each pattern: valid strings that MUST match, invalid strings that MUST NOT.
@@ -108,7 +108,8 @@ const PATTERN_TEST_CASES: Record<string, { valid: string[]; invalid: string[] }>
   // Cloud
   'aws-access': {
     valid: [awsAccessTestKey],
-    invalid: ['AKIA123', 'BKIAIOSFODNN7EXAMPLE'],
+    // 15 characters is one short of the 16 the IAM API allows.
+    invalid: ['AKIA123', 'BKIAIOSFODNN7EXAMPLE', ['AKIA', 'J7Q2X5R8L3N'].join('')],
   },
   'aws-sts': {
     valid: [awsStsTestKey],
@@ -643,7 +644,9 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
     { id: 'github-oauth', prefix: 'gho' },
     { id: 'github-app', prefix: 'ghs' },
     { id: 'github-user-to-server', prefix: 'ghu' },
+    { id: 'github-refresh', prefix: 'ghr' },
   ];
+  const UPPER_BODY = 'J7Q2X5R8L3NW4M6PH9K1V0BZC';
   const slack = (kind: 'b' | 'p', tail: string) =>
     kind === 'b'
       ? ['xox', 'b-', '123456789012-', '1234567890123-', tail].join('')
@@ -670,6 +673,11 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
     ...[32, 33, 80].map(n => {
       const value = slack('p', run(HEX_BODY, n));
       return { id: 'slack', at: `xoxp secret ${n}`, line: `SLACK_TOKEN=${value}`, value };
+    }),
+    // AWS access key ID: the IAM API allows 16 to 128 characters; keys issued today are 20
+    ...[16, 17, 20, 128].map(n => {
+      const value = ['AKIA', run(UPPER_BODY, n - 4)].join('');
+      return { id: 'aws-access', at: `${n} chars`, line: `aws_access_key_id = ${value}`, value };
     }),
     // Square: the documented 64-character token, quoted, unquoted, and as a bearer value
     ...['"%"', "'%'", 'token: %', 'Authorization: Bearer %', '%'].map(shape => {
@@ -698,6 +706,7 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
     ...GITHUB.map(({ id, prefix }) => ({
       id, letters: prefix, placeholder: [prefix, '_', 'placeholder', run(BODY, 25)].join(''),
     })),
+    { id: 'aws-access', letters: 'AKIA', placeholder: ['AKIA', 'EXAMPLE', run(UPPER_BODY, 13)].join('') },
     { id: 'square-access-token', letters: 'EAAA', placeholder: ['EAAA', 'EXAMPLE', run(BODY, 53)].join('') },
   ];
 
@@ -720,6 +729,82 @@ describe('vendor-format sweep (secretless-ai#135)', () => {
       expect(findRealMatch(placeholder, p)).toBeNull();
     });
   }
+});
+
+describe('aws-access: a word or key glued to a key does not hide it (secretless-ai#135)', () => {
+  // The 20-character pattern ended at the key, so whatever was written
+  // directly after it stayed outside the match, and a key written directly
+  // after an example key was a match of its own. The wider body must keep both,
+  // whether the caller passes the pattern to isKnownExample or not.
+  const p = CREDENTIAL_PATTERNS.find(c => c.id === 'aws-access')!;
+  const KEY = ['AKIA', 'J7Q2X5R8L3NW4M6P'].join('');
+  const docs = [...KNOWN_EXAMPLE_KEYS].filter(k => k.startsWith('AKIA'));
+  const upperWords = [...new Set(PLACEHOLDER_INDICATORS.map(w => w.toUpperCase()).filter(w => /^[0-9A-Z]+$/.test(w)))];
+
+  it('has the example keys and placeholder words to sweep', () => {
+    expect(docs.length).toBeGreaterThan(0);
+    expect(upperWords).toEqual(expect.arrayContaining(['EXAMPLE', 'FAKE', 'XXX', 'SAMPLE', 'TODO']));
+  });
+
+  for (const word of upperWords) {
+    it(`a key followed by ${word} is reported with and without the pattern`, () => {
+      const line = `id = ${KEY}${word}`;
+      const m = line.match(p.regex)!;
+      expect(m[0]).toBe(KEY);
+      expect(isKnownExample(line, m)).toBe(false);
+      expect(findRealMatch(line, p)?.[0]).toBe(KEY);
+    });
+
+    it(`a key whose last character begins ${word} is reported with and without the pattern`, () => {
+      // A key ending `F` with `AKE` written after it.
+      const key = KEY.slice(0, 19) + word[0];
+      const line = `id = ${key}${word.slice(1)}`;
+      const m = line.match(p.regex)!;
+      expect(m[0]).toBe(key);
+      expect(isKnownExample(line, m)).toBe(false);
+      expect(findRealMatch(line, p)?.[0]).toBe(key);
+    });
+
+    it(`a key past 20 characters stops at ${word}`, () => {
+      const key = ['AKIA', 'J7Q2X5R8L3NW4M6P', 'H9K1V0BZ'].join('');
+      const line = `id = ${key}${word}`;
+      expect(findRealMatch(line, p)?.[0]).toBe(key);
+      expect(isKnownExample(line, line.match(p.regex)!)).toBe(false);
+    });
+  }
+
+  for (const example of [...docs, ['AKIA', 'FAKE', 'FAKE', 'FAKE', 'FAKE'].join('')]) {
+    it(`a key written directly after ${example} is a match of its own`, () => {
+      const line = `id = ${example}${KEY}`;
+      expect(line.match(p.regex)![0]).toBe(example);
+      expect(findRealMatch(line, p)?.[0]).toBe(KEY);
+    });
+
+    it(`a key written directly before ${example} is a match of its own`, () => {
+      const line = `id = ${KEY}${example}`;
+      expect(findRealMatch(line, p)?.[0]).toBe(KEY);
+    });
+  }
+
+  it('an example key with more characters after it is still set aside', () => {
+    for (const example of docs) {
+      expect(findRealMatch(`id = ${example}ZZZ`, p)).toBeNull();
+      expect(findRealMatch(`id = ${example}`, p)).toBeNull();
+    }
+  });
+
+  it('a placeholder word inside the first 20 characters still sets the value aside', () => {
+    for (const word of upperWords) {
+      const value = ['AKIA', word, 'J7Q2X5R8L3NW4M6PH9K1V0BZC'].join('').slice(0, 24);
+      expect(findRealMatch(`id = ${value}`, p), value).toBeNull();
+    }
+  });
+
+  it('the match stops at 128 characters', () => {
+    const value = ['AKIA', 'J7Q2X5R8L3NW4M6PH9K1V0BZC'.repeat(6)].join('');
+    expect(value.length).toBeGreaterThan(128);
+    expect(value.match(p.regex)![0]).toBe(value.slice(0, 128));
+  });
 });
 
 describe('detection preserved for assembled fixtures', () => {
