@@ -120,6 +120,55 @@ describe('guard', () => {
     expect(status.tampered).toBe(0);
   });
 
+  it('status counts tampered, missing and unsigned as verify does', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"test"}');
+    fs.writeFileSync(path.join(tempDir, 'tsconfig.json'), '{}');
+    fs.writeFileSync(path.join(tempDir, 'Dockerfile'), 'FROM node');
+    fs.writeFileSync(path.join(tempDir, 'mcp.json'), '{}');
+    await guard({ subcommand: 'sign', targetDir: tempDir, files: ['package.json', 'tsconfig.json', 'Dockerfile'], format: 'json' });
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"changed"}');
+    fs.rmSync(path.join(tempDir, 'Dockerfile'));
+
+    const verify = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, format: 'json' }));
+    const status = await captureStdout(() => guard({ subcommand: 'status', targetDir: tempDir, format: 'json' }));
+    const v = JSON.parse(verify.output);
+    const s = JSON.parse(status.output);
+
+    expect(v.tampered).toBe(1);
+    expect(v.missing).toBe(1);
+    expect(s.tampered).toBe(v.tampered);
+    expect(s.missing).toBe(v.missing);
+    expect(s.unsigned).toBe(v.unsigned);
+    expect(s.passed).toBe(v.passed);
+    expect(s.signed).toBe(v.totalSigned);
+    expect(status.exitCode).toBe(1);
+    expect(verify.exitCode).toBe(1);
+
+    const text = await captureStdout(() => guard({ subcommand: 'status', targetDir: tempDir, format: 'text' }));
+    expect(text.output).toMatch(/Tampered:\s+\S*1/);
+    expect(text.output).toMatch(/Missing:\s+\S*1/);
+  });
+
+  it('every TAMPERED row in verify has a fix line under it', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"test"}');
+    fs.writeFileSync(path.join(tempDir, 'tsconfig.json'), 'not json');
+    await guard({ subcommand: 'sign', targetDir: tempDir, format: 'json' });
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"changed"}');
+    fs.writeFileSync(path.join(tempDir, 'tsconfig.json'), 'still not json');
+
+    const { exitCode, output } = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, format: 'text' }));
+    expect(exitCode).toBe(1);
+    // eslint-disable-next-line no-control-regex
+    const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+    const tamperedRows = lines.map((line, i) => ({ line, i })).filter(({ line }) => / TAMPERED /.test(line));
+    expect(tamperedRows).toHaveLength(2);
+    for (const { i } of tamperedRows) {
+      let j = i + 1;
+      while (j < lines.length && /^\s+(expected|diff):/.test(lines[j])) j++;
+      expect(lines[j]).toMatch(/^\s+fix: .*opena2a guard resign/);
+    }
+  });
+
   it('sign with custom --files only signs specified files', async () => {
     fs.writeFileSync(path.join(tempDir, 'package.json'), '{}');
     fs.writeFileSync(path.join(tempDir, 'tsconfig.json'), '{}');
