@@ -7,8 +7,9 @@ import { CREDENTIAL_PATTERNS } from './patterns.js';
 const AWS_DOCS_EXAMPLE = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
 const AWS_REAL_SHAPED = ['AKIA', 'REALKEY1234567890'].join('');
 const AWS_EXAMPLE_SHAPED = ['AKIA', 'EXAMPLEKEY1234567'].join('');
-// The AWS Access Key regex is AKIA[0-9A-Z]{16}: a match is exactly 20 chars.
-const AWS_REAL_SHAPED_MATCH = AWS_REAL_SHAPED.slice(0, 20);
+// AWS_REAL_SHAPED is a 21-character id. Standing alone (quoted), the whole id
+// is the match; glued to more upper-case text, the classic 20 characters are.
+const AWS_REAL_SHAPED_MATCH = AWS_REAL_SHAPED;
 
 function patternByName(name: string) {
   const p = CREDENTIAL_PATTERNS.find(p => p.name === name);
@@ -271,7 +272,7 @@ describe('findRealMatch (issue #51 — known-example shadowing)', () => {
     const awsPattern = patternByName('AWS Access Key');
     const match = findRealMatch(line, awsPattern);
     expect(match).not.toBeNull();
-    // AWS regex is AKIA[0-9A-Z]{16} — match is exactly 20 chars, trailing digits truncated.
+    // The quoted id stands alone, so the match is the whole 21-character id.
     expect(match![0]).toBe(AWS_REAL_SHAPED_MATCH);
   });
 
@@ -627,4 +628,86 @@ describe('isKnownExample — a comment on the line is not a placeholder marker',
       expect(findRealMatch(commented, pattern)).toBeNull();
     });
   }
+});
+
+// The aws-access pattern was widened to the 16-to-128-character ids the IAM
+// API reference allows. A wider match can take upper-case text glued to a key,
+// so these check that the allowlist still judges the key by itself: a
+// documented example or placeholder text next to a key, before or after it,
+// never hides the key. Fixtures are assembled from parts.
+describe('aws-access widened: a placeholder or documented example glued to a key never hides it', () => {
+  const aws = CREDENTIAL_PATTERNS.find(p => p.id === 'aws-access')!;
+  // The pattern as it was before widening, for the "reports no less" property.
+  const classic = { ...aws, regex: new RegExp(['AKIA', '[0-9A-Z]{16}'].join('')), narrow: undefined };
+  const KEY = ['AKIA', 'Q7RT2MZ9', 'KX4BHN6W'].join('');
+  const LONG_KEY = ['AKIA', 'Q7RT2MZ9', 'KX4BHN6W', 'J3C5PD8L'].join('');
+  const DOC = AWS_DOCS_EXAMPLE;
+  const FAKE_ID = ['AKIA', 'FAKE'.repeat(4)].join('');
+
+  const GLUED: Array<[string, string]> = [
+    ['the documented example key glued in front', DOC + KEY],
+    ['an all-FAKE id glued in front', FAKE_ID + KEY],
+    ['EXAMPLE glued after', KEY + 'EXAMPLE'],
+    ['FAKE glued after', KEY + 'FAKE'],
+    ['XXXX glued after', KEY + 'XXXX'],
+    ['PLACEHOLDER glued after', KEY + 'PLACEHOLDER'],
+    ['the documented example key glued after', KEY + DOC],
+    ['placeholders on both sides', FAKE_ID + KEY + 'SAMPLE'],
+  ];
+
+  for (const [label, token] of GLUED) {
+    it(`${label}: findRealMatch reports the key itself`, () => {
+      const line = `aws_access_key_id = "${token}"`;
+      // The widened pattern takes the whole glued token, and the value alone
+      // reads as a placeholder: this is the route that hid the key.
+      const wide = line.match(aws.regex)!;
+      expect(wide[0]).toBe(token);
+      expect(isKnownExample(line, wide)).toBe(true);
+      expect(isKnownExample(line, wide, aws)).toBe(false);
+      const m = findRealMatch(line, aws);
+      expect(m?.[0]).toBe(KEY);
+      expect(m?.index).toBe(line.indexOf(KEY));
+    });
+  }
+
+  it('a placeholder word starting inside the classic 16 characters still reports what the classic form did', () => {
+    // AKIA, eleven characters, EXAMPLE: the classic form took AKIA, the eleven
+    // and EXAMP, which holds no placeholder word, and reported it.
+    const token = ['AKIA', 'Q7RT2MZ9KX4', 'EXAMPLE'].join('');
+    const line = `id: ${token}`;
+    expect(findRealMatch(line, classic)?.[0]).toBe(token.slice(0, 20));
+    expect(findRealMatch(line, aws)?.[0]).toBe(token.slice(0, 20));
+  });
+
+  it('only a match that IS a known example or placeholder in whole is set aside', () => {
+    for (const token of [DOC, FAKE_ID, DOC + FAKE_ID, ['AKIA', 'EXAMPLE', 'Q7RT2MZ9'].join('')]) {
+      expect(findRealMatch(`id = "${token}"`, aws), token).toBeNull();
+    }
+  });
+
+  it('a clean long id is reported whole', () => {
+    const line = `id = "${LONG_KEY}"`;
+    expect(findRealMatch(line, aws)?.[0]).toBe(LONG_KEY);
+  });
+
+  it('reports no less than the classic form on any line built from keys, examples and placeholder text', () => {
+    const FRAGMENTS = [DOC, FAKE_ID, KEY, LONG_KEY, 'EXAMPLE', 'FAKE', 'XXXX', 'SAMPLE', 'Q7RT', 'example', ' ', '"'];
+    const lines: string[] = [];
+    const build = (prefix: string, depth: number) => {
+      if (depth === 0) return;
+      for (const f of FRAGMENTS) {
+        const s = prefix + f;
+        lines.push(s, `id=${s};`, `X${s}Y`);
+        build(s, depth - 1);
+      }
+    };
+    build('', 3);
+    const missed: string[] = [];
+    for (const line of lines) {
+      const before = findRealMatch(line, classic);
+      const after = findRealMatch(line, aws);
+      if (before && !after) missed.push(line);
+    }
+    expect(missed).toEqual([]);
+  });
 });

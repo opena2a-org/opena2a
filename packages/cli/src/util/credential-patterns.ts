@@ -351,10 +351,8 @@ export function loadCanonicalPatterns(): Promise<CanonicalCredentialPattern[]> {
 
 /**
  * Map a raw credential value onto the canonical catalog to recover the precise
- * provider label and env-var prefix. The catalog orders specific prefixes before
- * catch-alls (`sk-ant-` / `sk-proj-` / `sk-or-v1-` before `sk-[48,]`; Stripe
- * `sk_live_`/`sk_test_` are their own entries), so the FIRST entry whose regex
- * matches the value is the correct provider.
+ * provider label and env-var prefix, chosen as {@link matchCatalogEntry}
+ * chooses it with no local severity.
  *
  * Returns null when nothing in the catalog matches — callers keep their local
  * label. Detection is unchanged: this only relabels values the local scanner
@@ -369,21 +367,55 @@ export function classifyCredentialValue(
 }
 
 /**
- * The first catalog entry whose regex matches `value`, with the match itself so
- * a caller can tell whether the catalog span covers the whole value.
+ * The catalog entry that labels `value`, with its match so a caller can tell
+ * whether the catalog span covers the whole value.
+ *
+ * Every entry whose regex matches is a candidate, not only the first: a value
+ * can hold a run another entry also matches (a Stripe live key whose body
+ * holds `AKIA` and twelve upper-case letters and digits matches the widened
+ * `aws-access` entry, which comes first in the catalog), and the first match
+ * would then relabel the Stripe key and drop it from critical to the local
+ * severity. The label is the candidate that gives the finding the highest
+ * severity ({@link catalogLabelSeverity}); among equals the one whose match
+ * is longest; among those the first in catalog order.
  */
 function matchCatalogEntry(
   value: string,
   catalog: CanonicalCredentialPattern[],
+  localSeverity?: string,
 ): { pattern: CanonicalCredentialPattern; match: RegExpExecArray } | null {
+  let best: { pattern: CanonicalCredentialPattern; match: RegExpExecArray; rank: number } | null = null;
   for (const p of catalog) {
     // The catalog regexes are non-global, but clone defensively so a stray `g`
     // flag can't leak `lastIndex` state across calls.
     const re = new RegExp(p.regex.source, p.regex.flags.replace('g', ''));
     const match = re.exec(value);
-    if (match) return { pattern: p, match };
+    if (!match) continue;
+    const rank = SEVERITY_RANK[catalogLabelSeverity(p, match, value, localSeverity)] ?? -1;
+    if (!best || rank > best.rank || (rank === best.rank && match[0].length > best.match[0].length)) {
+      best = { pattern: p, match, rank };
+    }
   }
-  return null;
+  return best && { pattern: best.pattern, match: best.match };
+}
+
+/**
+ * The severity a local finding has when it carries the label of catalog entry
+ * `pattern`: the catalog severity when the breadth pass ({@link BREADTH_DETECT_IDS})
+ * runs that entry and its match covers the whole value, and that is higher than
+ * the local severity; otherwise the local severity. See {@link refineCredentialLabel}.
+ */
+function catalogLabelSeverity(
+  pattern: CanonicalCredentialPattern,
+  match: RegExpExecArray,
+  value: string,
+  localSeverity?: string,
+): string {
+  const local = localSeverity ?? '';
+  const span = match[1] ?? match[0];
+  if (span !== value || !BREADTH_DETECT_IDS.has(pattern.id)) return local;
+  const catalogSeverity = catalogSeverityForCategory(pattern.category);
+  return (SEVERITY_RANK[catalogSeverity] ?? -1) > (SEVERITY_RANK[local] ?? -1) ? catalogSeverity : local;
 }
 
 /** Severity rank for the catalog-vs-local comparison in {@link refineCredentialLabel}. */
@@ -407,8 +439,11 @@ export interface RefinedCredentialLabel {
 }
 
 /**
- * Apply {@link classifyCredentialValue} to a local match, but only for the
- * generic/catch-all buckets in {@link REFINABLE_FINDING_IDS}.
+ * Relabel a local match from the catalog ({@link matchCatalogEntry}, given
+ * the local severity), but only for the generic/catch-all buckets in
+ * {@link REFINABLE_FINDING_IDS}. When more than one catalog entry matches the
+ * value, the label is the one that gives the highest severity, so a relabel
+ * never lowers the severity the finding would have had.
  *
  * When the catalog recovers a DIFFERENT provider than the local pattern's title
  * (e.g. "OpenRouter API Key" in place of CRED-002's "OpenAI API Key", or "Stripe
@@ -442,7 +477,7 @@ export function refineCredentialLabel(
   catalog: CanonicalCredentialPattern[],
 ): RefinedCredentialLabel {
   if (!REFINABLE_FINDING_IDS.has(findingId)) return fallback;
-  const hit = matchCatalogEntry(value, catalog);
+  const hit = matchCatalogEntry(value, catalog, fallback.severity);
   if (!hit || hit.pattern.name === fallback.title) return fallback;
   const refined: RefinedCredentialLabel = {
     title: hit.pattern.name,
@@ -450,12 +485,10 @@ export function refineCredentialLabel(
     explanation: `${hit.pattern.name} hardcoded in source. Anyone who can read this file can use it to access the associated account.`,
     businessImpact: 'Grants access to the associated service. Migrate to an environment variable and rotate the credential.',
   };
-  const span = hit.match[1] ?? hit.match[0];
-  if (span === value && BREADTH_DETECT_IDS.has(hit.pattern.id)) {
-    const catalogSeverity = catalogSeverityForCategory(hit.pattern.category);
-    const localRank = SEVERITY_RANK[fallback.severity ?? ''] ?? -1;
-    if ((SEVERITY_RANK[catalogSeverity] ?? -1) > localRank) refined.severity = catalogSeverity;
-  }
+  // Never lower than the local severity: catalogLabelSeverity returns the
+  // local one unless the catalog one is higher.
+  const severity = catalogLabelSeverity(hit.pattern, hit.match, value, fallback.severity);
+  if (severity !== (fallback.severity ?? '')) refined.severity = severity;
   return refined;
 }
 
