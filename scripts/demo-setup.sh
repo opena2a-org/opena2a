@@ -36,7 +36,7 @@ cat > config.js << 'CONFIGJS'
 // Agent configuration
 const API_KEY = "sk-FAKE-demo-key-not-real-abc123";
 const AGENT_NAME = "research-assistant";
-const MODEL = "claude-sonnet-4-20250514";
+const MODEL = "claude-sonnet-4-6";
 
 module.exports = { API_KEY, AGENT_NAME, MODEL };
 CONFIGJS

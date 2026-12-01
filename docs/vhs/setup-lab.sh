@@ -55,7 +55,7 @@ const MAPS_KEY = "AIzaSyFAKE-dG7hK9mN2vL5pR8wT3yXz";
 
 async function chat(message) {
   return client.messages.create({
-    model: "claude-sonnet-4-5-20250929",
+    model: "claude-sonnet-4-6",
     max_tokens: 1024,
     messages: [{ role: "user", content: message }],
   });
