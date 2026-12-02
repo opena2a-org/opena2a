@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { type ShieldStatus, type ToolStatus, type PolicyMode, type ShieldIntegrityStatus, SHIELD_EVENTS_FILE, SHIELD_REPORTS_DIR } from './types.js';
@@ -9,6 +9,7 @@ import { loadPolicy, policyModeOf } from './policy.js';
 import { CHILD_ENV_CONTRACTS } from '../adapters/registry.js';
 import { probeEnv } from '../util/child-env.js';
 import { getAimCoreDir } from '../util/aim-core-dir.js';
+import { formatAge, lastEventTime, liveMonitorPid } from './arp-monitor.js';
 import { programOnPath, withAbsolutePathDirs, withEmptyWorkDir, type EmptyWorkDir } from '../util/program-on-path.js';
 
 function getShieldDir(): string {
@@ -52,7 +53,7 @@ function helperVersion(
   }
 }
 
-function detectTool(name: string, workDir: EmptyWorkDir): ToolStatus {
+function detectTool(name: string, workDir: EmptyWorkDir, projectDir: string = process.cwd()): ToolStatus {
   switch (name) {
     case 'Secretless': {
       const { installed, version } = helperVersion('secretless-ai', workDir);
@@ -81,16 +82,26 @@ function detectTool(name: string, workDir: EmptyWorkDir): ToolStatus {
     }
 
     case 'ARP': {
-      const configExists = existsSync(join(process.cwd(), '.arp.yaml')) ||
-        existsSync(join(process.cwd(), 'arp.yaml'));
-      const eventsPath = join(process.cwd(), '.opena2a', 'arp', 'events.jsonl');
-      const hasEvents = existsSync(eventsPath);
+      // Read from the directory status was asked about, not wherever the
+      // command happened to start.
+      const configExists = existsSync(join(projectDir, '.arp.yaml')) ||
+        existsSync(join(projectDir, 'arp.yaml'));
+      // "monitoring" only on a live monitor's witness. An events file outlives
+      // the monitor that wrote it, so on its own it says only that events were
+      // once recorded, and when the last one was.
+      const monitoring = liveMonitorPid(projectDir) !== null;
+      const lastEvent = monitoring ? null : lastEventTime(projectDir);
+      const keyMetric = monitoring
+        ? 'monitoring'
+        : lastEvent !== null
+          ? `events recorded, no monitor running (last event ${formatAge(lastEvent)})`
+          : configExists ? 'configured' : 'not configured';
       return {
         name: 'Runtime Guard (ARP)',
-        installed: configExists,
-        active: hasEvents,
+        installed: configExists || monitoring || lastEvent !== null,
+        active: monitoring,
         version: null,
-        keyMetric: hasEvents ? 'monitoring' : configExists ? 'configured' : 'not configured',
+        keyMetric,
       };
     }
 
@@ -185,7 +196,7 @@ export function getShieldStatus(targetDir?: string): ShieldStatus {
   const tools: ToolStatus[] = withEmptyWorkDir('opena2a-shield-status-', (workDir) => [
     detectTool('Secretless', workDir),
     detectTool('AIM Core', workDir),
-    detectTool('ARP', workDir),
+    detectTool('ARP', workDir, resolve(targetDir ?? process.cwd())),
     detectTool('Browser Guard', workDir),
     detectTool('HMA', workDir),
     detectTool('Registry', workDir),

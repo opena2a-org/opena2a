@@ -14,6 +14,7 @@ import { bold, green, yellow, red, dim, gray, cyan } from '../util/colors.js';
 import { severityColor } from '../util/format.js';
 import * as yaml from 'js-yaml';
 import { detectProject } from '../util/detect.js';
+import { writeMonitorWitness } from '../shield/arp-monitor.js';
 
 // --- ARP config shape ---
 //
@@ -184,6 +185,10 @@ async function runtimeStart(targetDir: string, options: RuntimeOptions): Promise
 
     const instance = new ARPClass(configPath);
     await instance.start();
+    // The witness `shield status` reads to say a monitor is running; an
+    // events file alone outlives the monitor that wrote it.
+    const removeWitness = writeMonitorWitness(targetDir);
+    process.once('exit', removeWitness);
 
     const status = instance.getStatus();
     const monitorCount = status.monitors?.length ?? 0;
@@ -209,6 +214,7 @@ async function runtimeStart(targetDir: string, options: RuntimeOptions): Promise
           process.stdout.write('\n' + dim('Stopping ARP monitoring...\n'));
         }
         await instance.stop();
+        removeWitness();
         if (!isJson) {
           process.stdout.write(green('ARP monitoring stopped.\n'));
         }
