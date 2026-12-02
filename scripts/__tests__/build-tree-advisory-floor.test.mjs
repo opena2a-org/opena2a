@@ -83,6 +83,12 @@ const CLEARED = [
     lastAffected: '2.3.0',
     advisories: ['GHSA-27r3-jxmh-p828'],
   },
+  {
+    name: 'cross-spawn',
+    introduced: '7.0.0',
+    lastAffected: '7.0.6',
+    advisories: ['GHSA-ghv9-86vm-4v8m'],
+  },
 ];
 
 function parseVersion(version) {
