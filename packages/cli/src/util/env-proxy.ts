@@ -48,10 +48,16 @@ type Env = Record<string, string | undefined>;
  * password ends the host part before the '@'.
  */
 export function redactProxyUrl(raw: string): string {
-  // `new URL` ignores surrounding whitespace, so the scheme test must too, or
-  // an `http://` URL with a leading space would miss it and be printed
-  // without its scheme.
-  const value = raw.trim();
+  // `new URL` ignores surrounding C0 controls and spaces (U+0000 to U+0020),
+  // so the scheme test must too, or an `http://` URL with a leading space
+  // would miss it and be printed without its scheme. Only those are removed:
+  // String.prototype.trim would also remove U+00A0 and U+FEFF, which `new URL`
+  // keeps, and print as http a value the CLI cannot use as one.
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) <= 0x20) start++;
+  while (end > start && raw.charCodeAt(end - 1) <= 0x20) end--;
+  const value = raw.slice(start, end);
   const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(value)?.[0] ?? '';
   const rest = value.slice(scheme.length);
   const hostPart = rest.slice(rest.lastIndexOf('@') + 1);

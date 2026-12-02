@@ -93,6 +93,7 @@ describe('envProxyFor', () => {
     expect(redactProxyUrl(' http://alice:FAKEpass@proxy.corp:8080')).toBe('http://proxy.corp:8080');
     expect(envProxyFor('https://aim.example.com', { HTTPS_PROXY: ' http://alice:FAKEpass@proxy.corp:8080' })?.url)
       .toBe('http://proxy.corp:8080');
+    expect(redactProxyUrl('\t\n http://alice:FAKEpass@proxy.corp:8080 \r\n')).toBe('http://proxy.corp:8080');
     // User info ends at the last `@` of the authority, as `new URL` reads it,
     // so a password that contains `@` is removed whole.
     expect(redactProxyUrl('alice:FAKEp@ss@proxy.corp:8080')).toBe('proxy.corp:8080');
@@ -100,6 +101,18 @@ describe('envProxyFor', () => {
     expect(redactProxyUrl('http://alice:FAKEp@ss@proxy.corp:8080')).toBe('http://proxy.corp:8080');
     // A value `new URL` rejects takes the fallback path, which splits the same way.
     expect(redactProxyUrl('http://alice:FAKEp@ss@proxy corp:8080')).toBe('http://proxy corp:8080');
+  });
+
+  it('keeps a leading no-break space or byte order mark, which `new URL` does not ignore', () => {
+    // Only U+0000 to U+0020 are trimmed, as the URL parser trims. A value that
+    // starts with U+00A0 or U+FEFF is not an http URL to the CLI, so it is not
+    // printed as one; its user name and password are still removed.
+    for (const lead of ['\u00A0', '\uFEFF']) {
+      const raw = `${lead}http://alice:FAKEpass@proxy.corp:8080`;
+      expect(redactProxyUrl(raw)).toBe('proxy.corp:8080');
+      const route = routeThroughEnvProxy('https://aim.example.com', { HTTPS_PROXY: raw });
+      expect(route).toEqual({ proxy: { url: 'proxy.corp:8080', variable: 'HTTPS_PROXY' }, routing: 'direct' });
+    }
   });
 
   it('honours NO_PROXY exact hosts, domain suffixes, ports and *', () => {
