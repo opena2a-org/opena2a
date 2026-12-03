@@ -513,6 +513,8 @@ for (const c of BIND_CASES) {
 const PASSED = (runs) =>
   `The review of pull request #${PR} at ${H} passed: ${runs} run(s), every attempt concluded with success.`;
 
+const CANCELLED_HINT = `A cancelled review run on an unchanged head fails every merge group of pull request #${PR}, even when a later run on ${H} succeeded; push a new commit to the pull request so the review runs on a new head.`;
+
 const RELAY_CASES = [
   // Passing.
   { name: 'one run, one attempt, success', passes: 1 },
@@ -533,9 +535,18 @@ const RELAY_CASES = [
     (verdict) => ({
       name: `an attempt concluded ${verdict}`,
       fixtures: { [attemptKey(7, 1)]: { conclusion: verdict } },
-      reason: `Review run 7 at ${H}, attempt 1 of 1, concluded '${verdict}', not success. https://example.test/runs/7`,
+      reason: `Review run 7 at ${H}, attempt 1 of 1, concluded '${verdict}', not success.${verdict === 'cancelled' ? ` ${CANCELLED_HINT}` : ''} https://example.test/runs/7`,
     }),
   ),
+  {
+    name: 'a run was cancelled and a later run on the same head succeeded',
+    fixtures: {
+      [RUNS_KEY]: { total_count: 2, workflow_runs: [reviewRun(8), reviewRun(7)] },
+      [attemptKey(7, 1)]: { conclusion: 'cancelled' },
+      [attemptKey(8, 1)]: { conclusion: 'success' },
+    },
+    reason: `Review run 7 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. ${CANCELLED_HINT} https://example.test/runs/7`,
+  },
   {
     name: 'an attempt carries no conclusion',
     fixtures: { [attemptKey(7, 1)]: { conclusion: null } },

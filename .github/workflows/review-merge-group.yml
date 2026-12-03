@@ -6,7 +6,16 @@
 # gate-file-approval.yml runs (byte for byte), and passes only when every
 # pull_request run of pr-review.yml on that pull request's head commit H
 # completed, and every attempt of every such run concluded with success. A
-# review that failed on H and was re-run to success does not pass. M carries
+# review that failed on H and was re-run to success does not pass.
+#
+# A cancelled run counts as a run that did not succeed. pr-review.yml cancels
+# a run in progress when another starts for the same pull request, and a run
+# can be cancelled by hand; if the head commit H is unchanged, the cancelled
+# run stays in H's list and fails every merge group of the pull request, even
+# when a later run on H succeeded. Re-running it adds an attempt but keeps the
+# cancelled one, and closing and reopening the pull request adds a run but
+# keeps the cancelled run. Push a new commit to the pull request (an empty
+# commit will do) so the review runs on a new head. M carries
 # H's review verdict only because M changes exactly the files the pull
 # request changes, blob for blob.
 #
@@ -256,6 +265,10 @@ jobs:
               attempt_conclusion=$(printf '%s' "$attempt_read" | jq -r '.conclusion // empty' 2> /dev/null) || attempt_conclusion=""
               if [ -z "$attempt_read" ]; then
                 echo "::error::Review run $run_id at $H, attempt $attempt of $run_attempts, could not be read. $run_url"
+                exit 1
+              fi
+              if [ "$attempt_conclusion" = "cancelled" ]; then
+                echo "::error::Review run $run_id at $H, attempt $attempt of $run_attempts, concluded 'cancelled', not success. A cancelled review run on an unchanged head fails every merge group of pull request #$bind_pr, even when a later run on $H succeeded; push a new commit to the pull request so the review runs on a new head. $run_url"
                 exit 1
               fi
               if [ "$attempt_conclusion" != "success" ]; then
