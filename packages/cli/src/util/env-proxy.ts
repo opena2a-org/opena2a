@@ -69,11 +69,33 @@ export function redactProxyUrl(raw: string): string {
   }
 }
 
-/** Loopback hosts never go through a proxy, so a local AIM keeps working. */
-const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1';
+/**
+ * Loopback hosts added to NO_PROXY when Node's built-in proxy support is on.
+ * That support matches each entry as one exact host, never as a range, so
+ * these are the usual spellings of the hosts isLoopback exempts:
+ * `::ffff:7f00:1` is how a URL writes [::ffff:127.0.0.1].
+ */
+const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,::ffff:7f00:1,0.0.0.0';
 
+/**
+ * Hosts that never go through a proxy, so a local AIM keeps working:
+ * localhost, 127.0.0.0/8, ::1, the IPv4-mapped loopback range
+ * ::ffff:127.0.0.0/104 and 0.0.0.0, which a connection reaches as this host.
+ * `host` is lower case and without brackets.
+ */
 function isLoopback(host: string): boolean {
-  return host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host);
+  if (host === 'localhost' || host === '0.0.0.0') return true;
+  if (net.isIPv4(host)) return host.startsWith('127.');
+  if (!net.isIPv6(host)) return false;
+  let ipv6: string;
+  try {
+    // The URL parser writes an IPv6 address one way: [::ffff:127.0.0.1] and
+    // [0:0:0:0:0:ffff:7f00:1] both become [::ffff:7f00:1].
+    ipv6 = new URL(`http://[${host}]`).hostname.slice(1, -1);
+  } catch {
+    return false;
+  }
+  return ipv6 === '::1' || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(ipv6);
 }
 
 /**
@@ -151,8 +173,8 @@ function parseHttpProxyUrl(raw: string): URL | null {
  * Make requests to `target` go through the proxy the environment names for
  * it. Returns null when no proxy applies, otherwise the proxy and how the
  * request reaches it. Turning on Node's built-in support affects every
- * fetch and http(s) request in this process and applies NO_PROXY (plus
- * loopback hosts) per request.
+ * fetch and http(s) request in this process and applies NO_PROXY (plus the
+ * hosts in LOOPBACK_NO_PROXY) per request.
  */
 export function routeThroughEnvProxy(target: string | URL, env: Env = process.env): ProxyRoute | null {
   const proxy = envProxyFor(target, env);
