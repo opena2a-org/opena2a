@@ -112,7 +112,9 @@ export async function login(options: LoginOptions): Promise<number> {
 
   // Step 3: Display instructions and open browser
   if (isJson) {
-    console.log(JSON.stringify({
+    // stdout carries exactly one JSON value, the outcome printed below; the
+    // code to approve is progress, so it goes to stderr where the user sees it.
+    console.error(JSON.stringify({
       status: 'awaiting_approval',
       userCode: deviceCode.userCode,
       verificationUri: deviceCode.verificationUri,
