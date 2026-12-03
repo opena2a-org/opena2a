@@ -5,7 +5,6 @@
  * - Dark theme (#0f172a bg, #1e293b cards, teal primary)
  * - 6-tab navigation (Overview, Credentials, Hygiene, Shield, HMA, Shadow AI)
  * - Composite score gauge with recovery summary
- * - Phase status cards with timing
  * - Cross-tab navigation
  * - Copy buttons for remediation commands
  *
