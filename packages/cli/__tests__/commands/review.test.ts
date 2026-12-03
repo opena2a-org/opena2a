@@ -107,6 +107,7 @@ import {
   CRITICAL_BAND,
   CRITICAL_FINDING_CAP,
   criticalFindingCap,
+  observationFindings,
   type ScoreState,
   type CredentialPhaseData,
   type ShieldPhaseData,
@@ -601,10 +602,13 @@ describe('review', () => {
     fs.writeFileSync(path.join(tempDir, 'logo.png'), 'PNG');
     fs.writeFileSync(path.join(tempDir, 'guide.pdf'), '%PDF-1.4');
     fs.writeFileSync(path.join(tempDir, '.toolrc'), 'x=1\n');
+    // An ignore rule for .env files, so the tree holds no finding at all.
+    fs.writeFileSync(path.join(tempDir, '.gitignore'), '.env\n');
 
     const { report, terminal, terminalLine, credentialsTab, overviewTab } = await reviewBothFormats(tempDir);
 
     expect(report.credentialData.filesScanned).toBe(0);
+    expect(report.reportFindings).toEqual([]);
     const credPhase = report.phases.find((p: any) => p.name === 'Credentials');
     expect(credPhase.detail).toBe('No files scanned for credentials');
 
@@ -615,7 +619,8 @@ describe('review', () => {
     const weightRow = (d: string) => report.scoreModel.weights.find((w: any) => w.dimension === d);
     expect(weightRow('credentials')).toEqual({ dimension: 'credentials', weight: 0, score: null });
     expect(weightRow('trust').weight).toBe(0.375);
-    expect(report.compositeScore).toBe(83);
+    // 83 without the .gitignore, whose ignore rule passes two Trust checks.
+    expect(report.compositeScore).toBe(92);
     // The check reads as init's does: no files scanned, not "no findings".
     const credentialHygiene = report.initData.hygieneChecks.find((c: any) => c.label === 'Credential scan');
     expect(credentialHygiene).toEqual({ label: 'Credential scan', status: 'info', detail: 'no files scanned' });
@@ -676,14 +681,17 @@ describe('review', () => {
 
   it('a directory with a readable source file and no credential keeps the clean wording', async () => {
     fs.writeFileSync(path.join(tempDir, 'index.js'), 'console.log("hello");\n');
+    fs.writeFileSync(path.join(tempDir, '.gitignore'), '.env\n');
 
     const { report, terminalLine, credentialsTab } = await reviewBothFormats(tempDir);
 
     expect(report.credentialData.filesScanned).toBeGreaterThanOrEqual(1);
+    expect(report.reportFindings).toEqual([]);
     const credPhase = report.phases.find((p: any) => p.name === 'Credentials');
     expect(credPhase.detail).toBe('No hardcoded credentials');
-    // A check that read a file keeps its score and weight.
-    expect(report.compositeScore).toBe(86);
+    // A check that read a file keeps its score and weight. 86 without the
+    // .gitignore, whose ignore rule passes two Trust checks.
+    expect(report.compositeScore).toBe(94);
     expect(credPhase.status).toBe('pass');
     expect(credPhase.score).toBe(100);
     expect(report.scoreModel.weights.find((w: any) => w.dimension === 'credentials'))
@@ -797,13 +805,60 @@ describe('review', () => {
     expect(report.hmaData.available).toBe(true);
     expect(report.findings.some((f: any) => f.id === 'NET-001')).toBe(true);
 
-    // 25 categories, less the unread credentials one, less the one that fired.
-    expect(terminalLine('Categories')).toContain('network (1 medium) · 23 others clear');
+    // 25 categories, less the unread credentials one, less the two that
+    // fired: the scanner's finding and the missing .gitignore the report's
+    // Summary counts too.
+    expect(terminalLine('Categories')).toContain('network (1 medium) · git hygiene (1 low) · 22 others clear');
     expect(terminalLine('Categories')).not.toContain('credentials');
     expect(terminalLine('Checks')).toContain('1 skipped (credentials — no files scanned)');
     expect(terminalLine('Verdict')).toContain('Usable with caveats');
     expect(terminalLine('Verdict')).not.toContain('No files were scanned for credentials');
     expect(terminal).not.toContain('all clear');
+  });
+
+  // The terminal Verdict and Categories line read the analyzers' findings
+  // only, so a tree with no .gitignore read "No security issues detected"
+  // while the report's Summary, which reads `reportFindings`, said "1 low
+  // finding to review". Both now read `reportFindings`.
+  it('the terminal Verdict and Categories line count the findings the report Summary counts', async () => {
+    fs.writeFileSync(path.join(tempDir, 'index.js'), 'console.log("hello");\n');
+
+    const { report, terminal, terminalLine, overviewTab } = await reviewBothFormats(tempDir);
+    const summary = overviewTab.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+    expect(report.reportFindings.map((f: any) => [f.title, f.severity]))
+      .toEqual([['No .gitignore in this directory', 'low']]);
+    expect(summary).toContain('No critical or high findings. 1 low finding to review.');
+    expect(summary).toContain('critical 0 high 0 medium 0 low 1');
+    expect(terminal).toContain('1 findings (0 critical, 0 high, 0 medium, 1 low)');
+    expect(terminalLine('Categories')).toContain('git hygiene (1 low) · 24 others clear');
+    expect(terminalLine('Verdict')).toContain('Usable with caveats. No .gitignore in this directory.');
+    expect(terminal).not.toContain('No security issues detected');
+    expect(terminal).not.toContain('all clear');
+  });
+
+  it('observationFindings feeds every report finding to the Categories line and the Verdict', () => {
+    const finding = (title: string, severity: string, category: string, foundBy: Array<[string, string]>) => ({
+      fingerprint: '00000000', title, severity, confidence: null, category,
+      foundBy: foundBy.map(([source, checkId]) => ({ source, checkId, lines: [] })),
+      locations: [], evidence: [], reason: null, fix: null, then: null, verify: null, advice: null,
+      recovery: { kind: 'none', points: 0, from: 90, to: 90 }, occurrences: 1,
+    }) as any;
+    const reportFindings = [
+      finding('.env is not ignored by git', 'medium', 'Git hygiene', [['hygiene', '.gitignore'], ['hma', 'ENV-001']]),
+      finding('Server binds to all interfaces', 'medium', 'Configuration', [['hma', 'NET-001']]),
+      finding('left-pad: prototype pollution\u001b[31m', 'high', 'Dependencies', [['advisories', 'OA2A-2026-0001']]),
+      finding('No dependency lock file', 'low', 'Supply chain', [['hygiene', 'Lock file']]),
+      finding('MCP server x has sensitive access (.mcp.json)', 'critical', 'MCP config', [['shadow-ai', 'mcp-server']]),
+      finding('1 signed config file changed since signing', 'high', 'Configuration', [['guard', 'tampered']]),
+    ];
+
+    const { categorizable, verdictFindings } = observationFindings(reportFindings);
+
+    expect(categorizable.map(c => c.checkId)).toEqual(['ENV-001', 'NET-001', 'DEP-ADVISORY', 'SUPPLY', 'MCP', 'CONFIG']);
+    expect(verdictFindings.map(v => v.severity)).toEqual(['medium', 'medium', 'high', 'low', 'critical', 'high']);
+    expect(verdictFindings.map(v => v.checkId)).toEqual(['.gitignore', 'NET-001', 'OA2A-2026-0001', 'Lock file', 'mcp-server', 'tampered']);
+    expect(verdictFindings[2].name).not.toContain('\u001b');
   });
 
   it('the Checks line carries the engine run\'s static and semantic counts, as scan prints them (#500)', async () => {
