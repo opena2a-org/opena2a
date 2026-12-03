@@ -93,6 +93,53 @@ export function compositeSoftensHighs(findings: ReadonlyArray<Pick<ReportFinding
     || (f.severity === 'high' && f.foundBy.some(b => b.source === 'advisories')));
 }
 
+/** Analyzers whose own check id names the cli-ui category of a finding. */
+const CHECK_ID_SOURCES = ['hma', 'credential-scan', 'shield'] as const;
+
+/** The check id that puts a finding no analyzer check id classifies into the
+ *  cli-ui category matching its report category. Runtime is Shield's, which
+ *  carries its own check id. */
+const CATEGORY_CHECK_ID: Record<FindingCategory, string> = {
+  'Secrets': 'CRED',
+  'Agent instructions': 'PROMPT',
+  'MCP config': 'MCP',
+  'Git hygiene': 'GIT',
+  'Supply chain': 'SUPPLY',
+  'Dependencies': 'DEP',
+  'Configuration': 'CONFIG',
+  'Runtime': '',
+  'Governance': 'GOV',
+};
+
+/**
+ * The terminal Observations block's findings: the Categories line and the
+ * Verdict read the list the report's Summary renders (`reportFindings`), so
+ * the terminal and the report count the same findings. Titles carry file
+ * names and Registry text, so they are cut to one printable line.
+ */
+export function observationFindings(reportFindings: ReadonlyArray<ReportFinding>): {
+  categorizable: LocalCategorizableFinding[];
+  verdictFindings: LocalVerdictFinding[];
+} {
+  const categorizable: LocalCategorizableFinding[] = [];
+  const verdictFindings: LocalVerdictFinding[] = [];
+  for (const f of reportFindings) {
+    const severity = f.severity as LocalSeverity;
+    const name = printable(f.title);
+    const analyzer = f.foundBy.find(b => (CHECK_ID_SOURCES as readonly string[]).includes(b.source));
+    const advisory = f.foundBy.some(b => b.source === 'advisories');
+    categorizable.push({
+      checkId: analyzer ? analyzer.checkId : advisory ? 'DEP-ADVISORY' : CATEGORY_CHECK_ID[f.category] ?? '',
+      name,
+      category: analyzer ? analyzer.source : f.foundBy[0]?.source,
+      passed: false,
+      severity,
+    });
+    verdictFindings.push({ severity, name, checkId: printable(f.foundBy[0]?.checkId ?? '') });
+  }
+  return { categorizable, verdictFindings };
+}
+
 export interface PhaseResult {
   name: string;
   status: 'pass' | 'warn' | 'fail' | 'skip';
@@ -684,17 +731,16 @@ export async function review(options: ReviewOptions): Promise<number> {
     detectData,
   };
 
-  // Severity counts. The Verdict counts a matched advisory beside `findings`,
-  // as the report's Overview does; the score and the counts sent to the
-  // Registry (`analyzerCounts`) do not, as it concerns a dependency. The
-  // terminal's finding line counts `reportFindings`, the list JSON and the
-  // report give, so the three never disagree on how many findings there are.
-  const advisoryFindings = reportFindings.filter(f => f.foundBy.some(b => b.source === 'advisories'));
-  const countBySeverity = (list: { severity: string }[]) => list.reduce((counts, f) => {
-    if (f.severity in counts) counts[f.severity as keyof typeof counts]++;
+  // Severity counts. The terminal's finding line, its Categories line and its
+  // Verdict count `reportFindings`, the list the JSON gives and the report's
+  // Summary renders, so they never disagree on how many findings there are.
+  // The counts sent to the Registry (`analyzerCounts`) stay those of the
+  // analyzers' own findings.
+  const countBySeverity = (list: ReadonlyArray<{ severity: string }>) => list.reduce((counts, f) => {
+    if (Object.prototype.hasOwnProperty.call(counts, f.severity)) counts[f.severity as keyof typeof counts]++;
     return counts;
   }, { critical: 0, high: 0, medium: 0, low: 0 });
-  const [analyzerCounts, sevCounts] = [countBySeverity(findings), countBySeverity([...findings, ...advisoryFindings])];
+  const [analyzerCounts, sevCounts] = [countBySeverity(findings), countBySeverity(reportFindings)];
   const findingCountLine = formatFindingCounts(reportFindings);
 
   // Why the advisories were not checked (a refused registry.url, no answer,
@@ -813,24 +859,9 @@ export async function review(options: ReviewOptions): Promise<number> {
       const projectLabel = report.projectType && report.projectType !== GENERIC_PROJECT_LABEL
         ? report.projectType
         : 'project';
-      const categorizable: LocalCategorizableFinding[] = findings.map(f => ({
-        checkId: f.id,
-        name: f.title,
-        category: f.source,
-        passed: false,
-        severity: f.severity as LocalSeverity,
-      }));
-      const verdictFindings: LocalVerdictFinding[] = findings.map(f => ({
-        severity: f.severity as LocalSeverity,
-        name: f.title,
-        checkId: f.id,
-      }));
-      // Advisory titles carry Registry text, cut to one printable line.
-      for (const f of advisoryFindings) {
-        const name = printable(f.title);
-        categorizable.push({ checkId: 'DEP-ADVISORY', name, category: 'supply-chain', passed: false, severity: f.severity as LocalSeverity });
-        verdictFindings.push({ severity: f.severity as LocalSeverity, name, checkId: printable(f.foundBy[0]?.checkId ?? '') });
-      }
+      // One list feeds the Categories line, the Verdict and the report's
+      // Summary: `reportFindings`.
+      const { categorizable, verdictFindings } = observationFindings(reportFindings);
       // A credential check that opened no file found nothing because it read
       // nothing. The block must not list credentials as clear, close the
       // category list with "(all clear)" or call the directory safe to use.
