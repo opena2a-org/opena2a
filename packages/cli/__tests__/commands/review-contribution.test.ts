@@ -129,6 +129,33 @@ describe('contributionPackage', () => {
   });
 });
 
+// Regression (#410): the package's version was not sent, so the Registry
+// filed every review of a package under no version.
+describe('contributionPackage version', () => {
+  it('a package.json version in semantic version form goes with the name', () => {
+    for (const version of ['1.0.0', '0.0.0', '10.20.30', '1.0.0-beta.1', '1.0.0+build.5', '2.1.0-rc-1+sha.abc']) {
+      expect(contributionPackage({ type: 'node', name: 'revfix', version }), version)
+        .toEqual({ name: 'revfix', type: 'npm', version });
+    }
+  });
+
+  it('a version that is missing or not a semantic version is left out, and the name is still sent', () => {
+    const notAVersion: unknown[] = [
+      undefined, null, '', ' 1.0.0', '1.0.0 ', '1.0.0\n', 'v1.0.0', '1.0', '01.0.0', '1.0.0-', '1.0.0-a..b',
+      `1.0.0-${'a'.repeat(300)}`, 'latest', '^1.0.0', 1, true, { major: 1 }, ['1.0.0'],
+    ];
+    for (const version of notAVersion) {
+      expect(contributionPackage({ type: 'node', name: 'revfix', version }), JSON.stringify(version))
+        .toEqual({ name: 'revfix', type: 'npm' });
+    }
+  });
+
+  it('a version does not make a project that contributes nothing contribute', () => {
+    expect(contributionPackage({ type: 'python', name: 'revfix', version: '1.0.0' })).toBeNull();
+    expect(contributionPackage({ type: 'node', name: null, version: '1.0.0' })).toBeNull();
+  });
+});
+
 describe('contributionCategory', () => {
   const reportFinding = (category: ReportFinding['category'], source: ReportFinding['foundBy'][number]['source'], checkId: string, file: string | null, line: number | null = null) =>
     ({ category, foundBy: [{ source, checkId, lines: [] }], locations: file ? [{ file, line }] : [] }) as unknown as ReportFinding;
@@ -175,9 +202,9 @@ describe('contributionPackage on a detected tree', () => {
   });
 
   it('a named package.json on its own, or beside a Dockerfile, contributes as npm', () => {
-    expect(contributionPackage(detectProject(dir))).toEqual({ name: 'revfix-front', type: 'npm' });
+    expect(contributionPackage(detectProject(dir))).toEqual({ name: 'revfix-front', type: 'npm', version: '1.0.0' });
     fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM scratch\n');
-    expect(contributionPackage(detectProject(dir))).toEqual({ name: 'revfix-front', type: 'npm' });
+    expect(contributionPackage(detectProject(dir))).toEqual({ name: 'revfix-front', type: 'npm', version: '1.0.0' });
   });
 
   it.each([
@@ -272,6 +299,35 @@ describe('review contribution', () => {
     for (const f of report.findings) {
       expect(['credential-scan', 'hma', 'shield', 'hygiene', 'guard', 'shadow-ai', 'advisories']).not.toContain(f.category);
     }
+  });
+
+  // Regression (#410): the scan was sent with no package version.
+  it('the scan is sent with the package version and a category for each finding', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'revfix', version: '2.3.4' }));
+    fs.writeFileSync(path.join(tempDir, '.gitignore'), 'node_modules\n');
+    fs.writeFileSync(path.join(tempDir, 'config.ts'), `const key = "${'sk-ant-api03-' + 'A'.repeat(85)}";\n`);
+
+    await runReview(tempDir);
+
+    expect(submission.submitScanReport).toHaveBeenCalledTimes(1);
+    const [, report] = submission.submitScanReport.mock.calls[0] as unknown as [string, { packageVersion?: string; findings: { category: string }[] }];
+    expect(report.packageVersion).toBe('2.3.4');
+    expect(report.findings.length).toBeGreaterThan(0);
+    for (const f of report.findings) {
+      expect(typeof f.category).toBe('string');
+      expect(f.category).not.toBe('');
+    }
+  });
+
+  it('a package.json version that is not a semantic version is not sent', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'revfix', version: 'latest' }));
+
+    await runReview(tempDir);
+
+    expect(submission.submitScanReport).toHaveBeenCalledTimes(1);
+    const [, report] = submission.submitScanReport.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(report.packageName).toBe('revfix');
+    expect('packageVersion' in report).toBe(false);
   });
 
   // Regression (#464): a matched advisory was added to the severity counts

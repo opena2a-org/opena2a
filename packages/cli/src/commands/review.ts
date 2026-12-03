@@ -971,6 +971,7 @@ export async function review(options: ReviewOptions): Promise<number> {
       if (registryUrl && contribution) {
         await submitScanReport(registryUrl, {
           packageName: contribution.name,
+          ...(contribution.version ? { packageVersion: contribution.version } : {}),
           packageType: contribution.type,
           scannerName: 'opena2a-review',
           scannerVersion: getVersion(),
@@ -2405,6 +2406,13 @@ const NPM_NAME_FORM = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const NPM_NAME_MAX_LENGTH = 214;
 /** Names of that form which npm refuses for any package. */
 const NPM_RESERVED_NAMES = new Set(['node_modules', 'favicon.ico']);
+/**
+ * The form of an npm package version: a semantic version, with an optional
+ * pre-release and build part. The length limit of 256 characters is checked
+ * beside it.
+ */
+const NPM_VERSION_FORM = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const NPM_VERSION_MAX_LENGTH = 256;
 
 /**
  * The package a review contributes to the Registry, or null when there is
@@ -2420,10 +2428,14 @@ const NPM_RESERVED_NAMES = new Set(['node_modules', 'favicon.ico']);
  * package.json beside a Python marker can leave its npm name on a tree typed
  * as Python. The name is typed unknown because package.json is JSON and
  * `name` can hold any value.
+ *
+ * The package.json `version` goes with the name when it has the form of a
+ * semantic version; any other value is left out, and the package is
+ * contributed without a version.
  */
 export function contributionPackage(
-  project: { type: ProjectType; name: unknown },
-): { name: string; type: 'npm' } | null {
+  project: { type: ProjectType; name: unknown; version?: unknown },
+): { name: string; type: 'npm'; version?: string } | null {
   if (project.type !== 'node') return null;
   const { name } = project;
   if (
@@ -2433,6 +2445,10 @@ export function contributionPackage(
     || NPM_RESERVED_NAMES.has(name)
   ) {
     return null;
+  }
+  const { version } = project;
+  if (typeof version === 'string' && version.length <= NPM_VERSION_MAX_LENGTH && NPM_VERSION_FORM.test(version)) {
+    return { name, type: 'npm', version };
   }
   return { name, type: 'npm' };
 }
