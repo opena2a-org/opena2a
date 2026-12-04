@@ -89,6 +89,28 @@ interface ProtectReport {
    * untracked and its extension added to .gitignore. Closes #126.
    */
   keyFiles?: KeyFileFinding[];
+  /**
+   * PEM private key blocks written into source files (CRED-PEM-INLINE).
+   * Status MANUAL: protect does not migrate them, since no vault backend it
+   * writes to takes a file reference. The key value is not included.
+   */
+  embeddedKeys?: EmbeddedKeyFinding[];
+}
+
+interface EmbeddedKeyFinding {
+  /** Absolute path of the source file */
+  filePath: string;
+  /** Path relative to the scan target, with the line (for display) */
+  location: string;
+  findingId: 'CRED-PEM-INLINE';
+  severity: 'critical';
+  /** The block label, e.g. "RSA PRIVATE KEY" */
+  keyType: string;
+  title: string;
+  explanation: string;
+  businessImpact: string;
+  /** Always MANUAL: a person moves the key out of the source */
+  status: 'MANUAL';
 }
 
 interface AdditionalFixes {
@@ -157,6 +179,7 @@ import {
 } from '../util/drift-verification.js';
 import { scanMcpCredentials, scanAiConfigFiles } from '../util/ai-config.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
+import { scanEmbeddedPrivateKeys } from '../util/pem-private-keys.js';
 import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
 import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatusError, DEFAULT_SOCKET_PATH } from '../aap/index.js';
@@ -238,6 +261,22 @@ export async function protect(options: ProtectOptions): Promise<number> {
     ...keyFileRemediation(m.findingId, path.relative(targetDir, m.filePath)),
   }));
 
+  // PEM private key blocks pasted into source files. Reported, not migrated:
+  // no vault backend takes a file reference, so a person moves the key.
+  const embeddedKeys: EmbeddedKeyFinding[] = scanEmbeddedPrivateKeys(targetDir).map(k => ({
+    filePath: k.filePath,
+    location: `${path.relative(targetDir, k.filePath)}:${k.line}`,
+    findingId: k.findingId,
+    severity: k.severity,
+    keyType: k.keyType,
+    title: k.title,
+    explanation: k.explanation,
+    businessImpact: k.businessImpact,
+    status: 'MANUAL',
+  }));
+  // Findings protect reports but cannot remediate on its own.
+  const manualCount = keyFiles.length + embeddedKeys.length;
+
   spinner.stop();
 
   const isJson = options.format === 'json';
@@ -258,13 +297,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   if (matches.length === 0) {
     if (!isJson) {
-      if (keyFiles.length === 0) {
+      if (manualCount === 0) {
         process.stdout.write(green('No hardcoded credentials detected.\n'));
         process.stdout.write(dim('protect also applies git hygiene and config signing.\n'));
       } else {
         process.stdout.write(green('No hardcoded text credentials detected.\n'));
       }
       printKeyFileWarnings(keyFiles);
+      printEmbeddedKeyWarnings(embeddedKeys);
     }
 
     // Even without credentials, apply git hygiene and config signing fixes
@@ -319,18 +359,19 @@ export async function protect(options: ProtectOptions): Promise<number> {
         // Verification passes only when nothing was left for the user to do.
         // Key files are unmigrated surface — flag them as failed verification
         // so CI consumers (--ci callers) get a non-clean signal. Closes #126.
-        verificationPassed: keyFiles.length === 0,
+        verificationPassed: manualCount === 0,
         durationMs: Date.now() - startTime,
         ...(anyFix ? { additionalFixes: noCredFixes } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
+        ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
       };
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else if (anyFix) {
       process.stdout.write(dim(`Completed in ${formatDuration(Date.now() - startTime)}\n`));
     }
-    // Exit non-zero when key files were detected but not remediated — they
-    // are a credential surface protect could not handle automatically.
-    return keyFiles.length > 0 ? 1 : 0;
+    // Exit non-zero when key files or embedded keys were detected but not
+    // remediated — a credential surface protect could not handle automatically.
+    return manualCount > 0 ? 1 : 0;
   }
 
   // Phase 1.5: Liveness verification for DRIFT findings
@@ -425,12 +466,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
         durationMs: Date.now() - startTime,
         ...(livenessResults ? { livenessResults: Object.fromEntries(livenessResults) } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
+        ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
       };
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
       process.stdout.write(yellow('[DRY RUN] Would migrate the above credentials.\n'));
       process.stdout.write(dim('Run without --dry-run to apply changes.\n'));
       printKeyFileWarnings(keyFiles);
+      printEmbeddedKeyWarnings(embeddedKeys);
     }
 
     // Generate HTML report even in dry-run mode
@@ -650,7 +693,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
     // Verification fails when key/cert files are present — protect cannot
     // remediate them automatically (binary key material requires CA-side
     // rotation). See #126.
-    verificationPassed: verificationPassed && keyFiles.length === 0,
+    verificationPassed: verificationPassed && manualCount === 0,
     durationMs,
     livenessResults: livenessRecord,
     aiToolsUpdated,
@@ -658,6 +701,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
     ...(scoreBefore !== undefined ? { scoreBefore } : {}),
     ...(scoreAfter !== undefined ? { scoreAfter } : {}),
     ...(keyFiles.length > 0 ? { keyFiles } : {}),
+    ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
   };
 
   if (options.format === 'json') {
@@ -665,6 +709,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
   } else {
     printReport(report);
     printKeyFileWarnings(keyFiles);
+    printEmbeddedKeyWarnings(embeddedKeys);
 
     // Offer backend upgrade only if currently on local/keychain vault
     if (report.migrated > 0 && !options.ci) {
@@ -1322,6 +1367,24 @@ function printKeyFileWarnings(keyFiles: KeyFileFinding[]): void {
     process.stdout.write(`  ${sevLabel}  ${k.findingId}  ${k.relativePath}\n`);
     process.stdout.write(dim(`    ${k.title} -- ${k.explanation}\n`));
     process.stdout.write(dim(`    ${k.remediationNote}\n    Fix: ${k.remediation}\n\n`));
+  }
+}
+
+/**
+ * Print a block for PEM private keys written into source files. Status
+ * MANUAL: protect does not move them, since no vault backend it writes to
+ * takes a file reference, and a key replaced by an env var needs the code
+ * that reads it changed too.
+ */
+function printEmbeddedKeyWarnings(embeddedKeys: EmbeddedKeyFinding[]): void {
+  if (embeddedKeys.length === 0) return;
+  process.stdout.write('\n' + bold(red('Private keys embedded in source')) + '\n');
+  process.stdout.write(dim('protect does not migrate key blocks. Move each one by hand:\n'));
+  process.stdout.write(gray('-'.repeat(50)) + '\n');
+  for (const k of embeddedKeys) {
+    process.stdout.write(`  ${red('CRITICAL')}  ${yellow(k.status)}  ${k.findingId}  ${k.location}\n`);
+    process.stdout.write(dim(`    ${k.title} -- ${k.explanation}\n`));
+    process.stdout.write(dim(`    ${k.businessImpact}\n\n`));
   }
 }
 
