@@ -199,6 +199,66 @@ describe('guard-signing', () => {
     expect(content).not.toContain('signed_at:');
   });
 
+  // --- The store a pin names ---
+
+  it('a pin written with no signature store names none', async () => {
+    fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# My Skill');
+    fs.writeFileSync(path.join(tempDir, 'HEARTBEAT.md'), '# Alive');
+    const pinned = [...await pinSkillFiles(tempDir), ...await pinHeartbeatFiles(tempDir)];
+
+    for (const result of pinned) expect(result).not.toHaveProperty('store');
+    for (const name of ['SKILL.md', 'HEARTBEAT.md']) {
+      expect(fs.readFileSync(path.join(tempDir, name), 'utf-8')).not.toContain('store:');
+    }
+    for (const result of [...await verifySkillPins(tempDir), ...await verifyHeartbeatPins(tempDir)]) {
+      expect(result.status).toBe('pass');
+      expect(result).not.toHaveProperty('store');
+    }
+  });
+
+  it('a pin written beside a signature store names it, and verify reports the name', async () => {
+    const storeFile = path.join(tempDir, _internals.GUARD_STORE_PATH);
+    fs.mkdirSync(path.dirname(storeFile), { recursive: true });
+    fs.writeFileSync(storeFile, '{"version":1,"signatures":[],"updatedAt":"2026-01-01T00:00:00.000Z"}\n');
+    fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# My Skill');
+    fs.writeFileSync(path.join(tempDir, 'HEARTBEAT.md'), '# Alive');
+
+    const pinned = [...await pinSkillFiles(tempDir), ...await pinHeartbeatFiles(tempDir)];
+    for (const result of pinned) expect(result.store).toBe('.opena2a/guard/signatures.json');
+    for (const name of ['SKILL.md', 'HEARTBEAT.md']) {
+      const block = fs.readFileSync(path.join(tempDir, name), 'utf-8').match(_internals.PIN_BLOCK_RE)![0];
+      expect(block.split('\n')).toContain('store: .opena2a/guard/signatures.json');
+    }
+
+    // The name is read back whether or not the store is still there, and whatever the pin's status.
+    fs.rmSync(storeFile);
+    const raw = fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8');
+    fs.writeFileSync(path.join(tempDir, 'SKILL.md'), raw.replace('# My Skill', '# Edited Skill'));
+    expect((await verifySkillPins(tempDir))[0]).toMatchObject({ status: 'changed', store: '.opena2a/guard/signatures.json' });
+    expect((await verifyHeartbeatPins(tempDir))[0]).toMatchObject({ status: 'pass', store: '.opena2a/guard/signatures.json' });
+  });
+
+  it('the store: line is outside what the hash covers, and re-pinning with no store drops it', async () => {
+    const storeFile = path.join(tempDir, _internals.GUARD_STORE_PATH);
+    fs.mkdirSync(path.dirname(storeFile), { recursive: true });
+    fs.writeFileSync(storeFile, '{}\n');
+    fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# My Skill');
+    const [withStore] = await pinSkillFiles(tempDir);
+
+    fs.rmSync(storeFile);
+    const [without] = await pinSkillFiles(tempDir);
+    expect(without.hash).toBe(withStore.hash);
+    expect(without).not.toHaveProperty('store');
+    expect(fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8')).not.toContain('store:');
+  });
+
+  it('parsePinBlock reads the store line and treats an empty one as none', () => {
+    const fields = 'pinned_hash: sha256:abc\npinned_at: 2026-03-03T01:00:00Z\npinned_by: user@opena2a-cli\n';
+    expect(_internals.parsePinBlock(`<!-- opena2a-guard\n${fields}store: .opena2a/guard/signatures.json\n-->`)!.store).toBe('.opena2a/guard/signatures.json');
+    expect(_internals.parsePinBlock(`<!-- opena2a-guard\n${fields}store:\n-->`)!.store).toBeUndefined();
+    expect(_internals.parsePinBlock(`<!-- opena2a-guard\n${fields}-->`)!.store).toBeUndefined();
+  });
+
   // --- Heartbeat expiry detection ---
 
   it('detects expired heartbeat', async () => {

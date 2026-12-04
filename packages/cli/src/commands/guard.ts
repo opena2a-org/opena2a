@@ -268,11 +268,15 @@ async function guardSign(targetDir: string, options: GuardOptions): Promise<numb
     if (options.heartbeats) heartbeatResults = await pinHeartbeatFiles(targetDir);
   }
 
+  // The store the pins written in this run name, if one was present when they were written.
+  const pinStore = [...skillResults, ...heartbeatResults].find(r => r.store)?.store;
+
   if (isJson) {
     const result: Record<string, unknown> = { signed: signatures.length, files: signatures.map(s => s.filePath), skipped };
     if (changed.length > 0) result.resigned = changed.map(c => c.filePath);
     if (skillResults.length > 0) result.skills = skillResults.map(s => s.filePath);
     if (heartbeatResults.length > 0) result.heartbeats = heartbeatResults.map(s => s.filePath);
+    if (pinStore) result.pinStore = pinStore;
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } else {
     if (signatures.length > 0) {
@@ -293,6 +297,9 @@ async function guardSign(targetDir: string, options: GuardOptions): Promise<numb
     if (heartbeatResults.length > 0) {
       process.stdout.write(green(`Hash-pinned ${heartbeatResults.length} heartbeat file${heartbeatResults.length === 1 ? '' : 's'}.\n`));
       for (const hr of heartbeatResults) { process.stdout.write(dim(`  ${hr.filePath}  ${hr.hash.slice(0, 23)}...\n`)); }
+    }
+    if (pinStore) {
+      process.stdout.write(dim(`The hash pins name ${pinStore}: \`guard verify\` with --skills or --heartbeats fails while that store is absent.\n`));
     }
     if (signatures.length > 0) process.stdout.write(dim(`\nStore: ${STORE_DIR}/${STORE_FILE}\n`));
 
@@ -324,8 +331,13 @@ async function guardVerify(targetDir: string, options: GuardOptions): Promise<nu
   // `skill create` directory, advising a sign never checked the pin (#378): verify with no store. A
   // guard policy (.opena2a/guard/policy.json) still applies there: with no store every required file
   // is unsigned, so blockOnUnsigned exits 1 even when every pin passes. Where a GUARD_FILES file is
-  // present a missing store still fails; where none is, a deleted store is not detected as missing,
-  // even one that covered `--files` paths, and verify can exit 0 without reading the files it covered.
+  // present a missing store still fails. Where none is, the pins say whether a store is expected:
+  // `guard sign` writes a `store:` line into each pin block it writes while a store is present, one
+  // this run wrote or an earlier one, and a pin naming a store that is absent fails the verify below,
+  // since the files that store covered (`--files` paths) can no longer be read against it. A pin
+  // written with no store present, and any pin written before the line existed, names none and is
+  // checked alone. The line is unkeyed text outside what the pin's hash covers: deleting it together
+  // with the store is not detected, so this catches a lost or uncommitted store, not tampering.
   const pinsOnly = !store && !!(options.skills || options.heartbeats)
     && !fs.existsSync(path.join(targetDir, STORE_DIR, STORE_FILE))
     && resolveDefaultFiles(targetDir).files.length === 0;
@@ -339,6 +351,29 @@ async function guardVerify(targetDir: string, options: GuardOptions): Promise<nu
     } else if (isJson) { process.stdout.write(JSON.stringify({ error: 'No signature store found. Run: opena2a guard sign' }, null, 2) + '\n'); }
     else { process.stdout.write(yellow('No signature store found. Run: opena2a guard sign to detect tampering.\n')); }
     return 1;
+  }
+
+  // Verify skill and heartbeat hash pins
+  type VResult = Awaited<ReturnType<typeof import('./guard-signing.js').verifySkillPins>>;
+  let skillVerify: VResult = [];
+  let heartbeatVerify: VResult = [];
+  if (options.skills || options.heartbeats) {
+    const { verifySkillPins, verifyHeartbeatPins } = await import('./guard-signing.js');
+    if (options.skills) skillVerify = await verifySkillPins(targetDir);
+    if (options.heartbeats) heartbeatVerify = await verifyHeartbeatPins(targetDir);
+  }
+
+  // Pins only, and a pin names the store: it was written beside one, and none is here now.
+  const storePins = pinsOnly ? [...skillVerify, ...heartbeatVerify].filter(v => v.store) : [];
+  if (storePins.length > 0) {
+    const storePath = `${STORE_DIR}/${STORE_FILE}`;
+    const flags = [skillVerify.some(v => v.store) ? '--skills' : '', heartbeatVerify.some(v => v.store) ? '--heartbeats' : ''].filter(Boolean).join(' ');
+    const pins = storePins.map(v => v.filePath);
+    const message = `No signature store found: the hash pin${pins.length === 1 ? '' : 's'} in ${pins.join(', ')} name${pins.length === 1 ? 's' : ''} ${storePath}, which is absent, so the files it covered were not verified. `
+      + `Run: opena2a guard sign --files <files> to recreate it, or opena2a guard sign ${flags} to re-pin without one.`;
+    if (isJson) { process.stdout.write(JSON.stringify({ error: message, store: storePath, pins }, null, 2) + '\n'); }
+    else { process.stdout.write(yellow(message + '\n')); }
+    return enforce ? EXIT_QUARANTINE : 1;
   }
 
   const signatures = store?.signatures ?? [];
@@ -382,16 +417,6 @@ async function guardVerify(targetDir: string, options: GuardOptions): Promise<nu
     }
   } catch {
     // guard-policy module not available
-  }
-
-  // Verify skill and heartbeat hash pins
-  type VResult = Awaited<ReturnType<typeof import('./guard-signing.js').verifySkillPins>>;
-  let skillVerify: VResult = [];
-  let heartbeatVerify: VResult = [];
-  if (options.skills || options.heartbeats) {
-    const { verifySkillPins, verifyHeartbeatPins } = await import('./guard-signing.js');
-    if (options.skills) skillVerify = await verifySkillPins(targetDir);
-    if (options.heartbeats) heartbeatVerify = await verifyHeartbeatPins(targetDir);
   }
 
   // With no store and no pinned file either, nothing was checked: that is not a pass.

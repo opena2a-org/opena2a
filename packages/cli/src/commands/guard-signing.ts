@@ -8,6 +8,13 @@
  * nothing about who wrote the file. An AIM (Ed25519) signature is the
  * mechanism `scan` looks for; the vocabulary here (pin, pinned_by, unpinned,
  * changed) is kept distinct from it on purpose.
+ *
+ * A pin written while the directory holds a ConfigGuard signature store also
+ * carries a `store:` line naming that store, so `guard verify --skills` /
+ * `--heartbeats` can tell a directory that never had a store from one whose
+ * store has since gone. The line is plain text beside the digest and outside
+ * what the digest covers: whoever can edit the file can delete the line, so it
+ * catches a store that was lost or never committed, not a deliberate removal.
  */
 
 import * as fs from 'node:fs';
@@ -23,6 +30,8 @@ export interface PinResult {
   pinnedAt: string;
   pinnedBy: string;
   expiresAt?: string;
+  /** The signature store the pin names; absent when none was present at pinning. */
+  store?: string;
 }
 
 export interface VerifyResult {
@@ -31,6 +40,8 @@ export interface VerifyResult {
   currentHash?: string;
   expectedHash?: string;
   expiresAt?: string;
+  /** The signature store the pin block names, if it names one. */
+  store?: string;
 }
 
 interface PinBlock {
@@ -38,6 +49,7 @@ interface PinBlock {
   pinnedAt: string;
   pinnedBy: string;
   expiresAt?: string;
+  store?: string;
 }
 
 // --- Constants ---
@@ -48,6 +60,8 @@ const HEARTBEAT_EXPIRY_DAYS = 7;
 const PIN_BLOCK_START = '<!-- opena2a-guard';
 const PIN_BLOCK_END = '-->';
 const PIN_BLOCK_RE = /<!-- opena2a-guard\n([\s\S]*?)-->/;
+/** Where `guard sign` keeps the signature store, relative to the directory it signs. */
+export const GUARD_STORE_PATH = '.opena2a/guard/signatures.json';
 
 // --- Pinning ---
 
@@ -65,6 +79,8 @@ function pinFiles(files: string[], targetDir: string, withExpiry: boolean): PinR
   const results: PinResult[] = [];
   const now = new Date();
   const pinnedBy = signedByLabel();
+  // `guard sign` writes the store before it pins, so a store it wrote in this run counts as present.
+  const store = fs.existsSync(path.join(targetDir, GUARD_STORE_PATH)) ? GUARD_STORE_PATH : undefined;
 
   for (const fullPath of files) {
     const relPath = path.relative(targetDir, fullPath);
@@ -74,10 +90,10 @@ function pinFiles(files: string[], targetDir: string, withExpiry: boolean): PinR
     const pinnedAt = now.toISOString();
     const expiresAt = withExpiry ? new Date(now.getTime() + HEARTBEAT_EXPIRY_DAYS * 86400000).toISOString() : undefined;
 
-    const block = buildPinBlock({ pinnedHash: hash, pinnedAt, pinnedBy, expiresAt });
+    const block = buildPinBlock({ pinnedHash: hash, pinnedAt, pinnedBy, expiresAt, store });
     fs.writeFileSync(fullPath, content.trimEnd() + '\n\n' + block + '\n', 'utf-8');
 
-    results.push({ filePath: relPath, hash, pinnedAt, pinnedBy, expiresAt });
+    results.push({ filePath: relPath, hash, pinnedAt, pinnedBy, expiresAt, ...(store ? { store } : {}) });
   }
   return results;
 }
@@ -109,19 +125,20 @@ function verifyFiles(files: string[], targetDir: string, checkExpiry: boolean): 
 
     const content = stripPinBlock(raw);
     const currentHash = 'sha256:' + createHash('sha256').update(content, 'utf-8').digest('hex');
+    const named = parsed.store ? { store: parsed.store } : {};
 
     if (checkExpiry && parsed.expiresAt) {
       const expiry = new Date(parsed.expiresAt);
       if (expiry.getTime() < Date.now()) {
-        results.push({ filePath: relPath, status: 'expired', currentHash, expectedHash: parsed.pinnedHash, expiresAt: parsed.expiresAt });
+        results.push({ filePath: relPath, status: 'expired', currentHash, expectedHash: parsed.pinnedHash, expiresAt: parsed.expiresAt, ...named });
         continue;
       }
     }
 
     if (currentHash !== parsed.pinnedHash) {
-      results.push({ filePath: relPath, status: 'changed', currentHash, expectedHash: parsed.pinnedHash });
+      results.push({ filePath: relPath, status: 'changed', currentHash, expectedHash: parsed.pinnedHash, ...named });
     } else {
-      results.push({ filePath: relPath, status: 'pass', currentHash, expiresAt: parsed.expiresAt });
+      results.push({ filePath: relPath, status: 'pass', currentHash, expiresAt: parsed.expiresAt, ...named });
     }
   }
   return results;
@@ -135,6 +152,7 @@ function buildPinBlock(pin: PinBlock): string {
   lines.push(`pinned_at: ${pin.pinnedAt}`);
   lines.push(`pinned_by: ${pin.pinnedBy}`);
   if (pin.expiresAt) lines.push(`expires_at: ${pin.expiresAt}`);
+  if (pin.store) lines.push(`store: ${pin.store}`);
   lines.push(PIN_BLOCK_END);
   return lines.join('\n');
 }
@@ -156,7 +174,7 @@ function parsePinBlock(content: string): PinBlock | null {
   const pinnedAt = fields.get('pinned_at') ?? fields.get('signed_at');
   const pinnedBy = fields.get('pinned_by') ?? fields.get('signed_by');
   if (!pinnedHash || !pinnedAt || !pinnedBy) return null;
-  return { pinnedHash, pinnedAt, pinnedBy, expiresAt: fields.get('expires_at') };
+  return { pinnedHash, pinnedAt, pinnedBy, expiresAt: fields.get('expires_at'), store: fields.get('store') || undefined };
 }
 
 function stripPinBlock(content: string): string {
@@ -194,5 +212,5 @@ export const _internals = {
   findFiles, matchPattern, buildPinBlock, parsePinBlock,
   stripPinBlock, pinFiles, verifyFiles,
   SKILL_PATTERNS, HEARTBEAT_PATTERNS, HEARTBEAT_EXPIRY_DAYS,
-  PIN_BLOCK_RE,
+  PIN_BLOCK_RE, GUARD_STORE_PATH,
 };

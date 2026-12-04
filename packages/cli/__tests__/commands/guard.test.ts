@@ -277,6 +277,134 @@ describe('guard', () => {
     expect(exitCode).toBe(1);
   });
 
+  // A pin written beside a store names it. With none of the default files here,
+  // verify used to check the pins alone after the store was deleted and exit 0
+  // without reading the files the store covered.
+  describe('a hash pin that names the signature store', () => {
+    const storePath = () => path.join(tempDir, '.opena2a', 'guard', 'signatures.json');
+    const block = (name: string) => fs.readFileSync(path.join(tempDir, name), 'utf-8').match(/<!-- opena2a-guard\n[\s\S]*?-->/)![0];
+
+    async function signWithStore(flags: { skills?: boolean; heartbeats?: boolean }) {
+      fs.writeFileSync(path.join(tempDir, 'agent.config'), 'mode=strict\n');
+      if (flags.skills) fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# Demo skill\n');
+      if (flags.heartbeats) fs.writeFileSync(path.join(tempDir, 'HEARTBEAT.md'), '# Demo heartbeat\n');
+      return captureStdout(() => guard({ subcommand: 'sign', targetDir: tempDir, files: ['agent.config'], ...flags, format: 'json' }));
+    }
+
+    it('sign writes a store: line when the run wrote the store', async () => {
+      const signed = await signWithStore({ skills: true, heartbeats: true });
+      expect(signed.exitCode).toBe(0);
+      expect(fs.existsSync(storePath())).toBe(true);
+      expect(JSON.parse(signed.output).pinStore).toBe('.opena2a/guard/signatures.json');
+      expect(block('SKILL.md')).toContain('\nstore: .opena2a/guard/signatures.json\n');
+      expect(block('HEARTBEAT.md')).toContain('\nstore: .opena2a/guard/signatures.json\n');
+    });
+
+    it('sign writes a store: line when an earlier run left a store', async () => {
+      await signWithStore({});
+      fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# Demo skill\n');
+      const pinned = await captureStdout(() => guard({ subcommand: 'sign', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(JSON.parse(pinned.output).signed).toBe(0);
+      expect(block('SKILL.md')).toContain('\nstore: .opena2a/guard/signatures.json\n');
+    });
+
+    it('sign writes no store: line where there is no store, and says nothing of one', async () => {
+      fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# Demo skill\n');
+      const pinned = await captureStdout(() => guard({ subcommand: 'sign', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(fs.existsSync(storePath())).toBe(false);
+      expect(block('SKILL.md')).not.toContain('store:');
+      expect(JSON.parse(pinned.output)).not.toHaveProperty('pinStore');
+    });
+
+    it('verify passes while the named store is present', async () => {
+      await signWithStore({ skills: true });
+      const { exitCode, output } = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(output).skills).toEqual([expect.objectContaining({ filePath: 'SKILL.md', status: 'pass', store: '.opena2a/guard/signatures.json' })]);
+    });
+
+    it('verify --skills exits 1 once the named store is deleted, and says how to recover', async () => {
+      await signWithStore({ skills: true });
+      fs.rmSync(storePath());
+
+      const json = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(json.exitCode).toBe(1);
+      const body = JSON.parse(json.output);
+      expect(body.error).toContain('No signature store found');
+      expect(body.error).toContain('SKILL.md');
+      expect(body.error).toContain('.opena2a/guard/signatures.json');
+      expect(body.error).toContain('opena2a guard sign --files <files> to recreate it');
+      expect(body.error).toContain('opena2a guard sign --skills to re-pin without one');
+      expect(body.store).toBe('.opena2a/guard/signatures.json');
+      expect(body.pins).toEqual(['SKILL.md']);
+      expect(body).not.toHaveProperty('skills');
+
+      const text = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true }));
+      expect(text.exitCode).toBe(1);
+      expect(text.output).toContain('No signature store found: the hash pin in SKILL.md names .opena2a/guard/signatures.json, which is absent');
+      expect(text.output).not.toContain('checked the hash pins only');
+      expect(text.output).not.toContain('PASS');
+    });
+
+    it('verify --heartbeats names --heartbeats as the way to re-pin, and --enforce exits 3', async () => {
+      await signWithStore({ skills: true, heartbeats: true });
+      fs.rmSync(storePath());
+
+      const one = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, heartbeats: true, format: 'json' }));
+      expect(one.exitCode).toBe(1);
+      expect(JSON.parse(one.output).error).toContain('opena2a guard sign --heartbeats to re-pin without one');
+      expect(JSON.parse(one.output).pins).toEqual(['HEARTBEAT.md']);
+
+      const both = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, heartbeats: true, enforce: true, format: 'json' }));
+      expect(both.exitCode).toBe(3);
+      expect(JSON.parse(both.output).error).toContain('the hash pins in SKILL.md, HEARTBEAT.md name .opena2a/guard/signatures.json');
+      expect(JSON.parse(both.output).error).toContain('opena2a guard sign --skills --heartbeats to re-pin without one');
+    });
+
+    it('each command the error names turns the verify green again', async () => {
+      await signWithStore({ skills: true });
+      fs.rmSync(storePath());
+
+      // Recreate the store over the file it covered: the pin is left as it is.
+      await captureStdout(() => guard({ subcommand: 'sign', targetDir: tempDir, files: ['agent.config'], format: 'json' }));
+      expect(block('SKILL.md')).toContain('store:');
+      expect((await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }))).exitCode).toBe(0);
+
+      // Or re-pin with no store here: the new pin names none.
+      fs.rmSync(storePath());
+      await captureStdout(() => guard({ subcommand: 'sign', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(block('SKILL.md')).not.toContain('store:');
+      const repinned = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(repinned.exitCode).toBe(0);
+      expect(JSON.parse(repinned.output).skills).toEqual([expect.objectContaining({ filePath: 'SKILL.md', status: 'pass' })]);
+    });
+
+    it('a pin that was changed as well still reports the absent store first', async () => {
+      await signWithStore({ skills: true });
+      fs.rmSync(storePath());
+      const raw = fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8');
+      fs.writeFileSync(path.join(tempDir, 'SKILL.md'), raw.replace('# Demo skill', '# Edited skill'));
+
+      const { exitCode, output } = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(exitCode).toBe(1);
+      expect(JSON.parse(output).error).toContain('No signature store found');
+    });
+
+    // The limit, stated in the help and the changelog: the line is plain text in
+    // the file, outside what the pin's hash covers. Removing it by hand along
+    // with the store is not detected. If this ever fails, the wording can change.
+    it('is not tamper resistance: with the store: line removed by hand the pin is checked alone', async () => {
+      await signWithStore({ skills: true });
+      fs.rmSync(storePath());
+      const raw = fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8');
+      fs.writeFileSync(path.join(tempDir, 'SKILL.md'), raw.replace(/^store: .*\n/m, ''));
+
+      const { exitCode, output } = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, format: 'json' }));
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(output).skills).toEqual([expect.objectContaining({ filePath: 'SKILL.md', status: 'pass' })]);
+    });
+  });
+
   it('verify --skills with no store and no pinned file exits 1: nothing was checked (#378)', async () => {
     const { exitCode, output } = await captureStdout(() => guard({ subcommand: 'verify', targetDir: tempDir, skills: true, heartbeats: true, format: 'json' }));
     expect(JSON.parse(output).error).toBe('Nothing to verify: no signature store and no SKILL.md or HEARTBEAT.md here; nothing was verified.');

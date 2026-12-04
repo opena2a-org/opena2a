@@ -119,6 +119,19 @@ function lock(path: string, mode: number): void {
 const FAKE_KEY = 'sk-ant-api03-' + 'A'.repeat(85);
 
 /** A project whose only finding is a hardcoded credential. */
+/**
+ * `guard sign --files` writes a store and pins SKILL.md and HEARTBEAT.md beside it, so each pin
+ * names the store; the store is then deleted. None of the files guard signs by default is here.
+ */
+async function pinBesideDeletedStore(s: Sandbox, cli: Cli): Promise<void> {
+  put(s, 'agent.config', 'mode=strict\n');
+  put(s, 'SKILL.md', '# Demo skill\n');
+  put(s, 'HEARTBEAT.md', '# Demo heartbeat\n');
+  expect((await cli(['guard', 'sign', '--files', 'agent.config', '--skills', '--heartbeats'])).status).toBe(0);
+  expect(readFileSync(join(s.project, 'SKILL.md'), 'utf-8')).toContain('store: .opena2a/guard/signatures.json');
+  rmSync(join(s.project, '.opena2a', 'guard', 'signatures.json'));
+}
+
 function hardcodedCredential(s: Sandbox): void {
   put(s, 'package.json', '{"name":"cred-test"}\n');
   put(s, '.gitignore', 'node_modules\n');
@@ -689,6 +702,26 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         },
         output: /checked the hash pins only/,
       },
+      // Each command the absent-store error names: recreate the store, or re-pin without one.
+      {
+        when: 'no pin names a signature store',
+        args: ['guard', 'verify', '--skills'],
+        setup: async (s, cli) => {
+          await pinBesideDeletedStore(s, cli);
+          expect((await cli(['guard', 'sign', '--skills'])).status).toBe(0);
+          expect(readFileSync(join(s.project, 'SKILL.md'), 'utf-8')).not.toContain('store:');
+        },
+        output: /checked the hash pins only/,
+      },
+      {
+        when: 'the files verify clean',
+        args: ['guard', 'verify', '--skills'],
+        setup: async (s, cli) => {
+          await pinBesideDeletedStore(s, cli);
+          expect((await cli(['guard', 'sign', '--files', 'agent.config'])).status).toBe(0);
+        },
+        output: /SKILL\.md\s+PASS/,
+      },
       // An unsigned file fails verify only when the guard policy requires it.
       {
         when: 'also with unsigned files the guard policy does not require',
@@ -753,6 +786,19 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         output: /No signature store found/,
       },
       { when: 'no SKILL.md or HEARTBEAT.md to check with no store', args: ['guard', 'verify', '--skills', '--heartbeats'], output: /Nothing to verify/ },
+      // The pin was written beside a store that covered a --files path; the store is gone.
+      {
+        when: 'a hash pin that names a signature store while the store is absent',
+        args: ['guard', 'verify', '--skills'],
+        setup: pinBesideDeletedStore,
+        output: /No signature store found: the hash pin in SKILL\.md names \.opena2a\/guard\/signatures\.json, which is absent/,
+      },
+      {
+        when: 'sign --skills or --heartbeats re-pins without one',
+        args: ['guard', 'verify', '--heartbeats'],
+        setup: pinBesideDeletedStore,
+        output: /opena2a guard sign --files <files> to recreate it, or opena2a guard sign --heartbeats to re-pin without one/,
+      },
       {
         when: 'tampered or missing signed files (status)',
         args: ['guard', 'status'],
@@ -821,6 +867,12 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
           expect((await cli(['guard', 'sign', '--skills'])).status).toBe(0);
           put(s, 'SKILL.md', readFileSync(join(s.project, 'SKILL.md'), 'utf-8').replace('# Demo skill', '# Edited skill'));
         },
+      },
+      {
+        when: 'a hash pin that names an absent signature store',
+        args: ['guard', 'verify', '--skills', '--enforce'],
+        setup: pinBesideDeletedStore,
+        output: /No signature store found: the hash pin in SKILL\.md names/,
       },
     ],
   },
