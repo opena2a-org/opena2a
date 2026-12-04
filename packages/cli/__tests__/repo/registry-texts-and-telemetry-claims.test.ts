@@ -61,7 +61,7 @@ const CONTRIBUTION_PREMISE = 'This is **separate** from the community-contributi
 /** The rest of the contribution sentence, and the usage telemetry sentence. */
 const FLOW_REST = ", and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.";
 /** The label `detect --registry` appends to the row of a server the Registry has a record of, as the docblock and the guide show it. */
-const TRUST_LABEL_EXAMPLE = 'Trust: 92/100 | 45 shared scans (unverified)';
+const TRUST_LABEL_EXAMPLE = 'Scanned (level 3 of 4) | Trust: 92/100 | 45 shared scans (unverified)';
 
 const README = 'packages/cli/README.md';
 const GUIDE = 'docs/use-cases/security-team.md';
@@ -165,7 +165,7 @@ describe('the texts on what the CLI sends to the Registry and what it counts', (
     expect(occurrences(source, REPLACED.trustLabelExample)).toBe(0);
 
     // The guide's table escapes the pipe between the label's parts.
-    const cell = `\`${TRUST_LABEL_EXAMPLE.replace(' | ', ' \\| ')}\``;
+    const cell = `\`${TRUST_LABEL_EXAMPLE.replace(/ \| /g, ' \\| ')}\``;
     const guide = read(GUIDE);
     expect(
       occurrences(guide, `| The registry has a record of it | ${cell} (the count is dropped when it is zero) |`),

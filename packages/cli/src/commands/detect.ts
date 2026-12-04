@@ -16,6 +16,14 @@ import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment } from '../util/registry-enrichment.js';
 import { registryNameFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
+import {
+  describeTrustAnswer,
+  loadTrustWords,
+  paintTrust,
+  trustNextStep,
+  trustNextStepLine,
+  type TrustWords,
+} from '../util/trust-answer.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -52,6 +60,10 @@ export interface McpRegistryData {
   verdict: string;
   communityScans: number;
   verified: boolean;
+  /** The level's word ("Blocked"), as `check` words it. */
+  trustWord?: string;
+  /** For a Blocked or Warning answer, the command that shows why. */
+  nextStep?: string;
 }
 
 export interface McpScanResult {
@@ -73,6 +85,8 @@ export interface DetectedMcpServer {
   /** The npm package the server runs, which is the name the Registry knows it by; absent when it runs none. */
   registryName?: string;
   registryData?: McpRegistryData;
+  /** True when the Registry lists the package but has never scanned it. */
+  registryListed?: boolean;
   scanResult?: McpScanResult;
   scanSuggestion?: string;
 }
@@ -755,9 +769,12 @@ function riskLabel(level: RiskLevel): string {
 }
 
 /** Format a compact trust label for an MCP server row. Handles three states:
- *  1. Registry data exists -> "Trust: 92/100 | 45 shared scans (unverified)"
+ *  1. Registry data exists -> "Scanned (level 3 of 4) | Trust: 92/100 | 45 shared scans (unverified)"
+ *     A Blocked or Warning answer is red or yellow and returns a next step,
+ *     printed on the line under the row.
  *  2. Scan result exists   -> "Scanned: 95/100 | 0 critical"
  *  3. Neither              -> "No trust data | scan: opena2a detect --registry --auto-scan"
+ *     A record the Registry lists but never scanned says so, with no score.
  *
  * Silent-post-consent rule:
  * we no longer surface the "contributed" label on the per-server row.
@@ -765,30 +782,37 @@ function riskLabel(level: RiskLevel): string {
  * is invisible. Disclosure lives in the initial consent prompt,
  * --help, and the privacy policy.
  */
-function formatMcpTrustLabel(server: DetectedMcpServer): string {
+function formatMcpTrustLabel(server: DetectedMcpServer, words: TrustWords): { label: string; next: string | null } {
   // State 1: Registry data available
   if (server.registryData) {
+    const view = describeTrustAnswer(server.registryData, words);
     const score = Math.round(server.registryData.trustScore * 100);
-    const parts = [`Trust: ${score}/100`];
+    const parts = [view.text, `Trust: ${score}/100`];
     if (server.registryData.communityScans > 0) {
       parts.push(`${server.registryData.communityScans} shared scan${server.registryData.communityScans !== 1 ? 's' : ''} (unverified)`);
     }
-    return cyan(` ${parts.join(' | ')}`);
+    const next = view.needsAction && server.registryName ? trustNextStepLine(server.registryName) : null;
+    return { label: paintTrust(view, ` ${parts.join(' | ')}`), next };
   }
 
   // State 2: Just scanned with HMA
   if (server.scanResult) {
     const parts = [`Scanned: ${server.scanResult.score}/${server.scanResult.maxScore}`];
     parts.push(`${server.scanResult.criticalCount} critical`);
-    return cyan(` ${parts.join(' | ')}`);
+    return { label: cyan(` ${parts.join(' | ')}`), next: null };
   }
+
+  // Listed, never scanned: said in words, no score, no colour of a bad result.
+  const listed = server.registryListed
+    ? describeTrustAnswer({ verdict: 'listed' }, words).text
+    : null;
 
   // State 3: No data at all -- show actionable suggestion
   if (server.scanSuggestion) {
-    return dim(` No trust data | scan: ${server.scanSuggestion}`);
+    return { label: dim(` ${listed ?? 'No trust data'} | scan: ${server.scanSuggestion}`), next: null };
   }
 
-  return '';
+  return { label: listed ? dim(` ${listed}`) : '', next: null };
 }
 
 function buildSummaryLine(result: DetectResult): string {
@@ -887,7 +911,7 @@ function buildWhatThisMeans(result: DetectResult): string[] {
   return lines;
 }
 
-function formatText(result: DetectResult, verbose: boolean, targetDir: string): string {
+function formatText(result: DetectResult, verbose: boolean, targetDir: string, words: TrustWords): string {
   const lines: string[] = [];
 
   // Header with machine context
@@ -973,12 +997,13 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
       for (const server of projectMcp) {
         const nameCol = server.name.padEnd(20);
         const verifiedStr = server.verified ? green(' verified') : '';
-        const trustStr = formatMcpTrustLabel(server);
+        const trust = formatMcpTrustLabel(server, words);
         const realCaps = server.capabilities.filter((c) => c !== 'unknown');
         const capsStr = realCaps.length > 0
           ? dim(` -- ${realCaps.map((c) => capabilityDescription(c).toLowerCase()).join(', ')}`)
           : '';
-        lines.push(`    ${nameCol}${verifiedStr}${trustStr}${capsStr}`);
+        lines.push(`    ${nameCol}${verifiedStr}${trust.label}${capsStr}`);
+        if (trust.next) lines.push(`      ${trust.next}`);
       }
     }
 
@@ -988,12 +1013,13 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
         lines.push(`  ${bold('Machine-wide')} (${globalMcp.length})`);
         for (const server of globalMcp) {
           const nameCol = server.name.padEnd(20);
-          const trustStr = formatMcpTrustLabel(server);
+          const trust = formatMcpTrustLabel(server, words);
           const realCaps = server.capabilities.filter((c) => c !== 'unknown');
           const capsStr = realCaps.length > 0
             ? dim(` -- ${realCaps.map((c) => capabilityDescription(c).toLowerCase()).join(', ')}`)
             : '';
-          lines.push(`    ${nameCol}${trustStr}${capsStr}`);
+          lines.push(`    ${nameCol}${trust.label}${capsStr}`);
+          if (trust.next) lines.push(`      ${trust.next}`);
         }
       } else {
         // Compact: just show the count and which ones have sensitive access
@@ -1411,6 +1437,9 @@ export async function detect(options: DetectOptions): Promise<number> {
     return 1;
   }
 
+  // The trust levels' words, from the source `check` renders from.
+  const words = await loadTrustWords();
+
   // Run all detection strategies
   const agents = scanProcesses();
   const mcpServers = scanMcpServers(dir);
@@ -1463,14 +1492,20 @@ export async function detect(options: DetectOptions): Promise<number> {
         const key = `${server.registryName}:mcp_server`;
         const enrichment = registryEnrichments.get(key);
         // A "listed" record was never scanned; its score of 0 measures
-        // nothing, so the server stays without trust data.
-        if (enrichment && enrichment.verdict !== 'listed') {
+        // nothing, so the server stays without trust data and is shown as
+        // not scanned.
+        if (enrichment && enrichment.verdict === 'listed') {
+          server.registryListed = true;
+        } else if (enrichment) {
+          const view = describeTrustAnswer(enrichment, words);
           server.registryData = {
             trustScore: enrichment.trustScore,
             trustLevel: enrichment.trustLevel,
             verdict: enrichment.verdict,
             communityScans: enrichment.communityScans,
             verified: enrichment.verified,
+            trustWord: view.word,
+            ...(view.needsAction ? { nextStep: trustNextStep(server.registryName) } : {}),
           };
         }
       }
@@ -1566,7 +1601,7 @@ export async function detect(options: DetectOptions): Promise<number> {
   if (options.format === 'json') {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } else {
-    process.stdout.write(formatText(result, options.verbose ?? false, dir) + '\n');
+    process.stdout.write(formatText(result, options.verbose ?? false, dir, words) + '\n');
   }
 
   // File confirmations go to stderr under --format json, as `review` writes

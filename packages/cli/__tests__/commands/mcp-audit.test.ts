@@ -1076,7 +1076,7 @@ describe('mcp-audit', () => {
       );
 
       expect(rowFor(output, 'shell-executor')).toContain('not in registry');
-      expect(rowFor(output, 'database-admin')).toContain('listed, not scanned');
+      expect(rowFor(output, 'database-admin')).toContain('Listed (level 2 of 4), not scanned');
       expect(rowFor(output, 'database-admin')).not.toContain('trust:');
       expect(rowFor(output, 'network-fetch')).toContain('lookup failed');
       expect(rowFor(output, 'external-analytics')).toContain('no package to look up');
@@ -1153,6 +1153,86 @@ describe('mcp-audit', () => {
         trustLookup: 'scored',
       });
       expect(registryStub.checkTrust).not.toHaveBeenCalledWith('filesystem-root', expect.anything());
+    });
+
+    // A Blocked answer was a cyan number ("trust: 12"), the colour of every
+    // other answer, with no word and nothing to do next. Its colour comes
+    // from the answer's tone, which __tests__/util/trust-answer.test.ts pins.
+    describe('a Blocked or Warning answer', () => {
+      const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
+
+      function answerBlockedAndWarning(): void {
+        registryStub.checkTrust.mockImplementation(async (name: string) => {
+          if (name === '@modelcontextprotocol/server-filesystem') {
+            return { name, trustScore: 0.12, trustLevel: 0, verdict: 'blocked', found: true };
+          }
+          if (name === '@modelcontextprotocol/server-shell') {
+            return { name, trustScore: 0.45, trustLevel: 1, verdict: 'warning', found: true };
+          }
+          throw new PackageNotFoundError(name);
+        });
+      }
+
+      function lineAfter(output: string, serverName: string): string {
+        const lines = output.split('\n');
+        const i = lines.findIndex(line => line.trimStart().startsWith(`${serverName} `));
+        return i >= 0 ? lines[i + 1] ?? '' : '';
+      }
+
+      it('audit shows the word beside the level in its colour, and the next step under the row', async () => {
+        answerBlockedAndWarning();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+        const plain = output.replace(STRIP_ANSI, '');
+
+        expect(rowFor(plain, 'filesystem-root')).toContain('Blocked (level 0 of 4), do not use · trust: 12');
+        expect(lineAfter(plain, 'filesystem-root').trim()).toBe('Next: opena2a check @modelcontextprotocol/server-filesystem');
+
+        expect(rowFor(plain, 'shell-executor')).toContain('Warning (level 1 of 4), review before use · trust: 45');
+        expect(lineAfter(plain, 'shell-executor').trim()).toBe('Next: opena2a check @modelcontextprotocol/server-shell');
+      });
+
+      it('audit JSON adds the level, its word and the next step, and keeps every field', async () => {
+        answerBlockedAndWarning();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'json' }),
+        );
+        const byName = Object.fromEntries(JSON.parse(output).servers.map((s: any) => [s.name, s]));
+        expect(byName['filesystem-root']).toMatchObject({
+          trustLookup: 'scored',
+          trustScore: 12,
+          trustLevel: 0,
+          trustWord: 'Blocked',
+          nextStep: 'opena2a check @modelcontextprotocol/server-filesystem',
+        });
+        expect(byName['database-admin']).toMatchObject({ trustLevel: null, trustWord: null, nextStep: null });
+      });
+
+      it('verify shows Blocked and the next step', async () => {
+        answerBlockedAndWarning();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+        );
+
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, format: 'text' }),
+        );
+        const lines = output.replace(STRIP_ANSI, '').split('\n').map(l => l.trim());
+
+        expect(lines).toContain('Trust score:     Blocked (level 0 of 4), do not use · trust: 12 (@modelcontextprotocol/server-filesystem)');
+        expect(lines).toContain('Next step:       opena2a check @modelcontextprotocol/server-filesystem');
+      });
+
+      it('a scanned answer has its word and no next step', async () => {
+        answerLikeTheRegistry();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+        const plain = output.replace(STRIP_ANSI, '');
+        expect(rowFor(plain, 'filesystem-root')).toContain('Scanned (level 3 of 4) · trust: 79');
+        expect(plain).not.toContain('Next: opena2a check');
+      });
     });
   });
 
