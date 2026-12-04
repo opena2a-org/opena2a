@@ -194,6 +194,7 @@ describe('opena2a protect --grant', () => {
     expect(stderr).toMatch(/Next step/);
     expect(stderr).toMatch(/grant:\/\/opena2a-protect/);
     expect(stderr).toMatch(/\.secretless-ai\/policies/);
+    expect(stderr).toContain('~/.secretless-ai/broker-audit.log');
     // No internal broker detail leaked into the user message.
     expect(stderr).not.toMatch(/policy.*reason|matched-rule|backend/i);
   });
@@ -217,7 +218,7 @@ describe('opena2a protect --grant', () => {
 
     expect(exitCode).toBe(4);
     expect(stderr).toMatch(/AAP broker unreachable/);
-    expect(stderr).toMatch(/secretless-ai broker start/);
+    expect(stderr).toMatch(/Start the broker:  npx secretless-ai broker start/);
   });
 
   it('emits a JSON-shaped denial when --format json is set', async () => {

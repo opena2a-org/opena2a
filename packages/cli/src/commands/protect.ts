@@ -1739,7 +1739,7 @@ async function aapGate(options: ProtectOptions, targetDir: string): Promise<numb
         process.stderr.write('\n');
         process.stderr.write(`${bold('Next step:')} review the broker's grant policy for ${cyan(grant)}.\n`);
         process.stderr.write(`  Default policy dir:  ~/.secretless-ai/policies/\n`);
-        process.stderr.write(`  Audit log:           ~/.secretless-ai/broker.audit.log\n`);
+        process.stderr.write(`  Audit log:           ~/.secretless-ai/broker-audit.log\n`);
       }
       return 3;
     }
@@ -1747,12 +1747,12 @@ async function aapGate(options: ProtectOptions, targetDir: string): Promise<numb
       // Generic: never echo the broker's body. The status code triages this for the user;
       // the broker operator can read the matching audit-log entry for the real reason.
       process.stderr.write(red(`AAP broker returned status ${err.status}; refusing to proceed.\n`));
-      process.stderr.write(dim('  Reasons live only in the broker audit log (~/.secretless-ai/broker.audit.log).\n'));
+      process.stderr.write(dim('  Reasons live only in the broker audit log (~/.secretless-ai/broker-audit.log).\n'));
       return 6;
     }
     if (err instanceof BrokerGrantError) {
       process.stderr.write(red(`AAP broker unreachable: ${sanitizeForTty(err.message)}\n`));
-      process.stderr.write(dim('  Start the broker:  secretless-ai broker start\n'));
+      process.stderr.write(dim('  Start the broker:  npx secretless-ai broker start\n'));
       return 4;
     }
     process.stderr.write(red(`AAP gate failed unexpectedly: ${sanitizeForTty((err as Error).message)}\n`));
