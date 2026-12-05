@@ -680,6 +680,21 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         },
         output: /checked the hash pins only/,
       },
+      // Pinned again once the store is gone, the pin names none and is checked alone again.
+      {
+        when: 'no pin names a signature store',
+        args: ['guard', 'verify', '--skills'],
+        setup: async (s, cli) => {
+          put(s, 'SKILL.md', '# Demo skill\n');
+          put(s, 'notes.txt', 'notes\n');
+          expect((await cli(['guard', 'sign', '--files', 'notes.txt', '--skills'])).status).toBe(0);
+          rmSync(join(s.project, '.opena2a', 'guard', 'signatures.json'));
+          expect((await cli(['guard', 'verify', '--skills'])).status).toBe(1);
+          expect((await cli(['guard', 'sign', '--skills'])).status).toBe(0);
+          expect(existsSync(join(s.project, '.opena2a', 'guard', 'signatures.json'))).toBe(false);
+        },
+        output: /checked the hash pins only/,
+      },
       {
         when: 'verify checks the hash pins without a store and exits 0 when every pin passes',
         args: ['guard', 'verify', '--heartbeats'],
@@ -753,6 +768,18 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         output: /No signature store found/,
       },
       { when: 'no SKILL.md or HEARTBEAT.md to check with no store', args: ['guard', 'verify', '--skills', '--heartbeats'], output: /Nothing to verify/ },
+      // The pin was written beside a store that has since gone, so the pins alone do not pass.
+      {
+        when: 'a hash pin that names a signature store which is absent',
+        args: ['guard', 'verify', '--skills'],
+        setup: async (s, cli) => {
+          put(s, 'SKILL.md', '# Demo skill\n');
+          put(s, 'notes.txt', 'notes\n');
+          expect((await cli(['guard', 'sign', '--files', 'notes.txt', '--skills'])).status).toBe(0);
+          rmSync(join(s.project, '.opena2a', 'guard', 'signatures.json'));
+        },
+        output: /SKILL\.md names \.opena2a\/guard\/signatures\.json, which is absent; nothing was verified/,
+      },
       {
         when: 'tampered or missing signed files (status)',
         args: ['guard', 'status'],
@@ -804,6 +831,17 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
       { when: 'an unknown subcommand or action', args: ['guard', 'policy', 'no-such-action'], output: /Unknown policy action/ },
     ],
     '3': [
+      {
+        when: 'a hash pin that names a signature store which is absent',
+        args: ['guard', 'verify', '--heartbeats', '--enforce'],
+        setup: async (s, cli) => {
+          put(s, 'HEARTBEAT.md', '# Demo heartbeat\n');
+          put(s, 'notes.txt', 'notes\n');
+          expect((await cli(['guard', 'sign', '--files', 'notes.txt', '--heartbeats'])).status).toBe(0);
+          rmSync(join(s.project, '.opena2a', 'guard', 'signatures.json'));
+        },
+        output: /opena2a guard sign --heartbeats to pin again with no store named/,
+      },
       {
         when: 'verify --enforce found tampered or missing files',
         args: ['guard', 'verify', '--enforce'],

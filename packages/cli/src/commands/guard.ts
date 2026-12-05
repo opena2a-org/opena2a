@@ -319,16 +319,16 @@ async function guardVerify(targetDir: string, options: GuardOptions): Promise<nu
   const enforce = options.enforce ?? false;
   const store = loadStore(targetDir);
 
-  // Hash pins live in the files they cover, so `--skills` / `--heartbeats` need no store. Where none of
-  // GUARD_FILES (the default signing set; a git-ignored one does not count) is present, e.g. a fresh
-  // `skill create` directory, advising a sign never checked the pin (#378): verify with no store. A
-  // guard policy (.opena2a/guard/policy.json) still applies there: with no store every required file
-  // is unsigned, so blockOnUnsigned exits 1 even when every pin passes. Where a GUARD_FILES file is
-  // present a missing store still fails; where none is, a deleted store is not detected as missing,
-  // even one that covered `--files` paths, and verify can exit 0 without reading the files it covered.
+  // Hash pins live in the files they cover, so `--skills` / `--heartbeats` need no store. Where none of GUARD_FILES (the default signing set; a
+  // git-ignored one does not count) is present, e.g. a fresh `skill create` directory, advising a sign never checked the pin (#378): verify with no
+  // store. A guard policy (.opena2a/guard/policy.json) still applies there: with no store every required file is unsigned, so blockOnUnsigned exits
+  // 1 even when every pin passes. Where a GUARD_FILES file is present a missing store still fails. Where none is, the pins say whether a store stood
+  // beside them: `guard sign` adds a `store:` line to a pin it writes while the store file exists, and a pin of a kind asked for that has the line
+  // fails here with nothing verified (exit 1, or 3 with --enforce). A pin without the line, as one written with no store or by an earlier release,
+  // is checked alone. The line is plain text in the file and outside the digest, so it shows a store that was lost; it is not tamper resistance.
   const pinsOnly = !store && !!(options.skills || options.heartbeats)
-    && !fs.existsSync(path.join(targetDir, STORE_DIR, STORE_FILE))
-    && resolveDefaultFiles(targetDir).files.length === 0;
+    && !fs.existsSync(path.join(targetDir, STORE_DIR, STORE_FILE)) && resolveDefaultFiles(targetDir).files.length === 0;
+  if (pinsOnly) { const refused = await refuseLostStore(targetDir, options); if (refused !== null) return refused; }
 
   if (!store && !pinsOnly) {
     // A store file that exists but could not be loaded (unparseable, or written by a newer CLI
@@ -952,6 +952,25 @@ function printKeptSignatures(kept: SilentSignResult['kept'], stream: 'stdout' | 
     out.write(`${indent}  CHANGED ${entry.filePath}${sizeInfo}\n`);
   }
   out.write(dim(`${indent}Review the change, then run: opena2a guard resign\n`));
+}
+
+/**
+ * Called by `guard verify` where only the hash pins are left to check. When a pin of a kind asked
+ * for names the signature store, which is absent there, prints the refusal and returns its exit
+ * code; returns null when no such pin names one.
+ */
+async function refuseLostStore(targetDir: string, options: GuardOptions): Promise<number | null> {
+  const { pinsNamingStore, PIN_STORE_PATH } = await import('./guard-signing.js');
+  const pins = pinsNamingStore(targetDir, { skills: options.skills, heartbeats: options.heartbeats });
+  if (pins.length === 0) return null;
+  const flags = [options.skills ? '--skills' : '', options.heartbeats ? '--heartbeats' : ''].filter(Boolean).join(' ');
+  const named = pins.length === 1 ? `the hash pin in ${pins[0]} names` : `the hash pins in ${pins.join(', ')} name`;
+  const message = `No signature store found: ${named} ${PIN_STORE_PATH}, which is absent; nothing was verified.`;
+  // None of the default files is here, so a bare `guard sign` has nothing to store: the files must be named.
+  const fix = `Run: opena2a guard sign --files <paths> to write the store again, or opena2a guard sign ${flags} to pin again with no store named.`;
+  if (options.format === 'json') { process.stdout.write(JSON.stringify({ error: `${message} ${fix}`, store: PIN_STORE_PATH, pins }, null, 2) + '\n'); }
+  else { process.stdout.write(yellow(message + '\n') + dim(fix + '\n')); }
+  return options.enforce ? EXIT_QUARANTINE : 1;
 }
 
 // --- Testable internals ---

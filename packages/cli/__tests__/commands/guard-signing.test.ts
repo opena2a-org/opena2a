@@ -63,6 +63,45 @@ describe('guard-signing', () => {
     expect(content).not.toContain('expires_at:');
   });
 
+  it('names the signature store in the pin block only when one is present', async () => {
+    fs.writeFileSync(path.join(tempDir, 'SKILL.md'), '# My Skill');
+    fs.writeFileSync(path.join(tempDir, 'HEARTBEAT.md'), '# Alive');
+    await pinSkillFiles(tempDir);
+    const without = fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8');
+    expect(without).not.toContain('store:');
+    expect(_internals.parsePinBlock(without)!.store).toBeUndefined();
+    expect(_internals.pinsNamingStore(tempDir, { skills: true, heartbeats: true })).toEqual([]);
+
+    expect(_internals.PIN_STORE_PATH).toBe('.opena2a/guard/signatures.json');
+    fs.mkdirSync(path.join(tempDir, '.opena2a', 'guard'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, '.opena2a', 'guard', 'signatures.json'), '{"version":1,"signatures":[],"updatedAt":""}\n');
+    const [first] = await pinSkillFiles(tempDir);
+    const withStore = fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8');
+    expect(withStore).toContain('store: .opena2a/guard/signatures.json\n-->');
+    expect(_internals.parsePinBlock(withStore)!.store).toBe(_internals.PIN_STORE_PATH);
+    // The helper lists a file for its own kind only: HEARTBEAT.md is not pinned yet.
+    expect(_internals.pinsNamingStore(tempDir, { skills: true })).toEqual(['SKILL.md']);
+    expect(_internals.pinsNamingStore(tempDir, { heartbeats: true })).toEqual([]);
+    expect(_internals.pinsNamingStore(tempDir, {})).toEqual([]);
+
+    // The line sits outside the digest: the hash is the one a pin with no store named records.
+    expect(first.hash).toBe(_internals.parsePinBlock(without)!.pinnedHash);
+    expect((await verifySkillPins(tempDir))[0].status).toBe('pass');
+
+    const [beat] = await pinHeartbeatFiles(tempDir);
+    const heartbeat = fs.readFileSync(path.join(tempDir, 'HEARTBEAT.md'), 'utf-8');
+    expect(heartbeat).toMatch(/expires_at: \S+\nstore: \.opena2a\/guard\/signatures\.json\n-->/);
+    expect(beat.hash).toBe('sha256:' + createHash('sha256').update('# Alive', 'utf-8').digest('hex'));
+    expect(_internals.pinsNamingStore(tempDir, { heartbeats: true })).toEqual(['HEARTBEAT.md']);
+    expect((await verifyHeartbeatPins(tempDir))[0].status).toBe('pass');
+
+    // Pinned again once the store is gone, the block names none.
+    fs.rmSync(path.join(tempDir, '.opena2a'), { recursive: true });
+    await pinSkillFiles(tempDir);
+    expect(fs.readFileSync(path.join(tempDir, 'SKILL.md'), 'utf-8')).not.toContain('store:');
+    expect(_internals.pinsNamingStore(tempDir, { skills: true, heartbeats: true })).toEqual(['HEARTBEAT.md']);
+  });
+
   // #264: the block is an unkeyed digest stored in the file it covers. It must
   // not describe itself with signature vocabulary, which `scan` uses for the
   // AIM/Ed25519 signature it reports as missing on these same files.
