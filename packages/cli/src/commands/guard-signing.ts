@@ -8,6 +8,11 @@
  * nothing about who wrote the file. An AIM (Ed25519) signature is the
  * mechanism `scan` looks for; the vocabulary here (pin, pinned_by, unpinned,
  * changed) is kept distinct from it on purpose.
+ *
+ * A block written while the guard signature store exists also carries a
+ * `store:` line naming it, so a verify that has only the pins to go on can
+ * tell a store that is gone from one that never was. The line is not part of
+ * the digest: a file pins to the same hash with and without it.
  */
 
 import * as fs from 'node:fs';
@@ -38,9 +43,14 @@ interface PinBlock {
   pinnedAt: string;
   pinnedBy: string;
   expiresAt?: string;
+  /** The signature store that was present when the pin was written; absent when there was none. */
+  store?: string;
 }
 
 // --- Constants ---
+
+/** The guard signature store, relative to the directory the pins are in. */
+export const PIN_STORE_PATH = '.opena2a/guard/signatures.json';
 
 const SKILL_PATTERNS = ['SKILL.md', '*.skill.md'];
 const HEARTBEAT_PATTERNS = ['HEARTBEAT.md', '*.heartbeat.md'];
@@ -65,6 +75,8 @@ function pinFiles(files: string[], targetDir: string, withExpiry: boolean): PinR
   const results: PinResult[] = [];
   const now = new Date();
   const pinnedBy = signedByLabel();
+  // `guard sign` writes the store before it pins, so a run that has just written one names it too.
+  const store = fs.existsSync(path.join(targetDir, PIN_STORE_PATH)) ? PIN_STORE_PATH : undefined;
 
   for (const fullPath of files) {
     const relPath = path.relative(targetDir, fullPath);
@@ -74,7 +86,7 @@ function pinFiles(files: string[], targetDir: string, withExpiry: boolean): PinR
     const pinnedAt = now.toISOString();
     const expiresAt = withExpiry ? new Date(now.getTime() + HEARTBEAT_EXPIRY_DAYS * 86400000).toISOString() : undefined;
 
-    const block = buildPinBlock({ pinnedHash: hash, pinnedAt, pinnedBy, expiresAt });
+    const block = buildPinBlock({ pinnedHash: hash, pinnedAt, pinnedBy, expiresAt, store });
     fs.writeFileSync(fullPath, content.trimEnd() + '\n\n' + block + '\n', 'utf-8');
 
     results.push({ filePath: relPath, hash, pinnedAt, pinnedBy, expiresAt });
@@ -127,6 +139,21 @@ function verifyFiles(files: string[], targetDir: string, checkExpiry: boolean): 
   return results;
 }
 
+/**
+ * The pinned files, of the kinds asked for, whose pin block names a signature
+ * store. Paths are relative to `targetDir`. A file of a kind that was not
+ * asked for is not read.
+ */
+export function pinsNamingStore(targetDir: string, kinds: { skills?: boolean; heartbeats?: boolean }): string[] {
+  const files = [
+    ...(kinds.skills ? findFiles(targetDir, SKILL_PATTERNS) : []),
+    ...(kinds.heartbeats ? findFiles(targetDir, HEARTBEAT_PATTERNS) : []),
+  ];
+  return files
+    .filter(fullPath => parsePinBlock(fs.readFileSync(fullPath, 'utf-8'))?.store !== undefined)
+    .map(fullPath => path.relative(targetDir, fullPath));
+}
+
 // --- Pin block helpers ---
 
 function buildPinBlock(pin: PinBlock): string {
@@ -135,6 +162,7 @@ function buildPinBlock(pin: PinBlock): string {
   lines.push(`pinned_at: ${pin.pinnedAt}`);
   lines.push(`pinned_by: ${pin.pinnedBy}`);
   if (pin.expiresAt) lines.push(`expires_at: ${pin.expiresAt}`);
+  if (pin.store) lines.push(`store: ${pin.store}`);
   lines.push(PIN_BLOCK_END);
   return lines.join('\n');
 }
@@ -156,7 +184,7 @@ function parsePinBlock(content: string): PinBlock | null {
   const pinnedAt = fields.get('pinned_at') ?? fields.get('signed_at');
   const pinnedBy = fields.get('pinned_by') ?? fields.get('signed_by');
   if (!pinnedHash || !pinnedAt || !pinnedBy) return null;
-  return { pinnedHash, pinnedAt, pinnedBy, expiresAt: fields.get('expires_at') };
+  return { pinnedHash, pinnedAt, pinnedBy, expiresAt: fields.get('expires_at'), store: fields.get('store') || undefined };
 }
 
 function stripPinBlock(content: string): string {
@@ -192,7 +220,7 @@ function matchPattern(filename: string, pattern: string): boolean {
 
 export const _internals = {
   findFiles, matchPattern, buildPinBlock, parsePinBlock,
-  stripPinBlock, pinFiles, verifyFiles,
+  stripPinBlock, pinFiles, verifyFiles, pinsNamingStore,
   SKILL_PATTERNS, HEARTBEAT_PATTERNS, HEARTBEAT_EXPIRY_DAYS,
-  PIN_BLOCK_RE,
+  PIN_BLOCK_RE, PIN_STORE_PATH,
 };
