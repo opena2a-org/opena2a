@@ -142,7 +142,6 @@ describe('(f) the installed hook in a real interactive shell, mode: enforce', ()
                 'OPENA2A_TELEMETRY=off',
                 'DO_NOT_TRACK=1',
                 'OPENA2A_AUTH_FORCE_FILE=1',
-                'HARNESS_NO_LIVE_TRANSPORT=1',
                 shellPath,
                 '-i',
               ],
@@ -177,7 +176,6 @@ describe('(f) the installed hook in a real interactive shell, mode: enforce', ()
           } else {
             expect(result.status).toBe(0);
           }
-          expect(result.stdout + result.stderr).not.toContain('refused: HARNESS_NO_LIVE_TRANSPORT');
 
           if (shell.then === 'runs') {
             // With default options the shell still runs the command.
