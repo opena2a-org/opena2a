@@ -637,6 +637,12 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         args: (s) => ['comply', join(s.project, 'large.txt')],
         setup: (s) => { put(s, 'large.txt', 'a'.repeat(5 * 1024 * 1024 + 1)); },
       },
+      {
+        when: 'every input 0 bytes',
+        args: (s) => ['comply', join(s.project, 'empty.txt')],
+        setup: (s) => { put(s, 'empty.txt', ''); },
+        output: /no input/,
+      },
       { when: 'a read error', args: (s) => ['comply', join(s.project, 'folder')], setup: (s) => mkdirSync(join(s.project, 'folder')) },
       {
         when: 'a read error',
