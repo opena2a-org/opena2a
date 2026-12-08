@@ -17,8 +17,14 @@
  * Exit codes make it usable as a CI gate:
  *   0  CLEAN          no findings, safe to forward
  *   1  VIOLATION/DENY findings present
- *   2  usage error    (bad/oversize path, no input on a terminal, IO error,
- *                      or an internal classification failure -- fail closed)
+ *   2  usage error    (bad/oversize path, no input on a terminal, every
+ *                      input 0 bytes, IO error, or an internal
+ *                      classification failure -- fail closed)
+ *
+ * An input of 0 bytes has nothing to classify, so it is never reported CLEAN.
+ * When every input is empty the command exits 2 with `no input` on stderr and
+ * writes nothing to stdout. When only some are, each empty one is listed as
+ * EMPTY and the non-empty inputs alone decide the verdict and exit code.
  */
 
 import { readFileSync, statSync } from 'node:fs';
@@ -41,6 +47,13 @@ export interface ComplyCommandOptions {
 interface Source {
   label: string;
   content: string;
+}
+
+/** Verdict shown for an input of 0 bytes: there is nothing to classify. */
+const EMPTY_VERDICT = 'EMPTY';
+
+function isEmpty(src: Source): boolean {
+  return src.content.length === 0;
 }
 
 /**
@@ -141,11 +154,26 @@ async function collectSources(files: string[]): Promise<Source[]> {
     sources.push({ label: '(stdin)', content: await readStdin() });
   }
 
+  if (sources.every(isEmpty)) {
+    // Nothing to classify. A CLEAN verdict here would let an empty pipe (a
+    // failed upstream step) pass a CI gate as if content had been checked.
+    const what =
+      sources.length === 1
+        ? `${sources[0].label === '(stdin)' ? 'stdin' : `'${sources[0].label}'`} is 0 bytes`
+        : 'every input is 0 bytes';
+    throw new UsageError(`no input: ${what}, nothing to classify.`);
+  }
+
   return sources;
 }
 
 function guardActive(result: ComplyResult): boolean {
   return result.classifierResults.guard !== undefined;
+}
+
+/** The verdict of each input that had content to classify. */
+function classified(results: (ComplyResult | null)[]): ComplyResult[] {
+  return results.filter((r): r is ComplyResult => r !== null);
 }
 
 function worstVerdict(results: ComplyResult[]): Verdict {
@@ -167,25 +195,32 @@ function verdictColor(verdict: Verdict): (s: string) => string {
  * Masked values only -- `originalContent` is never serialized. JSON.stringify
  * escapes any control bytes, so the JSON path needs no extra sanitization.
  */
-function renderJson(sources: Source[], results: ComplyResult[]): void {
-  const payload = sources.map((src, i) => ({
-    source: src.label,
-    verdict: results[i].verdict,
-    guardActive: guardActive(results[i]),
-    findings: results[i].violations.map((v: Violation) => ({
-      type: v.type,
-      maskedValue: maskValue(v.value),
-      confidence: v.confidence,
-      classifier: v.classifier,
-      view: v.view ?? 'normalized',
-    })),
-  }));
+function renderJson(sources: Source[], results: (ComplyResult | null)[]): void {
+  const payload = sources.map((src, i) => {
+    const res = results[i];
+    if (res === null) {
+      // An empty input was not classified: say so rather than call it CLEAN.
+      return { source: src.label, verdict: EMPTY_VERDICT, bytes: 0, guardActive: false, findings: [] };
+    }
+    return {
+      source: src.label,
+      verdict: res.verdict,
+      guardActive: guardActive(res),
+      findings: res.violations.map((v: Violation) => ({
+        type: v.type,
+        maskedValue: maskValue(v.value),
+        confidence: v.confidence,
+        classifier: v.classifier,
+        view: v.view ?? 'normalized',
+      })),
+    };
+  });
   process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
 }
 
 function renderHuman(
   sources: Source[],
-  results: ComplyResult[],
+  results: (ComplyResult | null)[],
   ci: boolean,
   sanitize: (s: string) => string,
 ): void {
@@ -197,6 +232,11 @@ function renderHuman(
   for (let i = 0; i < sources.length; i++) {
     const label = sanitize(sources[i].label);
     const res = results[i];
+    if (res === null) {
+      out.write(`  ${gray(bold(EMPTY_VERDICT.padEnd(9)))} ${label}\n`);
+      out.write(`    ${dim('0 bytes, nothing to classify')}\n`);
+      continue;
+    }
     if (guardActive(res)) anyGuard = true;
     totalFindings += res.violations.length;
 
@@ -240,14 +280,15 @@ function renderHuman(
   }
 
   out.write('\n');
-  const worst = worstVerdict(results);
+  const scanned = classified(results);
+  const worst = worstVerdict(scanned);
   if (worst === 'CLEAN') {
     out.write(`  ${green(bold('Verdict: CLEAN'))}  ${dim('safe to forward.')}\n`);
   } else {
     const color = verdictColor(worst);
     out.write(
       `  ${color(bold(`Verdict: ${worst}`))}  ` +
-        `${dim(`${totalFindings} finding${totalFindings === 1 ? '' : 's'} across ${sources.length} input${sources.length === 1 ? '' : 's'}. Block, redact, or log before this content reaches an LLM.`)}\n`,
+        `${dim(`${totalFindings} finding${totalFindings === 1 ? '' : 's'} across ${scanned.length} input${scanned.length === 1 ? '' : 's'}. Block, redact, or log before this content reaches an LLM.`)}\n`,
     );
   }
 }
@@ -268,10 +309,12 @@ export async function runComply(options: ComplyCommandOptions): Promise<number> 
     throw err;
   }
 
-  const results: ComplyResult[] = [];
+  // An empty input is not classified (null); collectSources guarantees at
+  // least one input has content.
+  const results: (ComplyResult | null)[] = [];
   try {
     for (const src of sources) {
-      results.push(await comply({ content: src.content }));
+      results.push(isEmpty(src) ? null : await comply({ content: src.content }));
     }
   } catch (err) {
     // An unexpected failure in the classification engine must fail closed --
@@ -286,12 +329,12 @@ export async function runComply(options: ComplyCommandOptions): Promise<number> 
   if (json) {
     renderJson(sources, results);
   } else if (options.quiet) {
-    process.stdout.write(`${worstVerdict(results)}\n`);
+    process.stdout.write(`${worstVerdict(classified(results))}\n`);
   } else {
     const sanitize = await loadSanitizer();
     renderHuman(sources, results, options.ci === true, sanitize);
   }
 
   // Exit 1 when anything is not CLEAN so the command works as a CI gate.
-  return results.some((r) => r.verdict !== 'CLEAN') ? 1 : 0;
+  return classified(results).some((r) => r.verdict !== 'CLEAN') ? 1 : 0;
 }

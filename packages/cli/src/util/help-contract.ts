@@ -113,7 +113,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
     exit: [
       ['0', 'CLEAN: no findings, safe to forward'],
       ['1', 'VIOLATION or DENY: findings present'],
-      ['2', 'usage error: a bad or oversize path, no input on a terminal, a read error, or a classification failure (fails closed)'],
+      ['2', 'usage error: a bad or oversize path, no input on a terminal, every input 0 bytes, a read error, or a classification failure (fails closed)'],
     ],
     json: 'prints the verdicts as JSON',
     ci: 'no effect on verdicts or exit codes (comply never prompts)',
