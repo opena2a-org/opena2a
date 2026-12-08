@@ -34,10 +34,9 @@
  * thin-but-true number beats a complete-looking false one.
  */
 
-import { readdirSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { scanCredentialsWithCoverage } from '../util/credential-patterns.js';
 import { shellWord } from '../util/shell-word.js';
+import { refuseUnusableTarget } from '../util/refused-target.js';
 
 export interface BenchmarkOptions {
   targetDir?: string;
@@ -111,28 +110,6 @@ async function getHMA(): Promise<any> {
 }
 
 /**
- * A refused target as the refusal prints it: `shown` names it on the message
- * line, `operand` is what the Verify command takes.
- *
- * A path that prints as itself is bare when it holds only [A-Za-z0-9_./-] and
- * shell-quoted otherwise, the same string on both lines, so the Verify line
- * pastes as printed. A path holding a character that `hasDisplayHazard` flags,
- * such as a control character, a bidi control or a zero-width character,
- * cannot print as itself: cli-ui's
- * `$'...'` form shows it with each such character escaped (`\e`, `\u202e`), so
- * none of them reaches the terminal raw. Not every shell reads that rendering
- * back as the same path, so its Verify command takes the `<dir>` placeholder
- * instead.
- */
-async function refusedTarget(dir: string): Promise<{ shown: string; operand: string }> {
-  const { hasDisplayHazard, quotePathForDisplay } = await import('@opena2a/cli-ui');
-  const resolved = resolve(dir);
-  if (hasDisplayHazard(resolved)) return { shown: quotePathForDisplay(resolved), operand: '<dir>' };
-  const word = /^[A-Za-z0-9_./-]+$/.test(resolved) ? resolved : shellWord(resolved);
-  return { shown: word, operand: word };
-}
-
-/**
  * The target as the operand of a suggested command, so the command runs as
  * printed. A plain path stays bare; any other is shell-quoted. A path holding
  * a character that `hasDisplayHazard` flags cannot be printed raw, and no
@@ -142,30 +119,6 @@ async function commandOperand(dir: string): Promise<string> {
   const { hasDisplayHazard } = await import('@opena2a/cli-ui');
   if (hasDisplayHazard(dir)) return '<dir>';
   return /^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/.test(dir) ? dir : shellWord(dir);
-}
-
-/**
- * Why a target cannot be scanned, or null when it can.
- *
- * The HardeningScanner resolves on a missing directory rather than throwing,
- * so without this check a mistyped path printed a rating and a percentage
- * over a run that read nothing, and exited 0.
- */
-function unscannableTarget(dir: string): 'does not exist' | 'is not a directory' | 'could not be read' | null {
-  let isDirectory: boolean;
-  try {
-    isDirectory = statSync(dir).isDirectory();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? 'does not exist' : 'could not be read';
-  }
-  if (!isDirectory) return 'is not a directory';
-  try {
-    readdirSync(dir);
-  } catch {
-    return 'could not be read';
-  }
-  return null;
 }
 
 /**
@@ -248,13 +201,10 @@ export async function benchmark(options: BenchmarkOptions): Promise<number> {
   // Refuse a target that cannot be scanned before any scan runs. Exit 2 keeps
   // a CI gate red and stays distinct from findings; it is not gated on --ci.
   // No rating and no percentage is printed on either channel, in any format.
-  const problem = unscannableTarget(targetDir);
-  if (problem) {
-    const { shown, operand } = await refusedTarget(targetDir);
-    process.stderr.write(`opena2a benchmark: ${shown} ${problem}, so nothing was scanned.\n`);
-    process.stderr.write(`  Verify: ls -ld ${operand}\n`);
-    return 2;
-  }
+  // The HardeningScanner resolves on a missing directory rather than
+  // throwing, so without this check a mistyped path printed a rating over a
+  // run that read nothing, and exited 0.
+  if (await refuseUnusableTarget('benchmark', targetDir, 'nothing was scanned')) return 2;
 
   const level = (options.level ?? 'L1').toUpperCase();
 
