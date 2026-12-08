@@ -6,6 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { printable } from '../util/printable.js';
+import { refuseUnusableTarget } from '../util/refused-target.js';
 import { shellPath } from '../util/shell-word.js';
 
 export interface SoulOptions {
@@ -106,10 +107,19 @@ export async function scanSoul(options: SoulOptions): Promise<number> {
 export async function hardenSoul(options: SoulOptions): Promise<number> {
   const tier = resolveTier('harden-soul', options.tier);
   if (!tier) return 1;
-  const scanner = await getSoulScanner();
-  if (!scanner) return 1;
 
   const targetDir = options.targetDir ?? process.cwd();
+
+  // Refuse a target that cannot hold a governance file before generating
+  // anything, --dry-run included. The scanner does not fail on a missing
+  // directory, so without this a mistyped path printed "Governance written
+  // to: SOUL.md" and exited 0 over a write that never happened. Exit 2 is a
+  // command error, distinct from a refused write (1); stdout stays empty in
+  // every format, so no output claims a write.
+  if (await refuseUnusableTarget('harden-soul', targetDir, 'nothing was written')) return 2;
+
+  const scanner = await getSoulScanner();
+  if (!scanner) return 1;
 
   try {
     const result = await scanner.hardenSoul(targetDir, {

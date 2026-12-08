@@ -1044,6 +1044,22 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         output: /harden-soul did NOT write SOUL\.md[\s\S]*Verify:[\s\S]*Fix:/,
       },
     ],
+    '2': [
+      { when: 'the target does not exist', args: (s) => ['harden-soul', join(s.project, 'missing')], output: /does not exist, so nothing was written/ },
+      {
+        when: 'is not a directory',
+        args: (s) => ['harden-soul', '--dir', join(s.project, 'file.txt')],
+        setup: (s) => { put(s, 'file.txt', 'text\n'); },
+        output: /is not a directory, so nothing was written/,
+      },
+      {
+        when: 'or could not be read',
+        args: (s) => ['harden-soul', join(s.project, 'locked'), '--dry-run'],
+        permissions: true,
+        setup: (s) => { mkdirSync(join(s.project, 'locked')); lock(join(s.project, 'locked'), 0o000); },
+        output: /could not be read, so nothing was written/,
+      },
+    ],
   },
   'harden-skill': {
     '0': [{
@@ -1377,7 +1393,7 @@ const CONDITIONS_NOT_RUN: Record<string, string> = {
   'self-register 2: declined at the prompt': 'the prompt is shown only on a terminal',
   'self-register 1: processing a tool threw an error': 'no input found that makes a tool fail; a registry that refuses or cannot be reached is a [SKIP]',
   'benchmark 1: the run failed': 'no input found that makes the scan throw; a target that is missing, is not a directory or cannot be read exits 2 before any scan',
-  'harden-soul 1: generation failed': 'no input found that makes generation throw; a directory it cannot write to exits 0',
+  'harden-soul 1: generation failed': 'no input found that makes generation throw; a target that is missing, is not a directory or cannot be read exits 2 before any generation',
   'guard 1: a declined resign': 'the confirmation is shown only on a terminal',
   'admin 1: approve or reject declined': 'the confirmation is shown only on a terminal; the refusal without --yes runs',
 };

@@ -229,8 +229,9 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
     exit: [
       ['0', 'the governance file was written, or previewed with --dry-run'],
       ['1', '--tier is not a known tier, the scanner is unavailable, generation failed, or the write was refused (an unwritable directory or file); the file is unchanged'],
+      ['2', 'the target does not exist, is not a directory or could not be read; nothing was written'],
     ],
-    json: 'prints the result as JSON',
+    json: 'prints the result as JSON; when the target is refused (exit 2) no document is written',
     ci: 'no effect',
   },
   'harden-skill': {
