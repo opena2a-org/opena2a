@@ -1,0 +1,25 @@
+{
+  "capture": "getting-started-node-version.txt",
+  "doc": "docs/getting-started.md",
+  "command": "node --version",
+  "package": "opena2a-cli",
+  "version": "0.10.13",
+  "build": "packages/cli/dist built with npm run build from commit 06bcf816",
+  "invocation": "node from PATH, in the same environment as the CLI steps",
+  "setup": "my-agent is a git repository with one commit holding package.json (my-agent 1.0.0, depending on @anthropic-ai/sdk), .gitignore (node_modules/) and src/agent.js, whose line 4 holds the fake key sk-ant-api03-FAKE-EXAMPLE-KEY-0000000000. The steps ran in the order of the page, on the same project and the same HOME: node --version, init, protect, init, review --no-open",
+  "environment": [
+    "TERM=dumb",
+    "LANG=en_US.UTF-8"
+  ],
+  "tools": {
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "os": "macOS 27.2 arm64"
+  },
+  "capturedAt": "2026-12-09T11:40:55Z",
+  "exitCode": 0,
+  "stream": "stdout; stderr was empty on this run",
+  "outputLines": 1,
+  "outputSha256": "417336d0f30f0481a3e337b10abf4da8263d1a181c639c757a2a68401935bdb6",
+  "changes": "the Node.js of the recording machine; any version from v20.19.0 up passes the step"
+}

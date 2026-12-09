@@ -2,6 +2,8 @@
 
 Step-by-step workflows for common scenarios.
 
+New to the CLI? Start with [Getting started](getting-started.md): a first run from assessment to a confirmed fix, with what each step prints.
+
 | Guide | Time |
 |---|---|
 | [Developer using AI coding tools](use-cases/developer.md) | 5 min |

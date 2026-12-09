@@ -1,0 +1,20 @@
+
+  OpenA2A Security Review
+
+  [1/6] Scanning project...           0.1s
+  [2/6] Checking credentials...       0.0s
+  [3/6] Verifying config integrity... 0.0s
+  [4/6] Analyzing shield events...    0.1s
+  [5/6] Running HMA security scan...  not installed
+  [6/6] Detecting shadow AI...        0.0s
+
+  Score: 97/100  (composite across 5 dimensions)
+  1 findings (0 critical, 0 high, 0 medium, 1 low)
+
+  Surfaces    Node.js
+  Checks      0 static · 0 semantic (NanoMind AST) · 0 skipped
+  Categories  supply-chain (1 low) · 24 others clear
+  Verdict     Usable with caveats. No dependency lock file. Run `secure --fix` to auto-remediate where possible.
+
+  Report: /path/to/tmp/opena2a-review-1796816545221.html
+

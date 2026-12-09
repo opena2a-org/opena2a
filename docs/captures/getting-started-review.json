@@ -1,0 +1,28 @@
+{
+  "capture": "getting-started-review.txt",
+  "doc": "docs/getting-started.md",
+  "command": "npx opena2a-cli review my-agent --no-open",
+  "package": "opena2a-cli",
+  "version": "0.10.13",
+  "build": "packages/cli/dist built with npm run build from commit 06bcf816",
+  "invocation": "the build's dist/index.js run with node from the directory that holds my-agent, through a path under an _npx directory so the CLI takes itself to be run by npx, with a new empty HOME and TMPDIR inside the run's temporary directory",
+  "setup": "my-agent is a git repository with one commit holding package.json (my-agent 1.0.0, depending on @anthropic-ai/sdk), .gitignore (node_modules/) and src/agent.js, whose line 4 holds the fake key sk-ant-api03-FAKE-EXAMPLE-KEY-0000000000. The steps ran in the order of the page, on the same project and the same HOME: node --version, init, protect, init, review --no-open",
+  "environment": [
+    "CI=true",
+    "TERM=dumb",
+    "LANG=en_US.UTF-8",
+    "OPENA2A_TELEMETRY=off"
+  ],
+  "tools": {
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "os": "macOS 27.2 arm64"
+  },
+  "capturedAt": "2026-12-09T11:42:25Z",
+  "exitCode": 0,
+  "stream": "stdout. stderr held three lines: \"/bin/sh: /bin/ps: Operation not permitted\" (the recording sandbox refused ps to the shadow-AI phase), then \"  Provisional verdict — deep scan (HMA) did not run.\" and \"  Lightweight checks only; HMA-only threats are not reflected. Install it: npm i -g hackmyagent.\"",
+  "hma": "the recording machine had no network access, and the HMA phase, which starts hackmyagent through npx, printed \"not installed\"",
+  "outputLines": 20,
+  "outputSha256": "881f5d59595d8f43890d6a02fd1fccd1da1ab4176165a790b8b2e3faaee0fbe0",
+  "changes": "the report path, written under the run's TMPDIR, is shown as /path/to/tmp/...; that is the only change from the run"
+}
