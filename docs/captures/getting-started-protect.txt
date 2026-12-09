@@ -1,0 +1,61 @@
+Found 1 credential(s) in /path/to/my-agent
+
+Severity            ID        Type               Location        Env Var
+------------------  --------  -----------------  --------------  -----------------
+CRITICAL  CRED-001  Anthropic API Key  src/agent.js:4  ANTHROPIC_API_KEY
+
+CRED-001: Anthropic API Key
+  Why: Anthropic API key hardcoded in source. Anyone who reads this file can use your Anthropic account and access Claude models.
+  Impact: Grants full Anthropic API access. Migrate to environment variables and rotate the key.
+
+✔ Migrate 1 credential to Secretless AI vault? Yes
+Updated .env.example with 1 variable(s).
+Updated AI tool configs: CLAUDE.md
+Added .env exclusion to .gitignore
+Added 1 AI config file to .git/info/exclude
+Signed 1 config file:
+  package.json
+After editing signed files: opena2a guard resign
+To undo signing:           rm .opena2a/guard/signatures.json
+Migrated 1 of 1 detected credential. Detection covers 63 credential types; review the source for credentials of other types.
+
+
+Migration Report
+--------------------------------------------------
+Stored In        Finding   Env Var            Source
+---------------  --------  -----------------  --------------
+VAULT  CRED-001  ANTHROPIC_API_KEY  src/agent.js:4
+
+Summary: 1 migrated
+Completed in 5.9s
+
+Additional fixes applied:
+  .gitignore       Added .env exclusion
+  Git exclusions   Added CLAUDE.md to .git/info/exclude
+  AI tool configs  Updated CLAUDE.md
+  Config signing   Signed: package.json
+                   After editing: opena2a guard resign
+                   To undo:       rm .opena2a/guard/signatures.json
+
+Security Score: 65 -> 100  (+35)
+
+Next steps:
+  1. Review changes: git diff
+  2. Configure broker allow rules: ~/.secretless-ai/broker-policies.json
+  3. Re-assess posture: opena2a init
+
+Rollback:
+  Restore original files (credentials re-appear in source), once per file:
+    git checkout -- "${FILES:?set FILES to a file protect changed, and run the line once per file}"
+  rm .opena2a/guard/signatures.json   Remove config signatures
+  git checkout -- .gitignore          Restore original .gitignore
+
+Continue hardening:
+  opena2a runtime start     Enable runtime monitoring
+
+Where should credentials be stored?
+Credentials are currently in the local Secretless vault (~/.secretless-ai/).
+A vault backend keeps secrets encrypted and out of AI tool context.
+
+✔ Choose a vault backend: OS Keychain            Encrypted by macOS/Windows, no
+extra tools needed

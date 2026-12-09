@@ -30,7 +30,7 @@ import * as path from 'node:path';
  * there is nothing to import; if it lands later the two may share a walker, but
  * the literal set stays, because the set is what this criterion pins.
  *
- * The corpus is clean today: 60 occurrences over 12 walked files, 55 in fences,
+ * The corpus is clean today: 64 occurrences over 13 walked files, 59 in fences,
  * 5 in code spans, 0 in bare prose. This suite is what keeps it that way.
  */
 
@@ -49,7 +49,7 @@ import * as path from 'node:path';
  */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
-/** The two literal roots; `docs/**\/*.md` is walked. Together: 12 files today. */
+/** The two literal roots; `docs/**\/*.md` is walked. Together: 13 files today. */
 const LITERAL_FILES = ['README.md', 'packages/cli/README.md'] as const;
 const DOCS_DIR = 'docs';
 
@@ -71,7 +71,7 @@ const INVOCATION_ONCE = new RegExp(INVOCATION.source);
  * A fence delimiter: optional leading whitespace, then three backticks or three
  * tildes. Tracking is a toggle, so a file with an odd number of these lines
  * would leave the walker "inside" a fence to EOF and swallow every later
- * violation. That the count is even in all 12 files is measured below rather
+ * violation. That the count is even in all 13 files is measured below rather
  * than assumed.
  */
 const FENCE_LINE = /^\s*(?:`{3}|~{3})/;
@@ -208,6 +208,7 @@ const WALKED_SET = [
   'packages/cli/README.md',
   'docs/USE-CASES.md',
   'docs/commands.md',
+  'docs/getting-started.md',
   'docs/post-incident-review.md',
   'docs/readme-header.md',
   'docs/testing/release-smoke.md',
@@ -218,12 +219,13 @@ const WALKED_SET = [
   'docs/verifying-npm-packages.md',
 ] as const;
 
-/** Fence delimiter lines per walked file. Every count is even; total 196. */
+/** Fence delimiter lines per walked file. Every count is even; total 216. */
 const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 10,
   'packages/cli/README.md': 8,
   'docs/USE-CASES.md': 0,
   'docs/commands.md': 14,
+  'docs/getting-started.md': 20,
   'docs/post-incident-review.md': 2,
   'docs/readme-header.md': 12,
   'docs/testing/release-smoke.md': 18,
@@ -234,12 +236,13 @@ const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/verifying-npm-packages.md': 10,
 };
 
-/** Occurrences per walked file. 60 in total, on 59 lines, in 6 of the 12 files. */
+/** Occurrences per walked file. 64 in total, on 63 lines, in 7 of the 13 files. */
 const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 5,
   'packages/cli/README.md': 1,
   'docs/USE-CASES.md': 0,
   'docs/commands.md': 0,
+  'docs/getting-started.md': 4,
   'docs/post-incident-review.md': 0,
   'docs/readme-header.md': 0,
   'docs/testing/release-smoke.md': 0,
@@ -337,7 +340,7 @@ const DISCRIMINATION: ReadonlyArray<{
 ];
 
 /**
- * The 59 occurrence lines, hashed: `file:line:text\n` per line in walk order.
+ * The 63 occurrence lines, hashed: `file:line:text\n` per line in walk order.
  *
  * This is the "moves nothing" pin. Rewording an invocation, moving one to
  * another line, or re-fencing one all change this digest, so a delivery that
@@ -399,9 +402,14 @@ const DISCRIMINATION: ReadonlyArray<{
  * step grew one line, every ci-cd.md occurrence after it moved down one line with its text
  * unchanged, the troubleshooting row from line 513 to 514, and no other file changed. Fence
  * lines per file did not change.
+ *
+ * Recomputed again when docs/getting-started.md was added, the first-run walkthrough
+ * docs/USE-CASES.md links to: it shows four invocations, each alone in a ```bash fence
+ * (init, protect, init again, review --no-open), and 20 fence lines. No existing invocation
+ * moved or changed, and no other file's fence lines changed.
  */
 const OCCURRENCE_LINES_SHA256 =
-  '9089ecea79d19466461cbfb80c2e5cbf6b495fb46b5e1db2a47c40fa481a99c6';
+  '9d587ac8207b3f3cf10ebf6afc1b90ca3d09fc25b8ee7956e290bb08724987fb';
 
 function occurrenceLinesDigest(sources: readonly Source[]): string {
   const rows: string[] = [];
@@ -413,7 +421,7 @@ function occurrenceLinesDigest(sources: readonly Source[]): string {
   return createHash('sha256').update(rows.join(''), 'utf8').digest('hex');
 }
 
-/** The 61st invocation, in a file with no fence or code-span notion. */
+/** The 65th invocation, in a file with no fence or code-span notion. */
 const UNWALKED_TAPE = { file: 'docs/images/review-demo.tape', line: 28 } as const;
 
 describe('every documented `npx opena2a-cli` invocation sits in a fence or a code span', () => {
@@ -444,7 +452,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   it('walks exactly README.md, packages/cli/README.md and every docs/**/*.md', () => {
     expect(walkedFiles()).toEqual([...WALKED_SET]);
-    expect(walkedFiles()).toHaveLength(12);
+    expect(walkedFiles()).toHaveLength(13);
   });
 
   it('is collected by the required check with no workflow edit', () => {
@@ -497,7 +505,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
     // Planting bare prose moves neither of the other two classes: the lint
     // found new violations, it did not reclassify existing occurrences.
-    expect(fenced).toHaveLength(55);
+    expect(fenced).toHaveLength(59);
     expect(codeSpan).toHaveLength(5);
   });
 
@@ -523,13 +531,13 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   // --- The census and the two mechanics ----------------------------------
 
-  it('the census: 60 occurrences, 55 fenced, 5 code-span, 0 bare', () => {
+  it('the census: 64 occurrences, 59 fenced, 5 code-span, 0 bare', () => {
     const { fenced, codeSpan, bare } = classify(readWalkedSet());
 
-    expect(fenced).toHaveLength(55);
+    expect(fenced).toHaveLength(59);
     expect(codeSpan).toHaveLength(5);
     expect(bare).toHaveLength(0);
-    expect(fenced.length + codeSpan.length + bare.length).toBe(60);
+    expect(fenced.length + codeSpan.length + bare.length).toBe(64);
 
     const perFile: Record<string, number> = Object.fromEntries(
       WALKED_SET.map((f): [string, number] => [f, 0]),
@@ -549,7 +557,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     ]);
   });
 
-  it('fence tracking closes in every walked file: an even count, 196 in total', () => {
+  it('fence tracking closes in every walked file: an even count, 216 in total', () => {
     const { fenceLines } = classify(readWalkedSet());
 
     expect(Object.fromEntries(fenceLines)).toEqual(FENCE_LINES_PER_FILE);
@@ -558,7 +566,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
         0,
       );
     }
-    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(196);
+    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(216);
   });
 
   it('no tilde fence and no indented fence line in the walked set', () => {
@@ -573,7 +581,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const fences = lineKeys(sources, (l) => FENCE_LINE.test(l));
 
     expect(doubles).toEqual(fences);
-    expect(doubles).toHaveLength(196);
+    expect(doubles).toHaveLength(216);
   });
 
   it('the admit rule discriminates on backtick parity before the match', () => {
@@ -607,11 +615,11 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   // --- The instrument moves nothing --------------------------------------
 
-  it('the 59 occurrence lines are byte-identical to the base tree', () => {
+  it('the 63 occurrence lines are byte-identical to the base tree', () => {
     const sources = readWalkedSet();
     const rows = lineKeys(sources, (l) => INVOCATION_ONCE.test(l));
 
-    expect(rows).toHaveLength(59);
+    expect(rows).toHaveLength(63);
     expect(
       occurrenceLinesDigest(sources),
       'an existing invocation was reworded, moved or re-fenced — this lint is an instrument, ' +
@@ -634,7 +642,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     expect(walked.filter((f) => f.endsWith('.tape'))).toEqual([]);
   });
 
-  it('docs/images/review-demo.tape carries a 61st invocation and is not walked', () => {
+  it('docs/images/review-demo.tape carries a 65th invocation and is not walked', () => {
     expect(walkedFiles()).not.toContain(UNWALKED_TAPE.file);
 
     // It exists and it does carry one — the exclusion is a decision about a

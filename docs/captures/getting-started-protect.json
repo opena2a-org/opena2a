@@ -1,0 +1,28 @@
+{
+  "capture": "getting-started-protect.txt",
+  "doc": "docs/getting-started.md",
+  "command": "npx opena2a-cli protect my-agent",
+  "package": "opena2a-cli",
+  "version": "0.10.13",
+  "build": "packages/cli/dist built with npm run build from commit 06bcf816",
+  "invocation": "the build's dist/index.js run with node from the directory that holds my-agent, through a path under an _npx directory so the CLI takes itself to be run by npx, with a new empty HOME and TMPDIR inside the run's temporary directory",
+  "setup": "my-agent is a git repository with one commit holding package.json (my-agent 1.0.0, depending on @anthropic-ai/sdk), .gitignore (node_modules/) and src/agent.js, whose line 4 holds the fake key sk-ant-api03-FAKE-EXAMPLE-KEY-0000000000. The steps ran in the order of the page, on the same project and the same HOME: node --version, init, protect, init, review --no-open",
+  "environment": [
+    "TERM=dumb",
+    "LANG=en_US.UTF-8",
+    "OPENA2A_TELEMETRY=off",
+    "SHELL=/bin/zsh"
+  ],
+  "tools": {
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "os": "macOS 27.2 arm64"
+  },
+  "capturedAt": "2026-12-09T11:41:08Z",
+  "exitCode": 0,
+  "stream": "the terminal: protect ran under script(1) so its two prompts had a terminal. The keys typed were Enter at \"Migrate 1 credential to Secretless AI vault?\" (the default, Yes) and Enter at \"Choose a vault backend:\" (the default, OS Keychain). The recording was replayed into the text left on the screen, without colour codes",
+  "keychain": "On macOS Secretless stores a credential in the login Keychain through the security command. For this capture a stand-in security script, first on PATH, kept the entry as a file under the run's temporary HOME, so the recording machine's Keychain was not touched; everything protect printed comes from the CLI",
+  "outputLines": 61,
+  "outputSha256": "6d93a3c404e4d42208f914f4c2339f6d0142cc218f5c159f7799397019d769cc",
+  "changes": "the absolute path of the project, which on the recording machine was under a mktemp directory, is shown as /path/to/my-agent; that is the only change from the run (the Found line). The \"Completed in\" time includes the time the confirmation prompt waited for its key"
+}

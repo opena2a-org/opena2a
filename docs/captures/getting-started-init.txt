@@ -1,0 +1,63 @@
+
+  OpenA2A Security Assessment  v0.10.13         0.2s
+
+  Project      my-agent v1.0.0
+  Stack        Node.js
+  Directory    /path/to/my-agent
+
+  Findings
+  -----------------------------------------------
+  CRITICAL  Anthropic API Key
+            Anthropic API key hardcoded in source. Anyone who reads
+            this file can use your Anthropic account and access Claude
+            models.
+            src/agent.js:4
+            Verify: sed -n '4p' 'my-agent/src/agent.js'
+            Fix:    opena2a protect 'my-agent'
+
+  MEDIUM    .env not in .gitignore
+            Environment files may be committed to version control.
+            .gitignore:1
+            Verify: grep -c '\.env' 'my-agent/.gitignore' 2>/dev/null || echo 0
+            Fix:    opena2a protect 'my-agent'
+
+  Security Score: 65 / 100  (project posture: credentials, config, environment)
+
+  Credentials    +20 recoverable  1 critical
+  Environment    -8  .env unprotected
+  Configuration  -7  no lock file, no security config
+
+  After fixes:   65 -> 100
+
+  Recommendations
+  -----------------------------------------------
+  1. Migrate 1 hardcoded credential to a vault
+     Credentials in source files are readable by anyone with repo
+     access. A vault stores them encrypted, rotates them
+     automatically, and provides an audit trail.
+     $ opena2a protect
+
+  2. Add .env to .gitignore
+     Adding .env to .gitignore prevents secrets from entering version
+     control. Existing tracked .env files also need `git rm --cached
+     .env`.
+     $ opena2a protect
+
+  3. Sign config files for integrity monitoring
+     Signed baselines let you detect unintended config changes before
+     they affect runtime behavior.
+     $ opena2a protect
+
+  -----------------------------------------------
+
+  Tip: opena2a protect
+       1 critical credential in source files — anyone with repo
+       access can use them now. opena2a protect moves them to
+       Secretless AI (local vault, OS keychain, 1Password, Vault, or
+       GCP Secret Manager) and rewrites the source files to
+       reference env vars.
+
+  To set up full Shield protection (11-step orchestration): opena2a shield init
+  For deeper analysis (310 checks): opena2a scan --deep
+  Tip: Install globally for easier access: npm install -g opena2a-cli
+
