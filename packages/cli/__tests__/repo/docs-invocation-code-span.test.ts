@@ -30,7 +30,7 @@ import * as path from 'node:path';
  * there is nothing to import; if it lands later the two may share a walker, but
  * the literal set stays, because the set is what this criterion pins.
  *
- * The corpus is clean today: 60 occurrences over 12 walked files, 55 in fences,
+ * The corpus is clean today: 60 occurrences over 13 walked files, 55 in fences,
  * 5 in code spans, 0 in bare prose. This suite is what keeps it that way.
  */
 
@@ -49,7 +49,7 @@ import * as path from 'node:path';
  */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
-/** The two literal roots; `docs/**\/*.md` is walked. Together: 12 files today. */
+/** The two literal roots; `docs/**\/*.md` is walked. Together: 13 files today. */
 const LITERAL_FILES = ['README.md', 'packages/cli/README.md'] as const;
 const DOCS_DIR = 'docs';
 
@@ -71,7 +71,7 @@ const INVOCATION_ONCE = new RegExp(INVOCATION.source);
  * A fence delimiter: optional leading whitespace, then three backticks or three
  * tildes. Tracking is a toggle, so a file with an odd number of these lines
  * would leave the walker "inside" a fence to EOF and swallow every later
- * violation. That the count is even in all 12 files is measured below rather
+ * violation. That the count is even in all 13 files is measured below rather
  * than assumed.
  */
 const FENCE_LINE = /^\s*(?:`{3}|~{3})/;
@@ -210,6 +210,7 @@ const WALKED_SET = [
   'docs/commands.md',
   'docs/post-incident-review.md',
   'docs/readme-header.md',
+  'docs/testing/readme-claims.md',
   'docs/testing/release-smoke.md',
   'docs/use-cases/ci-cd.md',
   'docs/use-cases/developer.md',
@@ -226,6 +227,7 @@ const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/commands.md': 14,
   'docs/post-incident-review.md': 2,
   'docs/readme-header.md': 12,
+  'docs/testing/readme-claims.md': 0,
   'docs/testing/release-smoke.md': 18,
   'docs/use-cases/ci-cd.md': 32,
   'docs/use-cases/developer.md': 30,
@@ -234,7 +236,7 @@ const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/verifying-npm-packages.md': 10,
 };
 
-/** Occurrences per walked file. 60 in total, on 59 lines, in 6 of the 12 files. */
+/** Occurrences per walked file. 60 in total, on 59 lines, in 6 of the 13 files. */
 const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 5,
   'packages/cli/README.md': 1,
@@ -242,6 +244,7 @@ const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/commands.md': 0,
   'docs/post-incident-review.md': 0,
   'docs/readme-header.md': 0,
+  'docs/testing/readme-claims.md': 0,
   'docs/testing/release-smoke.md': 0,
   'docs/use-cases/ci-cd.md': 28,
   'docs/use-cases/developer.md': 7,
@@ -444,7 +447,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   it('walks exactly README.md, packages/cli/README.md and every docs/**/*.md', () => {
     expect(walkedFiles()).toEqual([...WALKED_SET]);
-    expect(walkedFiles()).toHaveLength(12);
+    expect(walkedFiles()).toHaveLength(13);
   });
 
   it('is collected by the required check with no workflow edit', () => {
