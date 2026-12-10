@@ -2,59 +2,243 @@
 
 Data-shape and orchestration primitives for the `check` command across
 OpenA2A CLIs. `hackmyagent` and `ai-trust` depend on it; the `opena2a` CLI
-does not.
+does not (its `check` runs `hackmyagent`).
 
 One implementation of:
-- input classification (npm / pypi / github / local / url)
+- input classification (npm / pypi / github / local / url, and unknown)
 - download-error translation
 - registry-status → meter-gate mapping
 - canonical `CheckOutput` + `NotFoundOutput` JSON shape
 - registry-first, scan-on-miss orchestrator (pluggable adapters)
+- `PackageNarrative` wire types for the skill + mcp rich-context view
+- secret-rotation lookup (drives the rotate-this-key guidance)
+- deterministic rule engine for verdict reasoning + action gradient
 
-Rendering stays in [`@opena2a/cli-ui`](https://www.npmjs.com/package/@opena2a/cli-ui). This package is data only.
+Rendering stays in [`@opena2a/cli-ui`](https://www.npmjs.com/package/@opena2a/cli-ui). This package is data only:
+it prints nothing, reads no files, makes no network request of its own and
+sets no exit code. The caller injects the registry and scan adapters and
+decides what to print and which exit code to use.
 
 ## Why
 
-Three CLIs emit `check --json`. Before 0.18.3 their outputs disagreed on
-five load-bearing fields (trustLevel, verdict, packageType, scanStatus,
-name). This package is the single shared implementation that `hackmyagent`
-and `ai-trust` import, so the wire shape cannot drift between them.
+`hackmyagent check --json` and `ai-trust check --json` emit the same
+result. Before `hackmyagent` 0.18.3 their outputs disagreed on five
+load-bearing fields (trustLevel, verdict, packageType, scanStatus, name).
+This package is the single shared implementation both import, so the wire
+shape cannot drift between them.
 
-## API
-
-```ts
-import {
-  checkPackage,
-  buildCheckOutput,
-  buildNotFoundOutput,
-  translateDownloadError,
-  mapScanStatusForMeter,
-  parseCheckInput,
-} from "@opena2a/check-core";
-```
-
-### Orchestrator (registry-first, scan-on-miss)
+## Usage
 
 ```ts
+import { checkPackage } from "@opena2a/check-core";
+import { RegistryClient } from "@opena2a/registry-client";
+
+const client = new RegistryClient({
+  baseUrl: "https://api.oa2a.org",
+  userAgent: "my-cli/1.2.3",
+});
+
 const res = await checkPackage({
   target: "@modelcontextprotocol/server-filesystem",
   mode: "scan-on-miss",
-  registry: (name, type) => client.checkTrust(name, type),
-  scan: (name) => runLocalScan(name),
-  skillFallback: (name) => resolveSkill(name),
+  registry: async (name, type) => {
+    const { dependencies, ...trust } = await client.checkTrust(name, type);
+    return trust;
+  },
+  scan: async () => ({ score: 100, maxScore: 100, findings: [] }),
 });
 
-if (res.kind === "found") {
-  console.log(JSON.stringify(res.output, null, 2));
-} else {
-  console.log(JSON.stringify(res.output, null, 2));
-  process.exitCode = 2;
-}
+console.log(JSON.stringify(res.output, null, 2));
+if (res.kind === "not-found") process.exitCode = 1; // the caller's choice
 ```
 
-### Pure helpers (for CLIs that keep their own flow)
+The registry adapter leaves out `dependencies`: the registry client's
+`dependencies.riskSummary` is a fixed-key object, which strict TypeScript
+does not accept for the `Record<string, unknown>` that `TrustData`
+declares there. `buildCheckOutput` does not emit `dependencies`, so nothing
+is lost.
+
+`checkPackage` runs these steps in order and returns at the first that
+gives an answer:
+
+1. It classifies `target` with `parseCheckInput` and asks the `registry`
+   adapter about the normalized name (passing `type` through). A result
+   with `found: true` returns `{ kind: "found" }` with `source: "registry"`.
+   A registry adapter that throws counts as a miss.
+2. With `mode: "registry-only"` a miss returns `{ kind: "not-found" }`,
+   carrying the registry error's message as `error` when the adapter threw.
+3. With `mode: "scan-on-miss"` and a `scan` adapter, it runs the scan. A
+   scan result returns `{ kind: "found" }` with `source: "local-scan"`. A
+   scan that throws returns `{ kind: "not-found" }` with the message as
+   `error`, plus the `errorHint` and `suggestions` of
+   `translateDownloadError` when it recognizes the message.
+4. With `mode: "scan-on-miss"`, no `scan` adapter and a `skillFallback`
+   adapter, a non-null skill result returns `{ kind: "found" }` with
+   `type: "skill"` and `source: "skill"`. The skill fallback is not tried
+   when a `scan` adapter is set.
+5. Anything else returns `{ kind: "not-found" }`.
+
+## Reference
+
+### Functions
+
+- `checkPackage(input: CheckInput): Promise<CheckPackageResult>` — the
+  registry-first, scan-on-miss orchestrator above. hackmyagent keeps its own
+  scan-first flow and calls `buildCheckOutput` directly; ai-trust uses this.
+- `parseCheckInput(raw: string): ParsedCheckInput` — classifies a raw
+  `check <target>` argument. Checked in this order: `http://` or `https://`
+  → `url`; `./`, `../` or `/` → `local`; a `pip:` prefix → `pypi` (the prefix
+  is stripped from `normalizedName`); `user/repo` without an `@` scope →
+  `github` with `isGitShorthand: true`; an npm-shaped name → `npm` (with
+  `isScoped` for `@scope/name`); anything else → `unknown`. It never throws
+  and rejects nothing.
+- `ecosystemToTargetType(eco: PackageEcosystem)` — maps an ecosystem to the
+  `CheckOutput.type` value: `npm` → `"npm-package"`, `github` →
+  `"github-repo"`, `pypi` → `"pypi-package"`, and `undefined` for `local`,
+  `url` and `unknown`.
+- `translateDownloadError(name: string, message: string): TranslatedError | undefined`
+  — turns a downloader error into a not-found hint. A git-style name
+  (`user/repo`, no `@`) whose message mentions `code 128` gets a hint and the
+  scoped name as its suggestion; a message saying `not found on npm` or
+  `not found on pypi` gets `{}` (render the default not-found block); any
+  other message gets `undefined`.
+- `mapScanStatusForMeter(status?: string): "completed" | "warnings" | undefined`
+  — maps the registry's `scanStatus` onto the Security meter gate of
+  `renderCheckBlock`: `completed`, `complete` and `passed` → `"completed"`;
+  `warnings` and `warning` → `"warnings"`; anything else (absent, empty,
+  `pending`, `not_applicable`, `failed`, `error`, unknown) → `undefined`,
+  which suppresses the meter. Case and surrounding spaces are ignored.
+- `buildCheckOutput(input: BuildCheckOutputInput): CheckOutput` — builds
+  the canonical found result from a local scan, registry trust data, or
+  both, in the fixed key order described under [Contract](#contract).
+  `source` is `"local-scan"` when `scan` is given, else `"registry"`;
+  registry fields are copied only when `registry.found` is true.
+- `buildNotFoundOutput(input: BuildNotFoundInput): NotFoundOutput` — builds
+  the canonical not-found result (`found: false`). Empty `suggestions` and
+  `nextSteps` arrays are left out.
+- `lookupSecretRotation(type: string): SecretRotationGuide` — the rotation
+  guidance for a credential type, or the `unknown` row when the type is not
+  in the table.
+- `enrichSecretRotation(secret: HardcodedSecret): HardcodedSecret` — returns
+  a copy of the secret with `rotationUrl`, `rotationCommand` and an empty
+  `typeLabel` filled from the table. Values already set are kept.
+- `runRuleEngine(input: RuleEngineInput): RuleEngineOutput` — the pure,
+  deterministic rule engine: from the trust verdict, scan status, publisher
+  signals, findings and detected secrets it produces the "why this tier"
+  statements and the ordered next steps of the rich-context view. Same
+  input, same output; no I/O.
+
+### Constants
+
+- `CHECK_FIELD_GUIDE` — one `CheckFieldDoc` per key `buildCheckOutput` can
+  emit, in emission order, saying where the field comes from and whether to
+  gate CI on it. See [the score fields](#check---json-score-fields--which-one-do-i-gate-ci-on).
+- `checkJsonSchema` — a draft-07 JSON Schema of the found result, built
+  from `CHECK_FIELD_GUIDE`, for consumers that validate payloads.
+- `SECRET_ROTATION_TABLE` — the static credential-type → `SecretRotationGuide`
+  table behind `lookupSecretRotation`, with an `unknown` fallback row.
+
+### Types
+
+Inputs and results of the `check` flow:
+
+- `CheckInput` — the argument of `checkPackage`: `target`, `mode`
+  (`"registry-only"` or `"scan-on-miss"`), an optional `type` forwarded to
+  the registry, the `registry` adapter, and the optional `scan` and
+  `skillFallback` adapters.
+- `CheckPackageResult` — `{ kind: "found"; output: CheckOutput }` or
+  `{ kind: "not-found"; output: NotFoundOutput }`.
+- `CheckOutput` — the found result emitted by `check --json`.
+- `NotFoundOutput` — the not-found result: `name`, `found: false`, and
+  optional `error`, `errorHint`, `suggestions`, `nextSteps`, `ecosystem`.
+- `BuildCheckOutputInput` — the argument of `buildCheckOutput`: `name`,
+  `type`, optional `scan`, `registry` and `narrative`.
+- `BuildNotFoundInput` — the argument of `buildNotFoundOutput`.
+- `ParsedCheckInput` — what `parseCheckInput` returns: `raw`, `ecosystem`,
+  `normalizedName`, `isGitShorthand`, `isScoped`.
+- `PackageEcosystem` — `"npm" | "pypi" | "github" | "local" | "url" | "unknown"`.
+- `PackageTarget` — the `CheckOutput.type` values:
+  `"npm-package" | "github-repo" | "pypi-package" | "skill"`.
+- `TranslatedError` — what `translateDownloadError` returns: optional
+  `errorHint` and `suggestions`.
+- `TrustData` — the registry answer the orchestrator reads, a structural
+  subset of the registry client's trust answer (`found`, `name`,
+  `trustScore`, `trustLevel`, `verdict`, and optional registry fields).
+- `ScanResult` — a local-scan result: `score`, `maxScore`, `findings`, and
+  optional `projectType`, `version`, `analystFindings`,
+  `analystEscalations`, `coverageSweep`.
+- `SkillResult` — what a skill fallback returns: at least a `name`.
+- `RegistryAdapter` — `(target: string, type?: string) => Promise<TrustData>`.
+- `ScanAdapter` — `(target: string) => Promise<ScanResult>`.
+- `SkillAdapter` — `(target: string) => Promise<SkillResult | null>`.
+- `CheckFieldDoc` — one entry of `CHECK_FIELD_GUIDE`: `source`,
+  `description`, and optional `scale` and `gating`.
+- `CheckFieldSource` — `"meta" | "local-scan" | "registry"`.
+
+The rich-context narrative (skill + mcp view), as the registry stores it
+and `renderCheckRichBlock` in `@opena2a/cli-ui` renders it:
+
+- `PackageNarrative` — the whole narrative: `schemaVersion: 1`,
+  `generatedAt`, `generatedFrom`, `summary`, `hardcodedSecrets`,
+  `verdictReasoning`, `nextSteps`, and exactly one of `skill` or `mcp`.
+- `ArtifactType` — the artifact types a narrative covers: `"skill" | "mcp"`.
+- `SkillNarrative` — the skill part: activation phrases, behaviour,
+  declared-vs-observed permissions, external services, persistence,
+  observed tool calls, misuse narrative and threat-model questions.
+- `McpNarrative` — the MCP server part: tools, path scope, network,
+  persistence, auth, side effects and threat-model questions.
+- `McpTool` — one tool of an MCP server: `name`, `signature`,
+  `description`, `destructive`.
+- `PermissionStatus` — one declared-vs-observed permission: `name`,
+  `declared`, `used`, `status` and an optional `note`.
+- `PermissionDeltaStatus` — `"used" | "unused" | "undeclared"`.
+- `ToolCallCount` — a `tool` name and how many calls were observed (`count`).
+- `HardcodedSecretsBlock` — the `detected` secrets and whether the scan
+  covered the package (`scanCovered`).
+- `HardcodedSecret` — one masked credential found in the package, with its
+  file, severity, whether it ships in the artifact, and rotation guidance.
+- `SecretSeverity` — `"critical" | "high" | "medium" | "low"`.
+- `VerdictReasoningStatement` — one "why" line: `kind` (`"positive"`,
+  `"gap"` or `"critical"`) and `text`.
+- `NextStep` — one action: `weight` (`"primary"` or `"secondary"`),
+  `label`, and an optional `command` or `url`.
+
+Secret rotation and the rule engine:
+
+- `SecretRotationGuide` — one row of `SECRET_ROTATION_TABLE`: `typeLabel`,
+  and an optional `rotationUrl` and `rotationCommand`.
+- `RuleEngineInput` — the argument of `runRuleEngine`: package name and
+  versions, `artifactType`, `verdict`, `scanStatus`, `publisher`,
+  `attestations`, community-scan counts, findings, detected secrets,
+  whether the scan covered the package, the skill or mcp narrative, and
+  the spelling suggestions to offer when the package was not found.
+- `RuleEngineOutput` — what `runRuleEngine` returns: `verdictReasoning`,
+  `nextSteps`, `enrichedSecrets` and `hardcodedSecretsBlock`.
+- `TrustVerdict` — the rule engine's tier words:
+  `"VERIFIED" | "LISTED" | "LISTED_UNSCANNED" | "BLOCKED" | "NOT_FOUND"`.
+- `ScanStatus` — the rule engine's scan states:
+  `"completed" | "pending" | "never" | "failed"`. These are not the
+  registry's `scanStatus` values of the `check --json` output.
+- `RuleArtifactType` — `"skill" | "mcp" | "npm" | "pypi" | "a2a"`.
+- `RuleFinding` — one finding the rule engine reads: `ruleId`, `severity`
+  (`"critical"`, `"high"`, `"medium"`, `"low"` or `"info"`), and an
+  optional `description` and `locator`.
+- `PublisherSignals` — `verified`, `hasNpmProvenance`,
+  `hasMaintainerHistory`.
+- `AttestationSummary` — the attestation the package carries, if any
+  (`predicateType`).
+
+### Helpers for CLIs that keep their own flow
 
 ```ts
+import {
+  buildCheckOutput,
+  translateDownloadError,
+  type TrustData,
+} from "@opena2a/check-core";
+
+declare const trustAnswer: TrustData;
+
 const output = buildCheckOutput({
   name: "express",
   type: "npm-package",
@@ -63,7 +247,10 @@ const output = buildCheckOutput({
 });
 
 const hint = translateDownloadError("anthropic/code-review", "code 128");
-// { errorHint: "Looks like a git-style name. npm packages use ...", suggestions: [...] }
+// {
+//   errorHint: 'Looks like a git-style name. npm packages use "@scope/name" — did you mean "@anthropic/code-review"?',
+//   suggestions: ["@anthropic/code-review"],
+// }
 ```
 
 ## Contract
@@ -71,7 +258,11 @@ const hint = translateDownloadError("anthropic/code-review", "code 128");
 The emission order of `buildCheckOutput` is load-bearing: the
 `opena2a-parity` harness compares JSON byte-for-byte across CLIs. Do not
 reorder fields without bumping to a new minor — consumers rely on stable
-shape.
+shape. The order is `name`, `type`, `source`, then the scan fields
+(`projectType`, `score`, `maxScore`, `findings`, `version`), the registry
+fields (`trustLevel`, `trustScore`, `verdict`, `scanStatus`, `packageType`,
+`lastScannedAt`, `communityScans`, `cveCount`), `analystFindings`,
+`analystEscalations`, `coverageSweep`, and last `narrative`.
 
 ### `check --json` score fields — which one do I gate CI on?
 
@@ -79,7 +270,8 @@ A found result can carry up to three score-shaped numbers on different
 scales from two sources. They are **orthogonal, not contradictory**.
 `CHECK_FIELD_GUIDE` and `checkJsonSchema` are the exported, machine-readable
 documentation of this (one entry per field, with `source`, `scale`, and
-`gating`); `check-json-schema.test.ts` keeps them consistent with the emitter.
+`gating`); `src/check-json-schema.test.ts` keeps them consistent with the
+emitter.
 
 | Field(s) | Source | Scale | What it answers |
 |----------|--------|-------|-----------------|
@@ -94,18 +286,19 @@ documentation of this (one entry per field, with `source`, `scale`, and
   read `score: 100`, with `scanStatus: null`. That is not a contradiction:
   the local scan ran; the registry has no result.
 - `trustLevel` (0..4: Blocked, Warning, Listed, Scanned, Verified) is
-  derived from `trustScore` **plus hard gates** — a critical finding forces
-  Blocked, Verified additionally needs SLSA L2+, 30+ days observation, and a
-  verified signature. So a package can have `trustScore: 0.9` and still
-  `trustLevel: 0`. **Gate on `trustLevel`, not a raw `trustScore` cutoff** —
+  derived by the registry from `trustScore` **plus hard gates** (critical
+  findings, behavioral violations, SLSA level, signature, observation
+  window). So a package can have a high `trustScore` and still a low
+  `trustLevel`. **Gate on `trustLevel`, not a raw `trustScore` cutoff** —
   the cutoff would miss those hard gates. `verdict` is the same signal as
   `trustLevel`, in words.
 - Never compare a 0..100 `score` against a 0..1 `trustScore`.
 
 ```ts
 import { CHECK_FIELD_GUIDE, checkJsonSchema } from "@opena2a/check-core";
-CHECK_FIELD_GUIDE.score.gating;      // "Gate on this for 'did my local static checks pass'..."
+CHECK_FIELD_GUIDE.score.gating;      // 'Gate on this for "did my local static checks pass". ...'
 CHECK_FIELD_GUIDE.trustLevel.source; // "registry"
+checkJsonSchema.required;            // ["name", "source"]
 ```
 
 ### `--nanomind` fields (advisory, never gate)
@@ -134,4 +327,4 @@ contract.
 
 ## License
 
-Apache-2.0
+Apache-2.0 — see [LICENSE](LICENSE).
