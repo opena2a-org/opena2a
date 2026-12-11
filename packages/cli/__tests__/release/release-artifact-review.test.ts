@@ -366,32 +366,25 @@ function getOwnPublishedResult(): ReviewResult {
  *   - hackmyagent@0.17.11 deprecated: reached only through ai-trust, whose
  *     latest release still pins a deprecated hackmyagent; `overrides` are not
  *     published, so no edit here reaches a consumer.
- *   - @opena2a/aim-sdk@1.0.2 (GHSA-m735, GHSA-r2hq), pinned by hackmyagent
- *     0.30.0-0.32.0. hackmyagent 0.33.x pins aim-sdk 1.3.1 but fires DEP-001
- *     on every tree without a package.json (benchmark rates a clean project
- *     "Needs Improvement"); the fix (hackmyagent#756) is on main, unpublished.
- *     Moving the pin waits for the release that carries both.
  *
- * Tracking (issue #473), last checked 2026-11-25 against the registry:
- *   - hackmyagent latest is 0.33.2 (published 2026-09-18, before #756 was
- *     noted unpublished); its dist/hardening/scanner.js still emits DEP-001
- *     whenever no lock file is read, package.json or not. No fixed release.
- *   - @opena2a/aim-sdk latest is 1.3.1, reachable only through hackmyagent
- *     0.33.x, so the aim-sdk row waits on the hackmyagent release above.
+ * The row for @opena2a/aim-sdk@1.0.2 (GHSA-m735, GHSA-r2hq), pinned by
+ * hackmyagent 0.30.0-0.32.0, is gone: packages/cli pins hackmyagent 0.33.0,
+ * which pins aim-sdk 1.3.1, outside both ranges. 0.33.0 also reports DEP-001
+ * (no lock file read) on a tree that holds none, so a clean empty directory
+ * scores 93 where 0.30.0 gave 98; that is the scanner's own finding.
+ *
+ * Tracking (issue #473), last checked 2026-12-11 against the registry:
  *   - GHSA-ccp3-g7fv-9cqr still lists no patched version.
  *   - ai-trust `^0.2.23` resolves to 0.2.25 (hackmyagent `^0.17.1`, so the
  *     deprecated 0.17.11); ai-trust latest 0.7.6 pins hackmyagent 0.23.11,
  *     also deprecated.
- * To clear: when a hackmyagent release carries #756 and aim-sdk >= 1.3.1,
- * move packages/cli's `hackmyagent` pin to it and delete the aim-sdk row;
- * delete the deprecation row once an ai-trust release in range pins a
- * non-deprecated hackmyagent; delete the GHSA-ccp3 row once the advisory
- * gains a patched range the pin satisfies.
+ * To clear: delete the deprecation row once an ai-trust release in range
+ * pins a non-deprecated hackmyagent; delete the GHSA-ccp3 row once the
+ * advisory gains a patched range the pin satisfies.
  */
 const UNCLEARABLE_CLOSURE_ROWS = [
   /^FAIL hackmyagent@\S+ inside GHSA-ccp3-g7fv-9cqr \(critical, ">= 0\.17\.11"\)$/,
   /^FAIL hackmyagent@0\.17\.11 is deprecated on the registry: /,
-  /^FAIL @opena2a\/aim-sdk@1\.0\.2 inside GHSA-r2hq-x5w4-5v63 \(low, [^)]*\) and GHSA-m735-6r63-9h7q \(high, [^)]*\)$/,
 ];
 
 // ---------------------------------------------------------------------------

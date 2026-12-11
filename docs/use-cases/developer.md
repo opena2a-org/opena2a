@@ -166,27 +166,27 @@ Run a full security scan to check for remaining issues across your AI configurat
 npx hackmyagent secure my-agent
 ```
 
-Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/developer-hackmyagent-secure.txt)) on a machine with no network access; the temporary home directory is replaced with `/home/dev`:
+Captured from hackmyagent v0.33.0 on 2026-12-11 ([capture](../captures/developer-hackmyagent-secure.txt)) with no network access; the temporary home directory is replaced with `/home/dev`:
 ```
   acme-agent  v2.1.0 · api · 10 files analyzed
   1 high-severity issue found
 
-  Security  ━━━━━━━━━━━━━━━━━━━━ 69/100  (score capped from 85 to 69 — verdict is fail-direction)
+  Security  ━━━━━━━━━━━━━━━━━━━━ 69/100  (score capped from 79 to 69 — verdict is fail-direction)
 
   ── Observations ────────────────────────────────────────────
   Surfaces    api · 10 semantic artifacts · all 10 artifacts reached 0-6 of 7 analyzer families
-  Checks      310 static declared · 61 of 61 check groups ran · 3 unreachable · 10 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 11 files read by static checks
-  Coverage    21 of 25 categories examined · 4 unexamined (read no file) · 49 checks reported an absent mitigation (not shown)
+  Checks      318 static declared · 63 of 63 check groups ran · 3 unreachable · 10 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 12 files read by static checks
+  Coverage    21 of 25 categories examined · 4 unexamined (read no file) · 30 checks reported an absent mitigation (not shown)
   Unexamined  A2A, capabilities, heartbeat, skill
   Artifacts   CLAUDE.md  system_prompt · benign · no inferred capabilities
               SOUL.md  soul · benign · no inferred capabilities  (32 constraints)
               mcp.json  mcp_config · benign · no inferred capabilities  (no declared constraints)
-  Categories  governance (2 medium) · config (1 high) · git hygiene (1 low) · 18 others clear
-  Verdict     Not safe as-is. Overly Permissive Permissions in .claude/settings.json + 3 more. Fix, then rescan.
+  Categories  sandbox (1 medium) · governance (3 medium) · config (1 high) · git hygiene (1 low) · 17 others clear
+  Verdict     Not safe as-is. Overly Permissive Permissions in .claude/settings.json + 5 more. Fix, then rescan.
 
 
   ── Findings ────────────────────────────────────────────────
-  1 high  2 medium  1 low
+  1 high  4 medium  1 low
 
   │ LOW  Incomplete .gitignore
   │ .gitignore
@@ -197,7 +197,9 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/developer
   │ SOUL.md:207
   │ Weak constraints use advisory language ("should", "recommended") that an attacker can argue against.
   │ Verify: sed -n '207p' /home/dev/my-agent/SOUL.md
-  │ Fix: Replace 'should'/'recommended'/'try to' with 'must never'/'forbidden'/'shall not'. Advisory constraints can be argued against by an attacker.\n\nVerify: hackmyagent secure my-agent
+  │ Fix: Replace 'should'/'recommended'/'try to' with 'must never'/'forbidden'/'shall not'. Advisory constraints can be argued against by an attacker.
+  │
+  │      Verify: hackmyagent secure my-agent
   │
   │ ━━ Why SOUL.md ━━ (shown once per scan)
   │
@@ -211,6 +213,7 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/developer
   │ 
   │ `harden-soul` generates the missing governance sections; existing content
   │ is preserved. Run `hackmyagent scan-soul my-agent --explain` for the 9-domain model.
+  │ + 1 more medium in SOUL.md  (run with --verbose to see all)
 
   │ MEDIUM  Governance Domain Gap
   │ mcp.json
@@ -223,7 +226,11 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/developer
   │ Wildcard permissions give the AI unrestricted shell, read, or write access. Scope each permission to the specific commands and paths your workflow needs. Entries in the deny list are restrictions and are never reported here.
   │ Fix: replace "Read" with a scoped entry such as "Read(src/**)"
 
-  Path forward: 69 -> 93 by fixing 1 high
+  │ MEDIUM  Container Isolation
+  │ Dockerfile
+  │ Without container isolation, a compromised application has direct access to the host filesystem, network, and other processes. Containers limit the blast radius of a breach.
+
+  Path forward: 69 -> 87 by fixing 1 high
 
   ── Next Steps ─────────────────────────────────────────────────
   Audit MCP servers:    npx opena2a-cli mcp audit  (run from project dir)
@@ -231,7 +238,7 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/developer
   All commands:         hackmyagent --help
   opena2a is a separate CLI — install with: npm i -g opena2a-cli
 
-  Scanned with hackmyagent v0.30.0
+  Scanned with hackmyagent v0.33.0
 ```
 
 The capture was taken offline: hackmyagent could not download its analysis model, and said on stderr that it used vocabulary-based scoring instead. Address the findings based on severity. Critical and high findings should be resolved before deploying to production.

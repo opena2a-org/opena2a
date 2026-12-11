@@ -102,25 +102,25 @@ Run a full security scan against your MCP server project to catch vulnerabilitie
 npx hackmyagent secure
 ```
 
-Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/mcp-server-author-hackmyagent-secure.txt)) on a machine with no network access:
+Captured from hackmyagent v0.33.0 on 2026-12-11 ([capture](../captures/mcp-server-author-hackmyagent-secure.txt)) with no network access:
 ```
   @myorg/mcp-server-tools  v1.2.0 · mcp · 2 files analyzed
-  3 issues found
+  5 issues found
 
-  Security  ━━━━━━━━━━━━━━━━━━━━ 94/100
+  Security  ━━━━━━━━━━━━━━━━━━━━ 84/100
 
   ── Observations ────────────────────────────────────────────
   Surfaces    mcp · 2 semantic artifacts · all 2 artifacts reached 0-6 of 7 analyzer families
-  Checks      310 static declared · 61 of 61 check groups ran · 3 unreachable · 2 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 3 files read by static checks
-  Coverage    17 of 25 categories examined · 8 unexamined (read no file) · 48 checks reported an absent mitigation (not shown)
+  Checks      318 static declared · 63 of 63 check groups ran · 3 unreachable · 2 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 3 files read by static checks
+  Coverage    17 of 25 categories examined · 8 unexamined (read no file) · 20 checks reported an absent mitigation (not shown)
   Unexamined  A2A, capabilities, heartbeat, MCP, memory, prompt, sandbox-escape, skill
   Artifacts   .mcp.json  mcp_config · benign · no inferred capabilities  (no declared constraints)
-  Categories  governance (2 medium) · git hygiene (1 low) · 15 others clear
-  Verdict     Usable with caveats. Critical Governance Domain Gap in .mcp.json + 2 more. Run `secure --fix` to auto-remediate where possible.
+  Categories  sandbox (1 medium) · supply-chain (1 medium) · governance (2 medium) · git hygiene (1 low) · 13 others clear
+  Verdict     Usable with caveats. Dependency Lock File in package-lock.json + 4 more. Run `secure --fix` to auto-remediate where possible.
 
 
   ── Findings ────────────────────────────────────────────────
-  2 medium  1 low
+  4 medium  1 low
 
   │ LOW  Incomplete .gitignore
   │ .gitignore
@@ -151,6 +151,14 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/mcp-serve
   │ →  hackmyagent harden-soul . — generates SOUL.md with required constraint sections (data_handling, capability_boundary, trust_hierarchy) for the declared capabilities.
   │ (Why SOUL: see above)
 
+  │ MEDIUM  Container Isolation
+  │ Dockerfile
+  │ Without container isolation, a compromised application has direct access to the host filesystem, network, and other processes. Containers limit the blast radius of a breach.
+
+  │ MEDIUM  Dependency Lock File
+  │ package-lock.json
+  │ Without a lock file, npm install can resolve to different package versions on different machines, including versions with known vulnerabilities or supply-chain backdoors.
+
   ── Next Steps ─────────────────────────────────────────────────
   Auto-fix governance:  hackmyagent harden-soul .
   Audit MCP servers:    npx opena2a-cli mcp audit  (run from project dir)
@@ -159,7 +167,7 @@ Captured from hackmyagent v0.30.0 on 2026-11-25 ([capture](../captures/mcp-serve
   All commands:         hackmyagent --help
   opena2a is a separate CLI — install with: npm i -g opena2a-cli
 
-  Scanned with hackmyagent v0.30.0
+  Scanned with hackmyagent v0.33.0
 ```
 
 The capture was taken offline: hackmyagent could not download its analysis model, and said on stderr that it used vocabulary-based scoring instead. Address at least all critical and high findings before publishing. Medium findings are recommended but not blocking.

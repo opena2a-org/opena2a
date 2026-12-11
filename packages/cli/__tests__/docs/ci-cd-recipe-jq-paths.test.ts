@@ -191,8 +191,9 @@ function gateScript(body: string): string {
 
 /**
  * A scan report carrying `criticals` critical findings, in the shape the pinned
- * scanner emits: a `findings[]` of items with a lowercase `severity`, and no
- * top-level count object, because 0.30.0 emits none.
+ * scanner emits: a `findings[]` of items with a lowercase `severity`. It holds
+ * no top-level `counts` object: 0.30.0 emitted none, and the recipe counts the
+ * findings array, so a `counts` that 0.33.0 now adds would not be read.
  *
  * Everything outside the critical entries is held identical across both gate
  * reports — same trailing finding, same scores, same coverage — so a difference

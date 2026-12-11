@@ -1,5 +1,5 @@
 
-  OpenA2A Security Assessment  v0.10.13         0.1s
+  OpenA2A Security Assessment  v0.10.13         0.2s
 
   Project      acme-agent v2.1.0
   Stack        Node.js + MCP server
@@ -111,6 +111,6 @@
        Bedrock check to confirm actual exposure.
 
   To set up full Shield protection (11-step orchestration): opena2a shield init
-  For deeper analysis (310 checks): opena2a scan --deep
+  For deeper analysis (318 checks): opena2a scan --deep
   Tip: Install globally for easier access: npm install -g opena2a-cli
 

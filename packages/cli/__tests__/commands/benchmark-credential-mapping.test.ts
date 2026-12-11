@@ -53,11 +53,23 @@ async function runJson(targetDir: string): Promise<Record<string, any>> {
 }
 
 let empty: string;
+let locked: string;
+
+/** A lock file holding only the root package, so the project has nothing unpinned. */
+const EMPTY_LOCK = JSON.stringify(
+  { name: 'e', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'e', version: '1.0.0' } } },
+  null,
+  2,
+) + '\n';
 
 beforeAll(() => {
   empty = fs.mkdtempSync(path.join(tmpdir(), 'bench-empty-'));
   fs.writeFileSync(path.join(empty, 'package.json'), '{"name":"e","version":"1.0.0"}\n');
   dirs.push(empty);
+  locked = fs.mkdtempSync(path.join(tmpdir(), 'bench-locked-'));
+  fs.writeFileSync(path.join(locked, 'package.json'), '{"name":"e","version":"1.0.0"}\n');
+  fs.writeFileSync(path.join(locked, 'package-lock.json'), EMPTY_LOCK);
+  dirs.push(locked);
 });
 
 afterAll(() => {
@@ -100,9 +112,20 @@ describe('benchmark credential mapping (#250)', () => {
   });
 
   it('a clean project is still Partial, not falsely negative', async () => {
-    const r = await runJson(empty);
+    const r = await runJson(locked);
     expect(r.rating).toBe('Partial');
     expect(r.summary.failingControls).toBe(0);
+  });
+
+  it('a project with no lock file fails the one supply-chain control the scanner reports', async () => {
+    // The scanner reports DEP-001 (no dependency lock file) for a package.json
+    // with no lock file beside it. The benchmark counts it like any other
+    // failing control.
+    const r = await runJson(empty);
+    expect(r.rating).toBe('Needs Improvement');
+    expect(r.summary.failingControls).toBe(1);
+    const failing = r.categories.filter((c: any) => c.failing.length > 0);
+    expect(failing.map((c: any) => [c.name, c.failing])).toEqual([['Supply Chain Integrity', ['DEP-001']]]);
   });
 
   it('the declared credential vocabulary really is OASB L1', async () => {

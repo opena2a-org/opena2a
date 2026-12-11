@@ -4,9 +4,9 @@
   "section": "Step 5: Scan for Vulnerabilities",
   "command": "npx hackmyagent secure my-agent",
   "package": "hackmyagent",
-  "version": "0.30.0",
-  "build": "packages/cli/dist built with npm run build from commit f8623a6",
-  "invocation": "hackmyagent 0.30.0, the version packages/cli/package.json pins, from the repository's node_modules, run with a new empty HOME, the package reached through a node_modules directory under an _npx directory, and that node_modules/.bin first on PATH, holding the opena2a-cli, hackmyagent and secretless-ai bins as npx sets them up; run from HOME",
+  "version": "0.33.0",
+  "build": "packages/cli/dist built with npm run build from commit 1e0bc9b1, with packages/cli/package.json pinning hackmyagent 0.33.0",
+  "invocation": "hackmyagent 0.33.0, the version packages/cli/package.json pins, from the repository's node_modules, run with a new empty HOME, the package reached through a node_modules directory under an _npx directory, and that node_modules/.bin first on PATH, holding the opena2a-cli, hackmyagent and secretless-ai bins as npx sets them up; run from HOME",
   "setup": "my-agent is the demo lab that docs/vhs/setup-lab.sh creates, with the script's LAB_DIR pointed at HOME/my-agent, and its CLAUDE.md removed and the removal committed, so that the project holds no governance file before Step 3; the captures were taken one after another in the order the guide runs them, each on the tree the one before left",
   "environment": [
     "CI=true",
@@ -14,21 +14,21 @@
     "LANG=en_US.UTF-8",
     "OPENA2A_TELEMETRY=off"
   ],
-  "network": "none: the machine had no network access; hackmyagent could not download its analysis model and fell back to vocabulary-based scoring, as its stderr says",
+  "network": "none: the scan ran without the machine's proxy settings, so no outside host resolved; hackmyagent could not download its analysis model and fell back to vocabulary-based scoring, as its stderr says",
   "tools": {
     "node": "v26.13.1",
     "npm": "11.20.0",
     "os": "macOS 27.2 arm64"
   },
-  "capturedAt": "2026-11-25T08:59:01Z",
+  "capturedAt": "2026-12-11T06:15:05Z",
   "exitCode": 1,
   "stream": "stdout; stderr is kept in the stderr field",
-  "stderr": "\nScanning /private/tmp/opena2a-dev.Zritov/home/my-agent...\n\nDiscovering assembly components...\nFound 2 assembly components, simulating assembly...\nScanning assembled prompt for lifecycle attacks...\nAssembly scan complete: 0 findings from 2 components\nDownloading security analysis model (5.5MB)...\n  Failed to download tokenizer.json: getaddrinfo ENOTFOUND huggingface.co\nModel download unavailable. Using vocabulary-based scoring.\nNanoMind: 10 artifact(s) compiled, 5 semantic finding(s) added\n",
-  "outputLines": 65,
-  "outputSha256": "b7f909d56ca37375c22a60d1f78dee92da226ddf6f110f4d6c82f3cb8c516237",
+  "stderr": "\nScanning /private/tmp/opena2a-dev.A26LEO/home/my-agent...\n\nDiscovering assembly components...\nFound 2 assembly components, simulating assembly...\nScanning assembled prompt for lifecycle attacks...\nAssembly scan complete: 0 findings from 2 components\nDownloading security analysis model (5.5MB)...\n  Failed to download tokenizer.json: getaddrinfo ENOTFOUND huggingface.co\nModel download unavailable. Using vocabulary-based scoring.\nNanoMind: 10 artifact(s) compiled, 5 semantic finding(s) added\n",
+  "outputLines": 72,
+  "outputSha256": "7320c098bd05a1dd88d2adc647b38dda336b4ed713c4d406791e8493346c6095",
   "docReplacements": [
     {
-      "from": "/private/tmp/opena2a-dev.Zritov/home",
+      "from": "/private/tmp/opena2a-dev.A26LEO/home",
       "to": "/home/dev"
     }
   ]
