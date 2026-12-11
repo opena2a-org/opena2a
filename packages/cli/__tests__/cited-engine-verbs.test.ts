@@ -39,6 +39,7 @@ const KNOWN_UNREGISTERED: Readonly<Record<string, string>> = {
   'check-metadata': 'explain output',
   explain: 'scan-soul output',
   'init-mcp': 'init-mcp help',
+  'mark-stub': 'pull-stubs next step, mark-stub help',
   'pull-stubs': 'pull-stubs help and its own usage error',
   'red-team': 'red-team output',
   'secure-nemoclaw': 'secure-nemoclaw help (hidden, deprecated command)',

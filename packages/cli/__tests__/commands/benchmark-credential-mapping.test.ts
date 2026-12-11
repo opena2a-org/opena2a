@@ -22,7 +22,7 @@ import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 
-import { benchmark } from '../../src/commands/benchmark.js';
+import { benchmark, declaresNoDependency } from '../../src/commands/benchmark.js';
 
 function body(n = 28): string {
   return randomBytes(24).toString('base64').replace(/[^A-Za-z0-9]/g, '').slice(0, n);
@@ -113,5 +113,87 @@ describe('benchmark credential mapping (#250)', () => {
     for (const id of ['CRED-002', 'CRED-003', 'CRED-004']) {
       expect(l1, `${id} is no longer an OASB L1 control`).toContain(id);
     }
+  });
+});
+
+/**
+ * The bundled scanner reports DEP-001 failed whenever it reads no lock file,
+ * even in a tree that declares no dependency. These cases pin what benchmark
+ * makes of that: a failure only where a dependency is declared and unlocked.
+ */
+describe('benchmark DEP-001 (dependency lock file)', () => {
+  function tree(files: Record<string, string>): string {
+    const d = fs.mkdtempSync(path.join(tmpdir(), 'bench-dep-'));
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(d, name), text);
+    dirs.push(d);
+    return d;
+  }
+
+  it('the bundled scanner still fails DEP-001 in a tree that declares no dependency', async () => {
+    // The reason benchmark filters at all. When this stops holding, the filter
+    // is dead code and can go.
+    const hma: any = await import('hackmyagent');
+    const r = await new hma.HardeningScanner().scan({ targetDir: empty });
+    const dep = r.findings.find((f: any) => (f.checkId ?? f.ruleId ?? f.id) === 'DEP-001');
+    expect(dep?.passed).toBe(false);
+  });
+
+  it('a package.json that declares no dependency leaves DEP-001 not evaluated', async () => {
+    const r = await runJson(empty);
+    expect(r.coverage.notEvaluatedIds).toContain('DEP-001');
+    expect(r.categories.flatMap((c: any) => c.failing)).not.toContain('DEP-001');
+  });
+
+  it('a tree with no package.json leaves DEP-001 not evaluated', async () => {
+    const r = await runJson(tree({ 'index.js': 'module.exports = 1;\n' }));
+    expect(r.coverage.notEvaluatedIds).toContain('DEP-001');
+    expect(r.rating).toBe('Partial');
+  });
+
+  it('a declared dependency with no lock file fails DEP-001', async () => {
+    const r = await runJson(tree({ 'package.json': '{"name":"d","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n' }));
+    expect(r.categories.flatMap((c: any) => c.failing)).toContain('DEP-001');
+    expect(r.rating).not.toBe('Partial');
+  });
+
+  it('a declared dependency with a lock file does not fail DEP-001', async () => {
+    // The scanner reports a check that passed by leaving it out, so the
+    // control is absent from the failing list, not counted as passing.
+    const r = await runJson(tree({
+      'package.json': '{"name":"d","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n',
+      'package-lock.json': '{"name":"d","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{}}\n',
+    }));
+    expect(r.categories.flatMap((c: any) => c.failing)).not.toContain('DEP-001');
+    expect(r.rating).toBe('Partial');
+  });
+});
+
+describe('declaresNoDependency', () => {
+  function withManifest(text: string | null): string {
+    const d = fs.mkdtempSync(path.join(tmpdir(), 'bench-manifest-'));
+    if (text !== null) fs.writeFileSync(path.join(d, 'package.json'), text);
+    dirs.push(d);
+    return d;
+  }
+
+  it('is true with no package.json, and with empty or absent dependency fields', async () => {
+    expect(await declaresNoDependency(withManifest(null))).toBe(true);
+    expect(await declaresNoDependency(withManifest('{"name":"a"}'))).toBe(true);
+    expect(await declaresNoDependency(withManifest('{"dependencies":{},"devDependencies":{}}'))).toBe(true);
+  });
+
+  it('is false for any declared dependency, in any field', async () => {
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      expect(await declaresNoDependency(withManifest(JSON.stringify({ [field]: { a: '1.0.0' } }))), field).toBe(false);
+    }
+  });
+
+  it('is false for a manifest it cannot read as an object, so the scanner verdict stands', async () => {
+    expect(await declaresNoDependency(withManifest('{not json'))).toBe(false);
+    expect(await declaresNoDependency(withManifest('[]'))).toBe(false);
+    expect(await declaresNoDependency(withManifest('{"dependencies":"a"}'))).toBe(false);
+    const d = withManifest(null);
+    fs.mkdirSync(path.join(d, 'package.json'));
+    expect(await declaresNoDependency(d)).toBe(false);
   });
 });

@@ -284,7 +284,7 @@ describe('CANDIDATE consumer-resolution audit: what it reports and what it attri
           '@opena2a/telemetry': '0.3.0',
           'ai-trust': '^0.2.23',
           commander: '^13.1.0',
-          hackmyagent: '0.30.0',
+          hackmyagent: '0.33.2',
           'secretless-ai': '0.23.0',
         },
         devDependencies: {

@@ -34,6 +34,8 @@
  * thin-but-true number beats a complete-looking false one.
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { scanCredentialsWithCoverage } from '../util/credential-patterns.js';
 import { shellWord } from '../util/shell-word.js';
 import { refuseUnusableTarget } from '../util/refused-target.js';
@@ -107,6 +109,36 @@ async function getHMA(): Promise<any> {
     process.stderr.write('Install: npm install -g hackmyagent\n');
     return null;
   }
+}
+
+/** The manifest fields that declare a dependency a lock file would pin. */
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
+
+/**
+ * True when the target declares no dependency: it has no package.json, or its
+ * package.json lists nothing under any dependency field. Any other outcome,
+ * an unreadable or malformed manifest included, is false, so the scanner's
+ * verdict stands.
+ */
+export async function declaresNoDependency(targetDir: string): Promise<boolean> {
+  let text: string;
+  try {
+    text = await fs.promises.readFile(path.join(targetDir, 'package.json'), 'utf-8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) return false;
+  return DEPENDENCY_FIELDS.every((field) => {
+    const value = (manifest as Record<string, unknown>)[field];
+    if (value === undefined) return true;
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+  });
 }
 
 /**
@@ -223,9 +255,17 @@ export async function benchmark(options: BenchmarkOptions): Promise<number> {
     const scanner = new HardeningScanner();
     const scanResult = await scanner.scan({ targetDir });
     const hardeningFindings: any[] = scanResult?.findings ?? [];
+    const noDependencies = await declaresNoDependency(targetDir);
     for (const f of hardeningFindings) {
       const id = f.checkId ?? f.ruleId ?? f.id;
       if (!id) continue;
+      // A record the scanner marks not applicable inspected nothing, so it
+      // neither passes nor fails its control.
+      if (f.notApplicable) continue;
+      // DEP-001 fails whenever no lock file is read, even in a tree that
+      // declares no dependency. With nothing to lock there is nothing to
+      // assess, so such a failure leaves the control NOT EVALUATED.
+      if (id === 'DEP-001' && f.passed === false && noDependencies) continue;
       assessment.evaluated.add(id);
       if (f.passed === false) assessment.failing.add(id);
     }

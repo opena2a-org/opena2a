@@ -1,26 +1,34 @@
 
   @myorg/mcp-server-tools  v1.2.0 · mcp · 2 files analyzed
-  3 issues found
+  1 high-severity issue found
 
-  Security  ━━━━━━━━━━━━━━━━━━━━ 94/100
+  Security  ━━━━━━━━━━━━━━━━━━━━ 67/100
 
   ── Observations ────────────────────────────────────────────
   Surfaces    mcp · 2 semantic artifacts · all 2 artifacts reached 0-6 of 7 analyzer families
-  Checks      310 static declared · 61 of 61 check groups ran · 3 unreachable · 2 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 3 files read by static checks
-  Coverage    17 of 25 categories examined · 8 unexamined (read no file) · 48 checks reported an absent mitigation (not shown)
-  Unexamined  A2A, capabilities, heartbeat, MCP, memory, prompt, sandbox-escape, skill
+  Checks      318 static declared · 63 of 63 check groups ran · 3 unreachable · 2 semantic (NanoMind AST, 0-6 of 7 analyzer families) · 3 files read by static checks
+  Coverage    18 of 25 categories examined · 7 unexamined (read no file) · 21 checks reported an absent mitigation (not shown)
+  Unexamined  A2A, capabilities, heartbeat, memory, prompt, sandbox-escape, skill
   Artifacts   .mcp.json  mcp_config · benign · no inferred capabilities  (no declared constraints)
-  Categories  governance (2 medium) · git hygiene (1 low) · 15 others clear
-  Verdict     Usable with caveats. Critical Governance Domain Gap in .mcp.json + 2 more. Run `secure --fix` to auto-remediate where possible.
+  Categories  MCP (1 medium) · sandbox (1 medium) · supply-chain (1 medium) · governance (2 medium) · auth (1 high) · git hygiene (1 low) · 12 others clear
+  Verdict     Not safe as-is. Tool Whitelisting in .mcp.json + 8 more. Fix, then rescan.
 
 
   ── Findings ────────────────────────────────────────────────
-  2 medium  1 low
+  1 high  6 medium  2 low
+
+  │ MEDIUM  MCP Request Timeout
+  │ .mcp.json
+  │ Without request timeouts, a hung or malicious MCP server can block the agent indefinitely, causing denial-of-service and preventing other tools from executing.
 
   │ LOW  Incomplete .gitignore
   │ .gitignore
   │ No committable files match the missing patterns yet, but adding them now (.env, secrets.json, *.pem, *.key) means a future key or secrets file is never committed by accident.
   │ →  hackmyagent secure --fix
+
+  │ LOW  MCP Retry Limits
+  │ .mcp.json
+  │ Without retry limits, a failing MCP server can trigger infinite retry loops that waste API credits, saturate network connections, and stall the agent.
 
   │ MEDIUM  Critical Governance Domain Gap
   │ .mcp.json
@@ -46,6 +54,24 @@
   │ →  hackmyagent harden-soul . — generates SOUL.md with required constraint sections (data_handling, capability_boundary, trust_hierarchy) for the declared capabilities.
   │ (Why SOUL: see above)
 
+  │ HIGH  Tool Whitelisting
+  │ .mcp.json
+  │ Without an explicit tool whitelist, MCP servers expose all available tools to the AI agent. A prompt injection attack can invoke any tool, including destructive ones.
+
+  │ MEDIUM  Container Isolation
+  │ Dockerfile
+  │ Without container isolation, a compromised application has direct access to the host filesystem, network, and other processes. Containers limit the blast radius of a breach.
+
+  │ MEDIUM  Tool Resource Constraints
+  │ .mcp.json
+  │ Without token limits and timeouts, a runaway or malicious tool call can consume unlimited API credits and block the agent indefinitely.
+
+  │ MEDIUM  Dependency Lock File
+  │ package-lock.json
+  │ Without a lock file, npm install can resolve to different package versions on different machines, including versions with known vulnerabilities or supply-chain backdoors.
+
+  Path forward: 67 -> 75 by fixing 1 high
+
   ── Next Steps ─────────────────────────────────────────────────
   Auto-fix governance:  hackmyagent harden-soul .
   Audit MCP servers:    npx opena2a-cli mcp audit  (run from project dir)
@@ -54,4 +80,4 @@
   All commands:         hackmyagent --help
   opena2a is a separate CLI — install with: npm i -g opena2a-cli
 
-  Scanned with hackmyagent v0.30.0
+  Scanned with hackmyagent v0.33.2

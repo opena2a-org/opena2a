@@ -30,7 +30,7 @@ exists so a reporter can tell what we already know about from what is new. Last 
   no code in this repository calls `adm-zip`. Advisory:
   <https://github.com/advisories/GHSA-xcpc-8h2w-3j85>
 - **Why it is gone.** `onnxruntime-node@1.29.0` declares `adm-zip: ^0.6.0`, the patched range.
-  `hackmyagent@0.30.0`, which this CLI pins, declares `onnxruntime-node: ^1.27.0`, so a fresh
+  `hackmyagent@0.33.2`, which this CLI pins, declares `onnxruntime-node: ^1.27.0`, so a fresh
   install resolves `adm-zip@0.6.1` or a later 0.6 release; `0.6.1` is also the version this
   repository's root `overrides` pins. Measured 2026-08-25, when the newest release was `0.6.0`;
   the consumer-resolution audit that gated this advisory now finds zero high or critical

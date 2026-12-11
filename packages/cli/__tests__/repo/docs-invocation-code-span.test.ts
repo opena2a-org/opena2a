@@ -277,14 +277,14 @@ const CODE_SPAN_ROW = {
 /** The fifth code-span occurrence: the sign step in the developer walkthrough (opena2a #319). */
 const CODE_SPAN_SIGN_STEP = {
   file: 'docs/use-cases/developer.md',
-  line: 243,
+  line: 251,
   text: 'The three findings from Step 1 each name their own fix. The broad-permission config is narrowed, and each project MCP server is signed -- `npx opena2a-cli mcp sign filesystem`, then the same for `postgres` and `slack`, which writes one identity file per server to the user store for the project, `~/.opena2a/projects/<key>/mcp-identities/<name>.json`, not into the project. Then run detection again:',
 } as const;
 
 /**
  * The two bare-prose lines the negative case plants. Appended to IN-MEMORY
  * copies — nothing here writes to the tree. Their landing line numbers are
- * fixed by the files' current lengths (README.md 103 lines, developer.md 309),
+ * fixed by the files' current lengths (README.md 103 lines, developer.md 317),
  * and pinning them is what proves the report addresses the right line and not
  * merely some line.
  */
@@ -292,7 +292,7 @@ const PLANTED: Readonly<Record<string, { readonly text: string; readonly line: n
   'README.md': { text: 'Use npx -y opena2a-cli detect to list agents.', line: 107 },
   'docs/use-cases/developer.md': {
     text: 'Run npx opena2a-cli review from your project root.',
-    line: 311,
+    line: 319,
   },
 };
 
@@ -402,9 +402,18 @@ const DISCRIMINATION: ReadonlyArray<{
  * step grew one line, every ci-cd.md occurrence after it moved down one line with its text
  * unchanged, the troubleshooting row from line 513 to 514, and no other file changed. Fence
  * lines per file did not change.
+ *
+ * Recomputed again when the bundled hackmyagent pin moved from 0.30.0 to 0.33.2 and the two
+ * `hackmyagent secure` captures were taken again from it. The developer.md capture grew eight
+ * lines: its printed `npx opena2a-cli mcp audit` line and every developer.md occurrence after it
+ * moved down eight lines with their text unchanged, the sign step from line 243 to 251. The
+ * mcp-server-author.md capture grew twenty-six lines: its printed `npx opena2a-cli mcp audit`
+ * line and every mcp-server-author.md occurrence after it moved down twenty-six lines with their
+ * text unchanged. No invocation was added, removed or re-fenced, and fence lines per file did
+ * not change.
  */
 const OCCURRENCE_LINES_SHA256 =
-  '9089ecea79d19466461cbfb80c2e5cbf6b495fb46b5e1db2a47c40fa481a99c6';
+  '800dd33744fdb9d84613d7a6d2694a09f47e75f652d08fb6f88cf72bd870d459';
 
 function occurrenceLinesDigest(sources: readonly Source[]): string {
   const rows: string[] = [];
@@ -494,7 +503,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
     expect(bare.map((o) => `${o.file}:${o.line}`)).toEqual([
       'README.md:107',
-      'docs/use-cases/developer.md:311',
+      'docs/use-cases/developer.md:319',
     ]);
     expect(bare).toHaveLength(2);
 
@@ -541,7 +550,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     expect(perFile).toEqual(OCCURRENCES_PER_FILE);
   });
 
-  it('the code-span occurrences are the README capture label and npx note, the ci-cd.md:514 npx-hangs row (twice) and the developer.md:243 sign step', () => {
+  it('the code-span occurrences are the README capture label and npx note, the ci-cd.md:514 npx-hangs row (twice) and the developer.md:251 sign step', () => {
     const { codeSpan } = classify(readWalkedSet());
     expect(codeSpan).toEqual([
       { file: CODE_SPAN_CAPTURE_LABEL.file, line: CODE_SPAN_CAPTURE_LABEL.line, text: CODE_SPAN_CAPTURE_LABEL.text },
