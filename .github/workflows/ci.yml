@@ -70,7 +70,12 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+      # Skips onnxruntime-node's postinstall download of its optional CUDA/TensorRT
+      # binaries from nuget.org; nothing here uses them, and an unreachable host
+      # must not fail the install.
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run build
       - run: npm run typecheck
 
@@ -87,7 +92,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Same skip as the build job; see the comment there.
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run build
       # GH_TOKEN: the release-artifact-review tests exercise the consumer-
       # closure check, which reads repository security advisories from
@@ -112,7 +120,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Same skip as the build job; see the comment there.
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run lint
 
   atx-fixture-drift:
