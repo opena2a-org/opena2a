@@ -27,6 +27,7 @@
   },
   "packageManager": "npm@10.0.0",
   "overrides": {
-    "adm-zip": "0.6.1"
+    "adm-zip": "0.6.1",
+    "@opena2a/aim-sdk": "1.0.3"
   }
 }
