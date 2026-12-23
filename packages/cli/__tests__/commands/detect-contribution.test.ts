@@ -281,6 +281,29 @@ describe('detect contribution', () => {
     expect(stderr).not.toMatch(/local is not installed/);
   });
 
+  // A PyPI package is not under node_modules. An npm package of the same
+  // name that is installed there is another package: scanning it, or sending
+  // its scan, would describe something the server does not run.
+  it('a uvx server is scanned in the project directory and not sent, even with an npm package of the same name installed', async () => {
+    installPackage(tempDir, 'mcp-server-fetch');
+    installPackage(path.join(host.npmPrefix, 'lib'), 'mcp-server-fetch');
+    writeMcpConfig(tempDir, {
+      fetch: { command: 'uvx', args: ['mcp-server-fetch'] },
+    });
+
+    const { exitCode, stdout, stderr } = await runDetect({ targetDir: tempDir, format: 'json', ci: true, registry: true, autoScan: true, verbose: true });
+
+    expect(exitCode).toBe(0);
+    expect(scannedDirs()).toEqual([tempDir]);
+    expect(host.npmStarts).toEqual([]);
+    expect(submission.submitScanReport).not.toHaveBeenCalled();
+    expect(stderr).toContain('mcp-server-fetch is a PyPI package, which is not scanned where it is installed; the project directory is scanned and the result is not sent.');
+    expect(stderr).not.toContain('is not installed under node_modules');
+    const server = JSON.parse(stdout).mcpServers.find((s: { name: string }) => s.name === 'fetch');
+    expect(server).toMatchObject({ registryName: 'mcp-server-fetch', registryEcosystem: 'pypi' });
+    expect(server.scanResult.contributed).toBe(false);
+  });
+
   it('of two scanned servers, only the one whose npm package is installed is sent, with the scan of its package directory', async () => {
     const packageDir = installPackage(tempDir, '@modelcontextprotocol/server-postgres');
     writeMcpConfig(tempDir, {

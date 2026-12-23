@@ -1,8 +1,9 @@
 /**
- * The name the Registry knows an MCP server by: the npm package a package
- * runner (`npx`, `npm exec`, `pnpm dlx`, `bunx`) installs and starts. The key
- * of an `mcpServers` entry is a label the user chose, so looking it up answers
- * for a different package or for none.
+ * The name the Registry knows an MCP server by: the package a package runner
+ * installs and starts, an npm package for `npx`, `npm exec`, `pnpm dlx` and
+ * `bunx`, a PyPI package for `uvx` and `uv tool run`. The key of an
+ * `mcpServers` entry is a label the user chose, so looking it up answers for
+ * a different package or for none.
  */
 
 /** The parts of an MCP config entry that say how the server is started. */
@@ -64,9 +65,104 @@ export function registryNameFor(server: McpServerLaunch): string | null {
   return null;
 }
 
+/** The package a server's launch command runs and the ecosystem it is published in. */
+export interface RegistryPackage {
+  name: string;
+  ecosystem: 'npm' | 'pypi';
+}
+
+/**
+ * The package of a stdio server started by a package runner: the npm package
+ * registryNameFor reads from an `npx`, `npm exec`, `pnpm dlx` or `bunx`
+ * launch, or the PyPI package a `uvx` or `uv tool run` launch names. Null
+ * when the launch command names no package of either kind, so that the
+ * caller neither looks the server up nor sends anything for it.
+ */
+export function registryPackageFor(server: McpServerLaunch): RegistryPackage | null {
+  const npmName = registryNameFor(server);
+  if (npmName) return { name: npmName, ecosystem: 'npm' };
+  const pypiName = pypiNameFor(server);
+  return pypiName ? { name: pypiName, ecosystem: 'pypi' } : null;
+}
+
+// `uvx` options that stand alone. Any option not listed here or below ends
+// the reading with no package: an option that takes a value would leave its
+// value read as the package, and one that names another index or a local
+// source (`--index`, `--index-url`, `--find-links`, `--with-editable`) means
+// what runs is not the PyPI package of that name.
+const UVX_FLAGS = new Set([
+  '-q', '--quiet', '-v', '--verbose', '-n', '--no-cache', '-U', '--upgrade', '--refresh', '--isolated',
+  '--offline', '--native-tls', '--no-config', '--no-progress', '--managed-python', '--no-managed-python',
+]);
+
+// `uvx` options whose value says nothing about which package runs: the
+// interpreter, and packages installed beside the one that is started.
+const UVX_VALUE_OPTIONS = new Set(['-p', '--python', '-w', '--with']);
+
+// A PyPI requirement that names a package on the index: the project name,
+// optional extras, then nothing, `@latest`, `@<version>` or version
+// specifiers (`==1.2.3`, `>=1,<2`). A direct reference (`name @ https://...`,
+// `name@git+https://...`), a path and a URL do not match: what they run is
+// not the PyPI package of that name.
+const PYPI_SPECIFIER = String.raw`(?:===|==|~=|!=|<=|>=|<|>)\s*\d[\w.!+*-]*`;
+const PYPI_REQUIREMENT = new RegExp(
+  String.raw`^([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?:\[[a-z0-9._, -]*\])?`
+  + String.raw`(?:@(?:latest|\d[\w.!+-]*)|\s*${PYPI_SPECIFIER}(?:\s*,\s*${PYPI_SPECIFIER})*)?$`,
+  'i',
+);
+
+/** Longer than any requirement that names one package on the index; past it the argument is not read. */
+const PYPI_REQUIREMENT_MAX_LENGTH = 512;
+
+/**
+ * The PyPI package of a stdio server started by `uvx <package>`,
+ * `uvx --from <package> <command>` or the same after `uv tool run`, in the
+ * normalized form PyPI compares names in (lower case, each run of `-`, `_`
+ * and `.` one `-`), without extras and version; null for any other command,
+ * a URL (SSE) server, an option this does not know, and a requirement that
+ * is not a package on the index.
+ */
+function pypiNameFor(server: McpServerLaunch): string | null {
+  if (server.transport === 'sse' || typeof server.url === 'string') return null;
+  if (typeof server.command !== 'string') return null;
+  const args = Array.isArray(server.args) ? server.args.map(String) : [];
+  const bin = binaryName(server.command);
+  const runnerArgs = bin === 'uvx' ? args : bin === 'uv' && args[0] === 'tool' && args[1] === 'run' ? args.slice(2) : null;
+  if (!runnerArgs) return null;
+
+  // --from names the package; the first argument that is no option is then a
+  // command in it, and without --from it is the package itself. Options are
+  // read up to that argument, so that one this does not know, before or
+  // after --from, leaves the server without a package.
+  let from: string | undefined;
+  for (let i = 0; i < runnerArgs.length; i++) {
+    const arg = runnerArgs[i];
+    if (arg.startsWith('--from=')) { from = arg.slice('--from='.length); continue; }
+    if (arg === '--from') { from = runnerArgs[++i] ?? ''; continue; }
+    if (UVX_FLAGS.has(arg)) continue;
+    if (UVX_VALUE_OPTIONS.has(arg)) { i++; continue; }
+    if (arg.includes('=') && UVX_VALUE_OPTIONS.has(arg.slice(0, arg.indexOf('=')))) continue;
+    if (arg.startsWith('-')) return null;
+    return pypiPackageName(from ?? arg);
+  }
+  return null;
+}
+
+/** `pkg==1.2.3` -> `pkg`, `Pkg_Name[extra]@latest` -> `pkg-name`; null when the requirement is not a package on the index. */
+function pypiPackageName(requirement: string): string | null {
+  if (requirement.length > PYPI_REQUIREMENT_MAX_LENGTH) return null;
+  const match = PYPI_REQUIREMENT.exec(requirement.trim());
+  return match ? match[1].toLowerCase().replace(/[-_.]+/g, '-') : null;
+}
+
+/** The last path segment of a command, lower case, without a Windows `.cmd` or `.exe` suffix. */
+function binaryName(command: string): string {
+  return (command.split(/[\\/]/).pop() ?? '').replace(/\.(cmd|exe)$/i, '').toLowerCase();
+}
+
 /** The arguments after the runner's own command word, or null for a command that is not a package runner. */
 function packageRunnerArgs(command: string, args: string[]): string[] | null {
-  const bin = (command.split(/[\\/]/).pop() ?? '').replace(/\.(cmd|exe)$/i, '').toLowerCase();
+  const bin = binaryName(command);
   if (bin === 'npx' || bin === 'bunx' || bin === 'pnpx') return args;
   if (bin === 'npm' && (args[0] === 'exec' || args[0] === 'x')) return args.slice(1);
   if (bin === 'pnpm' && args[0] === 'dlx') return args.slice(1);
