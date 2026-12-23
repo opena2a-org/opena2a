@@ -72,7 +72,7 @@ interface ProtectReport {
   verificationPassed: boolean;
   /** Duration in milliseconds */
   durationMs: number;
-  /** Liveness verification results for DRIFT findings (key value -> result) */
+  /** Liveness verification results for DRIFT findings (`<filePath>:<line>` of the finding -> result) */
   livenessResults?: Record<string, LivenessResult>;
   /** AI tool config files updated with secretless instructions */
   aiToolsUpdated?: string[];
@@ -169,6 +169,70 @@ import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatu
  */
 function sanitizeForTty(s: string): string {
   return s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '?');
+}
+
+/** What stands in for a complete credential value in anything protect prints. */
+const REDACTED_VALUE = '[redacted]';
+
+/**
+ * `text` with every complete occurrence of a credential value replaced.
+ * Longest first, so a value that is the start of another does not leave the
+ * rest of the longer one behind.
+ */
+function withoutValues(text: string, values: readonly string[]): string {
+  let out = text;
+  for (const value of [...new Set(values)].filter(v => v.length > 0).sort((a, b) => b.length - a.length)) {
+    out = out.split(value).join(REDACTED_VALUE);
+  }
+  return out;
+}
+
+/** `<filePath>:<line>`, the key a liveness result is reported under. */
+function findingLocation(match: CredentialMatch): string {
+  return `${match.filePath}:${match.line}`;
+}
+
+/**
+ * The liveness results keyed by where the finding is. verifyDriftFindings
+ * keys them by the credential value itself, which must not reach a report.
+ */
+function livenessByLocation(
+  livenessResults: Map<string, LivenessResult>,
+  matches: CredentialMatch[],
+): Record<string, LivenessResult> {
+  const record: Record<string, LivenessResult> = {};
+  let unplaced = 0;
+  for (const [value, result] of livenessResults) {
+    const match = matches.find(m => m.value === value);
+    record[match ? findingLocation(match) : `${result.findingId}#${++unplaced}`] = result;
+  }
+  return record;
+}
+
+/**
+ * The report as `--format json` prints it. A result names its credential by
+ * finding, file, line and environment variable and carries no `value`; any
+ * other string that holds a complete value (a result's `error`, a liveness
+ * `error`) has it replaced.
+ */
+function serializeReport(report: ProtectReport): string {
+  const values = report.results.map(r => r.credential.value);
+  const scrub = (node: unknown): unknown => {
+    if (typeof node === 'string') return withoutValues(node, values);
+    if (Array.isArray(node)) return node.map(scrub);
+    if (node && typeof node === 'object') {
+      return Object.fromEntries(
+        Object.entries(node).map(([key, child]) => [withoutValues(key, values), scrub(child)]),
+      );
+    }
+    return node;
+  };
+  const results = report.results.map(result => {
+    const credential: Partial<CredentialMatch> = { ...result.credential };
+    delete credential.value;
+    return { ...result, credential };
+  });
+  return JSON.stringify(scrub({ ...report, results }), null, 2);
 }
 
 /**
@@ -423,10 +487,10 @@ export async function protect(options: ProtectOptions): Promise<number> {
         })),
         verificationPassed: false,
         durationMs: Date.now() - startTime,
-        ...(livenessResults ? { livenessResults: Object.fromEntries(livenessResults) } : {}),
+        ...(livenessResults ? { livenessResults: livenessByLocation(livenessResults, matches) } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
       };
-      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      process.stdout.write(serializeReport(report) + '\n');
     } else {
       process.stdout.write(yellow('[DRY RUN] Would migrate the above credentials.\n'));
       process.stdout.write(dim('Run without --dry-run to apply changes.\n'));
@@ -630,10 +694,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
   // Convert liveness results map to plain object for JSON serialization
   let livenessRecord: Record<string, LivenessResult> | undefined;
   if (livenessResults && livenessResults.size > 0) {
-    livenessRecord = {};
-    for (const [key, val] of livenessResults) {
-      livenessRecord[key] = val;
-    }
+    livenessRecord = livenessByLocation(livenessResults, matches);
   }
 
   const hasAdditionalFixes = additionalFixes.gitignoreFixed ||
@@ -661,7 +722,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
   };
 
   if (options.format === 'json') {
-    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    process.stdout.write(serializeReport(report) + '\n');
   } else {
     printReport(report);
     printKeyFileWarnings(keyFiles);
@@ -893,16 +954,17 @@ async function migrateCredentials(
         process.stdout.write(`${status} ${credential.envVar} <- ${path.relative(targetDir, credential.filePath)}:${credential.line}\n`);
       }
     } catch (err) {
+      const error = withoutValues(err instanceof Error ? err.message : String(err), [credential.value]);
       results.push({
         credential,
         stored: false,
         replaced: false,
         policyCreated: false,
-        error: err instanceof Error ? err.message : String(err),
+        error,
       });
 
       if (options.verbose) {
-        process.stderr.write(red(`[FAIL] ${credential.envVar}: ${err instanceof Error ? err.message : String(err)}\n`));
+        process.stderr.write(red(`[FAIL] ${credential.envVar}: ${error}\n`));
       }
     }
   }
@@ -951,7 +1013,8 @@ async function storeInVault(credential: CredentialMatch): Promise<{ stored: bool
     await store.setSecret(credential.envVar, credential.value);
     return { stored: true, location: 'vault' };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    // A store may quote what it was asked to store in its error.
+    const message = withoutValues(err instanceof Error ? err.message : String(err), [credential.value]);
 
     // Surface the actual error so users know WHY it failed
     if (message.includes('ENOENT')) {
@@ -1549,6 +1612,7 @@ function renderRollbackLines(
 export const _protectInternals = {
   renderRollbackLines,
   isInsideGitWorkTree,
+  serializeReport,
 };
 
 // --- Utilities ---
