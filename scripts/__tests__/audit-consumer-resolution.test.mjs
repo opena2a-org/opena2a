@@ -106,8 +106,8 @@ const HIGH_ADVISORY_REPORT = {
  */
 const NESTED_HACKMYAGENT = {
   'node_modules/hackmyagent': {
-    version: '0.30.0',
-    resolved: 'https://registry.npmjs.org/hackmyagent/-/hackmyagent-0.30.0.tgz',
+    version: '0.33.0',
+    resolved: 'https://registry.npmjs.org/hackmyagent/-/hackmyagent-0.33.0.tgz',
   },
   'node_modules/ai-trust': {
     version: '0.2.23',
