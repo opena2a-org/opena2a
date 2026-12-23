@@ -21,9 +21,15 @@ import { severityLabel, formatDuration, table } from '../util/format.js';
 
 // --- Types ---
 
+/**
+ * A credential as a report names it: what it is and where it was found, never
+ * its value. A report is printed, written to files and read by other programs.
+ */
+type ReportedCredential = Omit<CredentialMatch, 'value'>;
+
 interface MigrationResult {
-  /** Credential that was migrated */
-  credential: CredentialMatch;
+  /** Credential that was migrated, without its value */
+  credential: ReportedCredential;
   /** Whether the value was stored in Secretless vault */
   stored: boolean;
   /** Where the credential was actually stored */
@@ -72,7 +78,7 @@ interface ProtectReport {
   verificationPassed: boolean;
   /** Duration in milliseconds */
   durationMs: number;
-  /** Liveness verification results for DRIFT findings (key value -> result) */
+  /** Liveness verification results for DRIFT findings (the finding's envVar -> result) */
   livenessResults?: Record<string, LivenessResult>;
   /** AI tool config files updated with secretless instructions */
   aiToolsUpdated?: string[];
@@ -184,6 +190,52 @@ function isStructurallyValidAtx(value: unknown): value is Record<string, unknown
 }
 
 const MAX_ATX_FILE_BYTES = 256 * 1024; // 256 KiB
+
+// --- What a report may carry ---
+
+/** The fields of a match that a report carries: all of them but the value. */
+function reportedCredential(match: CredentialMatch): ReportedCredential {
+  const { value: _value, ...reported } = match;
+  return reported;
+}
+
+const REDACTED = '[REDACTED]';
+
+/**
+ * Text from a store or the file system, with a credential's value taken out.
+ * A failed store can repeat what it was given in its error message, and that
+ * message is printed and written into the report.
+ */
+function withoutValue(text: string, value: string): string {
+  return value ? text.split(value).join(REDACTED) : text;
+}
+
+/**
+ * The liveness results as a report carries them. The check keys its results
+ * by credential value; a report names each one by the envVar of the finding
+ * it belongs to, the same name that finding has in `results`. Two findings
+ * that share a name keep both results: the later one adds its location.
+ */
+function reportedLivenessResults(
+  targetDir: string,
+  matches: CredentialMatch[],
+  livenessResults: Map<string, LivenessResult> | undefined,
+): Record<string, LivenessResult> | undefined {
+  if (!livenessResults || livenessResults.size === 0) return undefined;
+  const reported: Record<string, LivenessResult> = {};
+  for (const match of matches) {
+    const result = livenessResults.get(match.value);
+    if (!result) continue;
+    const key = Object.prototype.hasOwnProperty.call(reported, match.envVar)
+      ? `${match.envVar}@${path.relative(targetDir, match.filePath)}:${match.line}`
+      : match.envVar;
+    // A failed request can name the URL it was sent to, which holds the key.
+    reported[key] = result.error === undefined
+      ? result
+      : { ...result, error: withoutValue(result.error, match.value) };
+  }
+  return reported;
+}
 
 // --- Core logic ---
 
@@ -416,14 +468,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
         failed: 0,
         skipped: matches.length,
         results: matches.map(m => ({
-          credential: m,
+          credential: reportedCredential(m),
           stored: false,
           replaced: false,
           policyCreated: false,
         })),
         verificationPassed: false,
         durationMs: Date.now() - startTime,
-        ...(livenessResults ? { livenessResults: Object.fromEntries(livenessResults) } : {}),
+        ...(livenessResults ? { livenessResults: reportedLivenessResults(targetDir, matches, livenessResults) ?? {} } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
       };
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
@@ -627,14 +679,9 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   // Report
   const durationMs = Date.now() - startTime;
-  // Convert liveness results map to plain object for JSON serialization
-  let livenessRecord: Record<string, LivenessResult> | undefined;
-  if (livenessResults && livenessResults.size > 0) {
-    livenessRecord = {};
-    for (const [key, val] of livenessResults) {
-      livenessRecord[key] = val;
-    }
-  }
+  // The liveness results as a plain object for JSON serialization, each named
+  // by its finding's envVar and not by the credential value the check keys on.
+  const livenessRecord = reportedLivenessResults(targetDir, matches, livenessResults);
 
   const hasAdditionalFixes = additionalFixes.gitignoreFixed ||
     (additionalFixes.gitExclusionsAdded && additionalFixes.gitExclusionsAdded.length > 0) ||
@@ -881,7 +928,7 @@ async function migrateCredentials(
       const policyCreated = vaultResult.stored ? createBrokerPolicy(credential, targetDir) : false;
 
       results.push({
-        credential,
+        credential: reportedCredential(credential),
         stored: vaultResult.stored,
         storageLocation: vaultResult.location,
         replaced,
@@ -893,16 +940,17 @@ async function migrateCredentials(
         process.stdout.write(`${status} ${credential.envVar} <- ${path.relative(targetDir, credential.filePath)}:${credential.line}\n`);
       }
     } catch (err) {
+      const error = withoutValue(err instanceof Error ? err.message : String(err), credential.value);
       results.push({
-        credential,
+        credential: reportedCredential(credential),
         stored: false,
         replaced: false,
         policyCreated: false,
-        error: err instanceof Error ? err.message : String(err),
+        error,
       });
 
       if (options.verbose) {
-        process.stderr.write(red(`[FAIL] ${credential.envVar}: ${err instanceof Error ? err.message : String(err)}\n`));
+        process.stderr.write(red(`[FAIL] ${credential.envVar}: ${error}\n`));
       }
     }
   }
@@ -951,7 +999,7 @@ async function storeInVault(credential: CredentialMatch): Promise<{ stored: bool
     await store.setSecret(credential.envVar, credential.value);
     return { stored: true, location: 'vault' };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = withoutValue(err instanceof Error ? err.message : String(err), credential.value);
 
     // Surface the actual error so users know WHY it failed
     if (message.includes('ENOENT')) {

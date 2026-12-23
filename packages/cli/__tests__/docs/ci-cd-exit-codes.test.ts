@@ -231,11 +231,15 @@ describe('docs/use-cases/ci-cd.md states each command\'s exit codes as the CLI r
     }
   });
 
-  it('the credential job reads only fields the protect report declares, and never prints .value', () => {
+  it('the credential job reads only fields the protect report declares, and never reads .value', () => {
     const report = interfaceFields('packages/cli/src/commands/protect.ts', 'ProtectReport');
     const result = interfaceFields('packages/cli/src/commands/protect.ts', 'MigrationResult');
+    // A credential in the report is a match without its value: the scanner
+    // keeps the value to migrate it, and the report does not carry it
+    // (protect-report-carries-no-value.test.ts compares the output with it).
     const match = interfaceFields('packages/cli/src/util/credential-patterns.ts', 'CredentialMatch');
     expect(match.has('value')).toBe(true);
+    const reported = new Set([...match].filter((field) => field !== 'value'));
 
     const exprs = jqExprsOn(stepBody(readDoc(), 'Credential check'), /creds\.json$/);
     expect(exprs.length).toBeGreaterThanOrEqual(2);
@@ -246,13 +250,13 @@ describe('docs/use-cases/ci-cd.md states each command\'s exit codes as the CLI r
       for (const m of expr.matchAll(/\.results\[\]\.(\w+)/g)) {
         expect(result, `.results[].${m[1]} is not a field of a protect result`).toContain(m[1]);
       }
-      // A credential is only ever printed through a projection that leaves out the secret.
+      // A credential is printed through a projection that names its fields, so
+      // the job prints the same on a release whose report still carried .value.
       if (/\.credential\b/.test(expr)) {
         const projected = /\.credential\s*\|\s*\{([^}]*)\}/.exec(expr)?.[1];
-        expect(projected, `${expr} prints whole credentials, value included`).toBeDefined();
+        expect(projected, `${expr} prints whole credentials`).toBeDefined();
         const keys = projected!.split(',').map((k) => k.trim());
-        for (const key of keys) expect(match).toContain(key);
-        expect(keys).not.toContain('value');
+        for (const key of keys) expect(reported, `.credential.${key} is not in the protect report`).toContain(key);
       }
     }
   });
