@@ -326,4 +326,43 @@ describe('protect keeps the text around a credential, or refuses the rewrite', (
     expect(vault.size).toBe(0);
     expect(fs.readFileSync(file, 'utf-8')).toBe(source);
   });
+
+  it.each([
+    ['text.jsx', `export const el = <p>The header is: "Bearer ${KEY}".</p>;\n`, /^text\.jsx, line 1: .*JSX text/],
+    ['tag.jsx', `export const el = (\n  <Client\n    // the key\n    auth="Bearer ${KEY}"\n  />\n);\n`, /^tag\.jsx, line 4: .*JSX attribute/],
+    ['generic.tsx', `export const el = <Select<string> value="${KEY}" />;\n`, /^generic\.tsx, line 1: .*JSX attribute/],
+    ['both.py', `key = "${KEY}"\nheader = "Bearer ${KEY}"\n`, /^both\.py, line 2: .*other text/],
+    ['block.py', `text = """\nAuthorization: Bearer ${KEY}\n"""\n`, /^block\.py, line 2: .*other text/],
+    ['raw.go', 'package main\n\nvar text = `\n{"key": "' + KEY + '"}\n`\n', /^raw\.go, line 4: .*other text/],
+  ])('%s is refused: nothing stored, the file untouched, exit 1', async (name, source, error) => {
+    const file = write(name, source);
+
+    const { exitCode, report } = await run();
+
+    expect(exitCode).toBe(1);
+    expect(report).toMatchObject({ migrated: 0, failed: 1, skipped: 0, verificationPassed: false });
+    expect(report!.results[0].error).toMatch(error);
+    expect(vault.size).toBe(0);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(source);
+  });
+
+  it('every place a key stands in a Python file is rewritten, and none is left behind', async () => {
+    const file = write('client.py', `import os\na = "${KEY}"\nb = '${KEY}'\n`);
+
+    const { exitCode, report } = await run();
+
+    expect(exitCode).toBe(0);
+    expect(report).toMatchObject({ migrated: 1, failed: 0, verificationPassed: true });
+    expect(fs.readFileSync(file, 'utf-8')).toBe(`import os\na = os.environ.get('ANTHROPIC_API_KEY')\nb = os.environ.get('ANTHROPIC_API_KEY')\n`);
+  });
+
+  it('a string under a comment line is migrated, as it was before', async () => {
+    const file = write('keys.js', `const keys = [\n  // the first key\n  "${KEY}",\n];\n`);
+
+    const { exitCode, report } = await run();
+
+    expect(exitCode).toBe(0);
+    expect(report).toMatchObject({ migrated: 1, failed: 0, verificationPassed: true });
+    expect(fs.readFileSync(file, 'utf-8')).toBe(`const keys = [\n  // the first key\n  process.env.ANTHROPIC_API_KEY,\n];\n`);
+  });
 });

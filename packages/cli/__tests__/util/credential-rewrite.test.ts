@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as vm from 'node:vm';
 import { createHash } from 'node:crypto';
+import ts from 'typescript';
 import { planCredentialRewrite, type RewritePlan } from '../../src/util/credential-rewrite.js';
 
 /**
@@ -138,6 +139,11 @@ describe('a JavaScript rewrite that cannot keep the bytes is refused, with its l
   it('refuses a property name', () => {
     expect(refusal(`out = { "Bearer ${KEY}": 1 };\n`)).toMatch(/^line 1: .*property name/);
     expect(refusal(`out = { a: 1,\n  "${KEY}": 1 };\n`)).toMatch(/^line 2: .*property name/);
+    expect(refusal(`out = { "${KEY}"() { return 1; } };\n`)).toMatch(/^line 1: .*property name/);
+    expect(refusal(`class A {\n  x = 1;\n  "${KEY}" = 2;\n}\nout = new A();\n`)).toMatch(/^line 3: .*property name/);
+    expect(refusal(`interface A {\n  x: number;\n  "${KEY}": string;\n}\n`, '.ts')).toMatch(/^line 3: .*property name/);
+    // A comparison and a ternary are neither.
+    expectSameBytes(`const k = "x";\nout = [k == "${KEY}", "${KEY}" == k, "${KEY}" === k ? k : "${KEY}"];\n`);
   });
 
   it('refuses a tagged template literal', () => {
@@ -145,23 +151,30 @@ describe('a JavaScript rewrite that cannot keep the bytes is refused, with its l
   });
 
   it('refuses JSX text and anything else that is not a string literal', () => {
-    expect(refusal(`export const el = <code>Bearer ${KEY}</code>;\n`)).toMatch(/^line 1: .*not inside a string literal/);
+    expect(refusal(`export const el = <code>Bearer ${KEY}</code>;\n`)).toMatch(/^line 1: .*JSX text/);
     expect(refusal(`export const el = <code>curl -H "Authorization: Bearer ${KEY}"</code>;\n`)).toMatch(/^line 1: /);
     expect(refusal(`out = /Bearer ${KEY}/.source;\n`)).toMatch(/^line 1: .*not inside a string literal/);
   });
 
   it('refuses quoted words in JSX text, which are not a string literal', () => {
-    expect(refusal(`export const el = <p>The header is: "Bearer ${KEY}"</p>;\n`)).toMatch(/^line 1: .*with certainty/);
-    expect(refusal(`export const el = (\n  <p>\n    header: "Bearer ${KEY}"\n  </p>\n);\n`)).toMatch(/^line 3: .*with certainty/);
-    expect(refusal(`export const el = <p>set it to: "${KEY}" and go</p>;\n`)).toMatch(/^line 1: .*with certainty/);
-    expect(refusal(`export const el = <a>https://api.example/v1?key=${KEY}</a>;\n`)).toMatch(/^line 1: .*not inside a string literal/);
+    expect(refusal(`export const el = <p>The header is: "Bearer ${KEY}"</p>;\n`)).toMatch(/^line 1: .*JSX text/);
+    expect(refusal(`export const el = (\n  <p>\n    header: "Bearer ${KEY}"\n  </p>\n);\n`)).toMatch(/^line 3: .*JSX text/);
+    expect(refusal(`export const el = <p>set it to: "${KEY}" and go</p>;\n`)).toMatch(/^line 1: .*JSX text/);
+    expect(refusal(`export const el = <a>https://api.example/v1?key=${KEY}</a>;\n`)).toMatch(/^line 1: .*JSX text/);
+  });
+
+  it('refuses a string followed by a word or a tag, which code does not do', () => {
+    expect(refusal(`out = "Bearer ${KEY}" and more\n`)).toMatch(/^line 1: .*with certainty/);
+    expect(refusal(`out = x\n"Bearer ${KEY}"\n`)).toMatch(/^line 2: .*with certainty/);
   });
 
   it('refuses a template literal it cannot read on the credential\'s own line', () => {
-    // A backtick in JSX text: what follows is a plain string, whatever the lexer made of it.
-    const stray = 'export const el = <p>` here</p>;\nconst header = "Bearer ' + KEY + '";\n';
-    expect(refusal(stray)).toMatch(/^line 2: .*began on an earlier line/);
     expect(refusal('out = `first line\n  Bearer ' + KEY + '\n`;\n')).toMatch(/^line 2: .*began on an earlier line/);
+  });
+
+  it('reads a backtick or an apostrophe in JSX text as text, and the code after the element as code', () => {
+    const stray = 'export const el = <p>` here, don\'t</p>;\nconst header = "Bearer ' + KEY + '";\n';
+    expect(rewrite(stray, KEY, VAR, '.jsx')).toBe('export const el = <p>` here, don\'t</p>;\nconst header = `Bearer ${process.env.' + VAR + '}`;\n');
   });
 
   it('refuses a string a template literal cannot hold', () => {
@@ -204,5 +217,207 @@ describe('files that take the reference as text are rewritten as before', () => 
 
   it('plans nothing for a value the file does not hold', () => {
     expect(planCredentialRewrite('out = 1;\n', KEY, VAR, '.js')).toEqual({ kind: 'none' });
+  });
+});
+
+describe('JSX is read as JSX: its text and its attributes are never rewritten', () => {
+  it('refuses quoted words in JSX text whatever stands before and after them', () => {
+    for (const text of [
+      `The header is: "Bearer ${KEY}".`,
+      `Use one of "x", "Bearer ${KEY}", or none.`,
+      `(the header is "Bearer ${KEY}")`,
+      `key = "${KEY}";`,
+      `a ? "${KEY}" : b`,
+    ]) {
+      for (const ext of ['.js', '.jsx', '.tsx']) {
+        expect(refusal(`export const el = <p>${text}</p>;\n`, ext)).toMatch(/^line 1: .*JSX text/);
+        expect(refusal(`export function El() {\n  return (\n    <div>\n      <p>\n        ${text}\n      </p>\n    </div>\n  );\n}\n`, ext))
+          .toMatch(/^line 5: .*JSX text/);
+      }
+    }
+    expect(refusal(`export const el = <><b>x</b> then: "Bearer ${KEY}".</>;\n`)).toMatch(/^line 1: .*JSX text/);
+    expect(refusal(`export const el = <p>{count} keys, first: "Bearer ${KEY}".</p>;\n`)).toMatch(/^line 1: .*JSX text/);
+    expect(refusal(`export const el = <p>// was "${KEY}" once</p>;\n`)).toMatch(/^line 1: .*JSX text/);
+  });
+
+  it('refuses an attribute in a tag that holds a comment, a generic or a spread', () => {
+    for (const value of [`"Bearer ${KEY}"`, `"${KEY}"`, `'${KEY}'`]) {
+      expect(refusal(`export const el = (\n  <Client\n    // the key\n    auth=${value}\n  />\n);\n`)).toMatch(/^line 4: .*JSX attribute/);
+      expect(refusal(`export const el = <Client /* the key */ auth=${value} />;\n`)).toMatch(/^line 1: .*JSX attribute/);
+      expect(refusal(`export const el = <Select<string> value=${value} />;\n`, '.tsx')).toMatch(/^line 1: .*JSX attribute/);
+      expect(refusal(`export const el = <Select<Map<string, number>> size={1} value=${value}>x</Select>;\n`, '.tsx'))
+        .toMatch(/^line 1: .*JSX attribute/);
+      expect(refusal(`export const el = <a.b on={() => 1 > 0} {...rest} href=${value}></a.b>;\n`)).toMatch(/^line 1: .*JSX attribute/);
+      expect(refusal(`export const el = <p><b>x</b><Client auth=${value} /></p>;\n`)).toMatch(/^line 1: .*JSX attribute/);
+    }
+  });
+
+  it('still rewrites a string inside the {} of a tag or of its children, and code after the element', () => {
+    const attr = rewrite(`export const el = <Client auth={"Bearer ${KEY}"} />;\n`, KEY, VAR, '.jsx');
+    expect(attr).toBe('export const el = <Client auth={`Bearer ${process.env.' + VAR + '}`} />;\n');
+    const child = rewrite(`export const el = <p>it's: {"Bearer ${KEY}"}.</p>;\n`, KEY, VAR, '.tsx');
+    expect(child).toBe('export const el = <p>it\'s: {`Bearer ${process.env.' + VAR + '}`}.</p>;\n');
+    const later = rewrite(`const el = <p>don't <br/> {a < b ? <i>x</i> : null}</p>;\nconst header = "Bearer ${KEY}";\n`, KEY, VAR, '.jsx');
+    expect(later).toContain('const header = `Bearer ${process.env.' + VAR + '}`;');
+  });
+
+  it('does not take a comparison or a TypeScript generic for a tag', () => {
+    expectSameBytes(`const a = 1, b = 2;\nconst lt = a <b;\nout = [lt, "Bearer ${KEY}"];\n`);
+    const ts = `const pick = <T>(x: T): T => x;\nconst list: Array<string> = [];\nexport const header = pick<string>("Bearer ${KEY}");\n`;
+    expect(rewrite(ts, KEY, VAR, '.ts')).toContain('pick<string>(`Bearer ${process.env.' + VAR + '}`);');
+    const tsx = `const pick = <T,>(x: T): T => x;\nconst same = <T extends string>(x: T): T => x;\nexport const header = pick("Bearer ${KEY}");\n`;
+    expect(rewrite(tsx, KEY, VAR, '.tsx')).toContain('pick(`Bearer ${process.env.' + VAR + '}`);');
+    expect(rewrite(`export const header = <string>"Bearer ${KEY}";\n`, KEY, VAR, '.ts')).toBe('export const header = <string>`Bearer ${process.env.' + VAR + '}`;\n');
+    const typed = `type Fn = <T>(x: T) => void;\nconst n: number = 1;\nexport const header = "Bearer ${KEY}";\n`;
+    expect(rewrite(typed, KEY, VAR, '.tsx')).toContain('header = `Bearer ${process.env.' + VAR + '}`;');
+  });
+
+  it('rewrites .mts and .cts as the TypeScript they are', () => {
+    for (const ext of ['.mts', '.cts', '.mjs', '.cjs']) {
+      expect(rewrite(`export const header = "Bearer ${KEY}";\n`, KEY, VAR, ext)).toBe('export const header = `Bearer ${process.env.' + VAR + '}`;\n');
+    }
+  });
+});
+
+describe('a file with JSX parses after its rewrite as it did before, or is refused', () => {
+  /** The number of syntax errors the TypeScript parser finds in the source. */
+  function syntaxErrors(source: string, ext: string): number {
+    const result = ts.transpileModule(source, {
+      fileName: 'fixture' + ext,
+      reportDiagnostics: true,
+      compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ES2022 },
+    });
+    return (result.diagnostics ?? []).length;
+  }
+
+  const refused: Array<[string, string]> = [
+    ['.jsx', `const el = cond && (\n  <p>Key: "${KEY}".</p>\n);\n`],
+    ['.jsx', `const el = <div>{a ? (\n <p>Key, "${KEY}", ok.</p>\n) : null}</div>;\n`],
+    ['.jsx', `const el = <Btn icon={<Icon name="${KEY}" />} />;\n`],
+    ['.jsx', `const el = <p><br />"${KEY}", ok</p>;\n`],
+    ['.js', `function A() {\n  return ( // why\n    <p>= "${KEY}".</p>\n  );\n}\n`],
+    ['.js', `const A = () =>\n  <p>x: "${KEY}".</p>;\n`],
+    ['.js', `const el = this.props.x < 3 ? <a>t ("${KEY}").</a> : null;\n`],
+    ['.js', `const re = /"/;\nconst el = <p>a: "${KEY}".</p>;\n`],
+    ['.js', `const x = a / b; const el = <p>, "${KEY}".</p>; const y = a / b;\n`],
+    ['.jsx', `const el = <p>a/b: "${KEY}", c/d &amp; it's</p>;\n`],
+    ['.tsx', `const el = <Trans>Hello <b>{name}</b>, your key: "${KEY}".</Trans>;\n`],
+    ['.tsx', `const el = <Table<Row> rows={rows}>text: "${KEY}", x</Table>;\n`],
+    ['.tsx', `const a = <T,>(x: T) => <p>t: "${KEY}".</p>;\n`],
+    ['.tsx', `const y = x as Foo<Bar>;\nconst el = <p>{y}: "${KEY}".</p>;\n`],
+    ['.jsx', `const el = (\n  <>\n    <A />\n    <B x={1}>\n      <C>,"${KEY}",</C>\n    </B>\n  </>\n);\n`],
+    ['.jsx', `const el = <svg:rect xlink:href="a"><my-el data-a='b'>: "${KEY}";</my-el></svg:rect>;\n`],
+    ['.jsx', `const el = <a.b.c>= "${KEY}";</a.b.c>;\n`],
+    ['.jsx', `const el = <pre>\n  fetch(url, {"{"} headers: {"{"} Authorization: "Bearer ${KEY}" {"}"} {"}"})\n</pre>;\n`],
+  ];
+
+  const rewrittenOnes: Array<[string, string]> = [
+    ['.js', `if (a < b && c > d) { k = "Bearer ${KEY}"; }\n`],
+    ['.js', `for(var i=0;i<n;i++){h="Bearer ${KEY}"}\n`],
+    ['.tsx', `const o = { k: "${KEY}" } satisfies Record<string, string>;\nconst el = <p style={{ content: '"${KEY}"' }}>x</p>;\n`],
+    ['.tsx', `function f<T extends string>(x: T): Promise<Array<T>> { return g<T>(x, "Bearer ${KEY}"); }\n`],
+    ['.tsx', `const el = <p>it's ok</p>;\nexport const h = { Authorization: "Bearer ${KEY}" };\nexport const el2 = <i>{h.Authorization.length > 2 ? 'a' : 'b'}</i>;\n`],
+    ['.tsx', `function A(): JSX.Element {\n  const [s, setS] = React.useState<string>("Bearer ${KEY}");\n  return (\n    <div className="x" onClick={() => setS('y')}>\n      {s.length > 3 && <span>it's {s}</span>}\n      <input value={s} disabled />\n    </div>\n  );\n}\n`],
+    ['.ts', `const a = x < y ? "Bearer ${KEY}" : z > w ? 'a' : 'b';\nconst m: Map<string, string> = new Map();\n`],
+    ['.jsx', `const el = <input value={v} onChange={e => set(e.target.value)} placeholder={"Bearer ${KEY}"} />;\n`],
+    ['.jsx', `const el = <ul>{[1, 2].map(i => <li key={i}>{i} / 2</li>)}<li>{"Bearer ${KEY}"}</li></ul>;\n`],
+  ];
+
+  it.each(refused)('%s is refused: %j', (ext, source) => {
+    expect(syntaxErrors(source, ext)).toBe(0);
+    expect(refusal(source, ext)).toMatch(/JSX (text|attribute)/);
+  });
+
+  it.each(rewrittenOnes)('%s is rewritten into code that parses: %j', (ext, source) => {
+    expect(syntaxErrors(source, ext)).toBe(0);
+    const after = rewrite(source, KEY, VAR, ext);
+    expect(after).not.toContain(KEY);
+    expect(syntaxErrors(after, ext)).toBe(0);
+    // Nothing but the strings that held the key changed: the references taken out, the rest is the source.
+    expect(after.split('${process.env.' + VAR + '}').join(KEY).split('process.env.' + VAR).join(`"${KEY}"`).replace(/[`'"]/g, '"'))
+      .toBe(source.replace(/[`'"]/g, '"'));
+  });
+
+  it('counts a syntax error where there is one, so the checks above can fail', () => {
+    expect(syntaxErrors('const el = <Client auth=`a` />;\n', '.jsx')).toBeGreaterThan(0);
+  });
+});
+
+describe('a comment between a string and what stands before it is not what stands before it', () => {
+  it('rewrites a string under a comment line, as it did before', () => {
+    const first = expectSameBytes(`out = [\n  // the first key\n  "${KEY}",\n  /* the header */ "Bearer ${KEY}",\n];\n`);
+    expect(first).toContain(`  process.env.${VAR},\n`);
+    expectSameBytes(`out = // set below\n  "Bearer ${KEY}";\n`);
+    expectSameBytes(`out = { a: /* the key */ "${KEY}" /* done */ };\n`);
+    expectSameBytes('const tail = "x";\nout = /* not a tag */ `Bearer ' + KEY + '` + tail;\n');
+  });
+
+  it('still refuses a property name and a tagged template with a comment in between', () => {
+    expect(refusal(`out = { /* name */ "${KEY}" /* is */ : 1 };\n`)).toMatch(/^line 1: .*property name/);
+    expect(refusal('out = String.raw /* tag */ `Bearer ' + KEY + '`;\n')).toMatch(/^line 1: .*tagged template/);
+  });
+});
+
+describe('the other languages: every place is rewritten, or the file is refused', () => {
+  const PY = `os.environ.get('${VAR}')`;
+
+  it('rewrites every string that is the credential alone', () => {
+    expect(rewrite(`a = "${KEY}"\nb = '${KEY}'\nc = "${KEY}"\n`, KEY, VAR, '.py')).toBe(`a = ${PY}\nb = ${PY}\nc = ${PY}\n`);
+    expect(rewrite(`a := "${KEY}"\nb := "${KEY}"\n`, KEY, VAR, '.go')).toBe(`a := os.Getenv("${VAR}")\nb := os.Getenv("${VAR}")\n`);
+  });
+
+  it('refuses the file when the credential also stands in a string with other text', () => {
+    for (const ext of ['.py', '.rb', '.go', '.java', '.kt', '.rs']) {
+      expect(refusal(`a = "${KEY}"\nheader = "Bearer ${KEY}"\n`, ext)).toMatch(/^line 2: .*other text/);
+      expect(refusal(`header = "Bearer ${KEY}"\na = "${KEY}"\n`, ext)).toMatch(/^line 1: .*other text/);
+    }
+  });
+
+  it('refuses a credential in a string of several lines', () => {
+    expect(refusal(`text = """\nAuthorization: Bearer ${KEY}\n"""\n`, '.py')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`text = '''\n${KEY}\n'''\n`, '.py')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`text = """\ncurl https://api.example -H "x-api-key: ${KEY}"\n"""\n`, '.py')).toMatch(/^line 2: /);
+    expect(refusal(`text = """\n{"key": "${KEY}"}\n"""\n`, '.py')).toMatch(/^line 2: .*other text/);
+    expect(refusal('text := `\nAuthorization: Bearer ' + KEY + '\n`\n', '.go')).toMatch(/^line 2: .*other text/);
+    expect(refusal('text := `\n{"key": "' + KEY + '"}\n`\n', '.go')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`String text = """\n    {"key": "${KEY}"}\n    """;\n`, '.java')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`val text = """\n    key=${KEY}\n"""\n`, '.kt')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`let text = r#"\n{"key": "${KEY}"}\n"#;\n`, '.rs')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`let text = "first\n  ${KEY}";\n`, '.rs')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`text = <<~EOS\n  key: "${KEY}"\nEOS\n`, '.rb')).toMatch(/^line 2: .*other text/);
+    expect(refusal(`text = [<<~A, <<-'B']\n  one\nA\n  "${KEY}"\n  B\n`, '.rb')).toMatch(/^line 4: .*other text/);
+    // `list <<item` appends; it opens no heredoc, and what follows is code.
+    expect(rewrite(`list <<item\nkey = "${KEY}"\n`, KEY, VAR, '.rb')).toBe(`list <<item\nkey = ENV['${VAR}']\n`);
+    expect(rewrite(`text = <<~EOS\n  body\nEOS\nkey = "${KEY}"\n`, KEY, VAR, '.rb')).toBe(`text = <<~EOS\n  body\nEOS\nkey = ENV['${VAR}']\n`);
+  });
+
+  it('refuses quotes around the credential that are part of a longer string', () => {
+    expect(refusal(`body = '{"key": "${KEY}"}'\n`, '.py')).toMatch(/^line 1: .*other text/);
+    expect(refusal(`body = "{'key': '${KEY}'}"\n`, '.rb')).toMatch(/^line 1: .*other text/);
+    expect(refusal(`body := "{\\"key\\": \\"${KEY}\\"}"\n`, '.go')).toMatch(/^line 1: .*other text/);
+  });
+
+  it('refuses a string with a prefix, a string joined to its neighbour, and a credential outside any string', () => {
+    expect(refusal(`key = b"${KEY}"\n`, '.py')).toMatch(/^line 1: .*prefix/);
+    expect(refusal(`key = f'${KEY}'\n`, '.py')).toMatch(/^line 1: .*prefix/);
+    expect(refusal(`header = "Bearer " "${KEY}"\n`, '.py')).toMatch(/^line 1: .*joined/);
+    expect(refusal(`header = ("${KEY}"\n  ":x")\n`, '.py')).toMatch(/^line 1: .*joined/);
+    expect(refusal(`key = ${KEY}\n`, '.py')).toMatch(/^line 1: .*not inside a string literal/);
+  });
+
+  it('writes a bare reference into a comment, and reads a comment mark inside a string as text', () => {
+    expect(rewrite(`# was "Bearer ${KEY}"\nkey = "${KEY}"\n`, KEY, VAR, '.py')).toBe(`# was "Bearer ${PY}"\nkey = ${PY}\n`);
+    expect(rewrite(`// was ${KEY}\n/* and "${KEY}" */\nkey := "${KEY}"\n`, KEY, VAR, '.go'))
+      .toBe(`// was os.Getenv("${VAR}")\n/* and "os.Getenv("${VAR}")" */\nkey := os.Getenv("${VAR}")\n`);
+    expect(rewrite(`url = "https://example.test/#top"\nkey = "${KEY}"\n`, KEY, VAR, '.py')).toBe(`url = "https://example.test/#top"\nkey = ${PY}\n`);
+    expect(refusal(`url = "https://example.test/?key=${KEY}"\n`, '.go')).toMatch(/^line 1: .*other text/);
+    expect(rewrite(`fn f<'a>(x: &'a str) -> &'a str { x }\nlet c = '"';\nlet key = "${KEY}";\n`, KEY, VAR, '.rs'))
+      .toContain(`let key = std::env::var("${VAR}").unwrap_or_default();`);
+  });
+});
+
+describe('files that take the reference as text: every place is rewritten', () => {
+  it('replaces each occurrence in YAML, not the first alone', () => {
+    expect(rewrite(`a: "${KEY}"\nb: "Bearer ${KEY}"\n`, KEY, VAR, '.yaml')).toBe(`a: "\${${VAR}}"\nb: "Bearer \${${VAR}}"\n`);
   });
 });
