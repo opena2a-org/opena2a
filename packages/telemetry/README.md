@@ -2,7 +2,7 @@
 
 Tier-1 usage telemetry SDK for OpenA2A CLIs and tools.
 
-Fires usage events (tool name, version, command name, success, duration, an optional outcome reason, platform, node major, install ID) to the OpenA2A Registry. Each event carries an install ID that identifies the machine, so the data is personal data; https://opena2a.org/privacy explains how the ID is made. **No content collection** — no file paths, no scanned content, no prompts, no responses, no env vars, no IP storage. Schema and rationale: [`opena2a.org/telemetry`](https://opena2a.org/telemetry) (canonical disclosure).
+Fires usage events (tool name, version, command name, success, duration, an optional outcome reason, platform, node major, install ID) to the OpenA2A Registry. Each event carries an install ID that identifies the machine, so the data is personal data; the ID is derived from the OS machine ID, and https://opena2a.org/privacy explains how the ID is made. The keys of the payload are listed under [What's collected](#whats-collected). **No content collection** — no file paths, no scanned content, no prompts, no responses, no env vars, no IP storage. Schema and rationale: [`opena2a.org/telemetry`](https://opena2a.org/telemetry) (canonical disclosure).
 
 ## Install
 
@@ -178,25 +178,44 @@ Runtime audit of every payload:
 OPENA2A_TELEMETRY_DEBUG=print dvaa scan ./agent
 ```
 
-Each event is echoed to stderr in JSON before sending.
+Each event is echoed to stderr in JSON before sending, as one line. A command event:
+
+```
+[opena2a:telemetry] {"tool":"dvaa","version":"0.8.1","install_id":"<install ID>","event":"command","platform":"darwin","node_major":24,"name":"scan","success":true,"duration_ms":312}
+```
 
 ## What's collected
 
-Only these fields, exactly:
+Only these keys, spelled as `OPENA2A_TELEMETRY_DEBUG=print` prints them:
 
-| Field        | Example                     | Purpose                          |
-|--------------|-----------------------------|----------------------------------|
-| `tool`       | `"dvaa"`                    | Which tool fired the event       |
-| `version`    | `"0.8.1"`                   | Version distribution             |
-| `installId`  | a SHA-256, written as a UUID, of the OS machine ID, or of the hostname, platform and Node major where no machine ID can be read; random when no machine ID can be read and the hostname cannot be read, is empty or is `localhost` | Unique-installs aggregate (DAU)  |
-| `event`      | `"install" \| "start" \| "command" \| "error"` | Event class |
-| `name`       | `"scan"` (command events)   | Command-use heatmap              |
-| `success`    | `true` (command events)     | Success rate per command         |
-| `durationMs` | `312` (command events)      | Latency aggregate per command    |
-| `reason`     | `"refused"` (command events, optional) | Outcome mix per command (one of six static values). **Pending:** not in a published release yet; see [the `reason` field](#the-reason-field) |
-| `platform`   | `"darwin"`                  | Platform distribution            |
-| `nodeMajor`  | `24`                        | Node-version-support planning    |
-| `countryCode` | derived server-side from CF-IPCountry | Country distribution (no IP stored) |
+| Key           | Example                     | Purpose                          |
+|---------------|-----------------------------|----------------------------------|
+| `tool`        | `"dvaa"`                    | Which tool fired the event       |
+| `version`     | `"0.8.1"`                   | Version distribution             |
+| `install_id`  | a UUID-shaped string derived from the OS machine ID (see [the install ID](#the-install-id)) | Unique-installs aggregate (DAU)  |
+| `event`       | `"install" \| "start" \| "command" \| "error"` | Event class |
+| `platform`    | `"darwin"`                  | Platform distribution            |
+| `node_major`  | `24`                        | Node-version-support planning    |
+| `name`        | `"scan"` (command events), `"scan:HMA_TIMEOUT"` (error events: the command name and the failure code) | Command-use heatmap |
+| `success`     | `true` (command events, when the tool passes it); always `false` on error events | Success rate per command |
+| `duration_ms` | `312` (command events, when the tool passes it) | Latency aggregate per command |
+| `reason`      | `"refused"` (command events, optional) | Outcome mix per command (one of six static values). **Pending:** not in a published release yet; see [the `reason` field](#the-reason-field) |
+
+The keys on the wire are snake_case. `durationMs` in `track()` and `installId` in `status()` and in `~/.config/opena2a/telemetry.json` are the SDK's names for `duration_ms` and `install_id`; no event carries a key spelled that way. A key whose value was not given, such as `success` or `duration_ms` on a `track(name)` call with no fields, is left out of the JSON.
+
+The payload has no country key. The Registry derives a `countryCode` server-side from the `CF-IPCountry` header of the request, for country distribution, and stores no IP.
+
+### The install ID
+
+`install_id` is derived from the OS machine ID. It is a SHA-256 of that ID, written as a UUID, so the same machine gets the same ID again after `telemetry.json` is deleted. The machine ID is read from:
+
+- **Linux**: `/etc/machine-id`, or `/var/lib/dbus/machine-id`.
+- **macOS**: `IOPlatformUUID`, from `ioreg`.
+- **Windows**: `MachineGuid`, from `reg query`.
+
+Where no machine ID can be read, the SHA-256 is taken of the hostname, the platform and the Node major instead. The ID is random only when the hostname cannot be used either: it cannot be read, is empty or is `localhost`.
+
+The machine ID and the hostname themselves are not sent, only the hash. The hash still identifies the machine: anyone who knows or guesses its inputs can compute it again. The first run with telemetry on stores the ID as `installId` in `telemetry.json`, and later runs read it from there.
 
 **Never collected:** file paths, scanned content, attack payloads, prompts, responses, env vars, argv beyond command name, user identifiers, raw IP.
 

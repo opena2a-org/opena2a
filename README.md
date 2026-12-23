@@ -77,11 +77,11 @@ Requires Node.js 20.19 or later. To check where a release came from, see [Verify
 
 ## Telemetry
 
-Telemetry is on by default. `opena2a` sends usage events to the OpenA2A Registry at `api.oa2a.org`. Each event carries an install ID that identifies the machine, so the data is personal data. [opena2a.org/privacy](https://opena2a.org/privacy) explains how the ID is made.
+Telemetry is on by default. `opena2a` sends usage events to the OpenA2A Registry at `api.oa2a.org`. Each event carries an install ID that identifies the machine, so the data is personal data. The ID is derived from the operating system's machine ID, and [opena2a.org/privacy](https://opena2a.org/privacy) explains how the ID is made.
 
 An event holds the tool name and version, the command name (with an error code appended when the command fails), whether it succeeded, an optional reason for that outcome from a fixed list of labels, how long it took, the operating system platform, the Node.js major version and the install ID.
 
-Turn it off for one run with `OPENA2A_TELEMETRY=off`, or for every run with `opena2a telemetry off`. `opena2a telemetry status` shows the current state, and `OPENA2A_TELEMETRY_DEBUG=print` prints each event to stderr. The policy is at [opena2a.org/telemetry](https://opena2a.org/telemetry).
+Turn it off for one run with `OPENA2A_TELEMETRY=off`, or for every run with `opena2a telemetry off`. `opena2a telemetry status` shows the current state, and `OPENA2A_TELEMETRY_DEBUG=print` prints each event to stderr as JSON with the keys `tool`, `version`, `install_id`, `event`, `platform`, `node_major`, `name`, `success` and `duration_ms`, and `reason` when one is given. The policy is at [opena2a.org/telemetry](https://opena2a.org/telemetry).
 
 `init` and `review` also read the Registry's list of published advisories with one request, `GET /api/v1/trust/advisories?since=<date 30 days ago>&limit=100`, that waits at most 5 seconds. It names the date and the count and nothing about the project; the dependencies are compared on your machine. `--no-advisories` or `OPENA2A_ADVISORIES=off` skips it, and the advisories show as not checked.
 

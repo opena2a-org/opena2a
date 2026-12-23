@@ -97,7 +97,7 @@ Full command reference, Shield subcommands, scope drift detection, behavioral go
 
 opena2a looks things up in the OpenA2A Registry on `init`, `review`, `verify`, `trust`, `claim`, `mcp audit` and `mcp verify`, and on `detect` only when you pass `--registry`: back come the trust level and score the Registry holds for a package, the advisories the Registry publishes, and the number of shared scans counted for it in the last 90 days, which the Registry does not verify.
 
-`opena2a` sends tier-1 usage data to the OpenA2A Registry: tool name, version, command name (`check`, `scan`, `protect`, etc.), success, duration, platform, Node major version, and a persistent `install_id`. Each event carries an install ID that identifies the machine, so the data is personal data; https://opena2a.org/privacy explains how the ID is made. **No content is collected** — no scanned packages, no findings, no file paths, no env-var values, no IPs.
+`opena2a` sends tier-1 usage data to the OpenA2A Registry: tool name, version, command name (`check`, `scan`, `protect`, etc.), success, duration, platform, Node major version, the event class, and a persistent install ID. In the JSON of an event these are the keys `tool`, `version`, `install_id`, `event`, `platform`, `node_major`, `name`, `success` and `duration_ms`. Each event carries an install ID that identifies the machine, so the data is personal data; the ID is derived from the OS machine ID (a SHA-256 of it, written as a UUID), and https://opena2a.org/privacy explains how the ID is made. **No content is collected** — no scanned packages, no findings, no file paths, no env-var values, no IPs.
 
 This is **separate** from the community-contribution data the Registry already collects via `--publish` flags; that flow is stored by the Registry, and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.
 
@@ -106,7 +106,7 @@ This is **separate** from the community-contribution data the Registry already c
 - **Disable per-invocation:** `OPENA2A_TELEMETRY=off opena2a <anything>`.
 - **Disable persistently:** `opena2a telemetry off`.
 - **Skip the advisory request:** `--no-advisories` on `init` and `review`, or `OPENA2A_ADVISORIES=off`. The request names a date and a count and nothing about the project.
-- **Audit every payload:** `OPENA2A_TELEMETRY_DEBUG=print opena2a <anything>` echoes each event to stderr in JSON.
+- **Audit every payload:** `OPENA2A_TELEMETRY_DEBUG=print opena2a <anything>` echoes each event to stderr in JSON, with the keys named above.
 
 Fire-and-forget with a 2-second timeout — telemetry never blocks the CLI.
 
