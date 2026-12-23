@@ -261,7 +261,7 @@ jobs:
           found=$(jq -r '.totalFound' creds.json)
           echo "Credentials found: $found"
           if [ "$found" -gt 0 ]; then
-            # Each .results[].credential carries the secret in .value: print only where it is.
+            # The report names each credential and holds no value: print where each one is.
             jq '[.results[].credential | {findingId, filePath, line, envVar}]' creds.json
             exit 1
           fi
