@@ -164,6 +164,7 @@ import {
 import { scanMcpCredentials, scanAiConfigFiles } from '../util/ai-config.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
 import { calculateSecurityScore } from '../util/scoring.js';
+import { planCredentialRewrite } from '../util/credential-rewrite.js';
 import { runScoringChecks } from '../util/hygiene.js';
 import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatusError, DEFAULT_SOCKET_PATH } from '../aap/index.js';
 
@@ -648,8 +649,9 @@ export async function protect(options: ProtectOptions): Promise<number> {
     // Score calculation is best-effort
   }
 
-  // Verification re-scan
-  let verificationPassed = true;
+  // Verification re-scan. A credential whose migration failed is still in its
+  // file, so verification does not pass whether or not the re-scan runs.
+  let verificationPassed = failed === 0;
   if (!options.skipVerify && migrated > 0) {
     if (!isJson) {
       spinner.update('Verifying migration...');
@@ -662,7 +664,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
         const basename = path.basename(m.filePath);
         return !basename.startsWith('.env');
       });
-    verificationPassed = remainingMatches.length === 0;
+    verificationPassed = failed === 0 && remainingMatches.length === 0;
 
     if (!isJson) {
       spinner.stop();
@@ -916,13 +918,35 @@ async function migrateCredentials(
 ): Promise<MigrationResult[]> {
   const results: MigrationResult[] = [];
 
+  // Decide every rewrite before anything is stored. A credential whose rewrite
+  // is refused stays in its file, so it is not stored either: it is a failed
+  // migration, reported with its line and the reason. Files are rewritten in
+  // this same order below, so each plan is made on the text the one before it
+  // leaves behind.
+  const refusedRewrites = new Map<CredentialMatch, string>();
+  const plannedText = new Map<string, string>();
   for (const credential of matches) {
     try {
+      const text = plannedText.get(credential.filePath) ?? fs.readFileSync(credential.filePath, 'utf-8');
+      const plan = planRewrite(credential, text);
+      if (plan.kind === 'refused') refusedRewrites.set(credential, plan.reason);
+      plannedText.set(credential.filePath, plan.kind === 'rewrite' ? plan.content : text);
+    } catch {
+      // An unreadable file fails below, where the rewrite is attempted.
+    }
+  }
+
+  for (const credential of matches) {
+    let vaultResult: Awaited<ReturnType<typeof storeInVault>> = { stored: false, location: 'none' };
+    try {
+      const refusal = refusedRewrites.get(credential);
+      if (refusal !== undefined) throw new Error(rewriteRefusedMessage(credential, targetDir, refusal, false));
+
       // Step 1: Store in Secretless vault
-      const vaultResult = await storeInVault(credential);
+      vaultResult = await storeInVault(credential);
 
       // Step 2: Replace in source file (only if stored somewhere)
-      const replaced = vaultResult.stored ? replaceInSource(credential) : false;
+      const replaced = vaultResult.stored ? replaceInSource(credential, targetDir) : false;
 
       // Step 3: Create broker policy
       const policyCreated = vaultResult.stored ? createBrokerPolicy(credential, targetDir) : false;
@@ -943,7 +967,9 @@ async function migrateCredentials(
       const error = withoutValue(err instanceof Error ? err.message : String(err), credential.value);
       results.push({
         credential: reportedCredential(credential),
-        stored: false,
+        // True only when the failure came after the store had taken the value.
+        stored: vaultResult.stored,
+        storageLocation: vaultResult.location,
         replaced: false,
         policyCreated: false,
         error,
@@ -1074,125 +1100,41 @@ function storeInShellProfile(credential: CredentialMatch): boolean {
 }
 
 /**
+ * The rewrite of one credential in the text of its file; see
+ * util/credential-rewrite.ts for what is rewritten and what is refused.
+ */
+function planRewrite(credential: CredentialMatch, content: string) {
+  const ext = path.extname(credential.filePath).toLowerCase();
+  return planCredentialRewrite(content, credential.value, credential.envVar, ext);
+}
+
+/** What a result says of a credential whose rewrite was refused. */
+function rewriteRefusedMessage(credential: CredentialMatch, targetDir: string, reason: string, stored: boolean): string {
+  const where = path.relative(targetDir, credential.filePath);
+  return `${where}, ${reason}. The credential is still in the file${stored ? '' : ' and was not stored'}; ` +
+    `replace it by hand with a reference to ${credential.envVar}.`;
+}
+
+/**
  * Replace the hardcoded credential in the source file with an environment variable reference.
  *
  * For programming languages (JS, Python, Go, etc.), the credential is typically
- * inside quotes: `apiKey: "sk-ant-..."`. We must strip those quotes so the result
+ * inside quotes: `apiKey: "sk-ant-..."`. Those quotes go, so the result
  * is `apiKey: process.env.ANTHROPIC_API_KEY` (code expression) rather than
  * `apiKey: "process.env.ANTHROPIC_API_KEY"` (string literal, broken at runtime).
+ * Text that shares the string with the credential stays in the program.
+ *
+ * Throws when the rewrite is refused: the credential is still in the file.
  */
-function replaceInSource(credential: CredentialMatch): boolean {
+function replaceInSource(credential: CredentialMatch, targetDir: string): boolean {
   const content = fs.readFileSync(credential.filePath, 'utf-8');
-  const ext = path.extname(credential.filePath).toLowerCase();
+  const plan = planRewrite(credential, content);
 
-  // Build the replacement string based on file type
-  const replacement = getEnvVarReplacement(credential.envVar, ext, content, credential.value);
+  if (plan.kind === 'refused') throw new Error(rewriteRefusedMessage(credential, targetDir, plan.reason, true));
+  if (plan.kind === 'none') return false; // nothing changed
 
-  if (!replacement) return false;
-
-  let newContent: string;
-
-  if (shouldStripQuotes(ext)) {
-    // For programming languages, replace the entire quoted expression
-    // (including surrounding quotes) with the bare env var reference.
-    // Use regex to find the enclosing quoted string so we handle cases
-    // where the matched credential is a substring of the quoted content
-    // (e.g., regex matches 20-char AWS key but string has trailing chars).
-    const escVal = credential.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const dblQuoteRegex = new RegExp(`"[^"]*${escVal}[^"]*"`);
-    const sglQuoteRegex = new RegExp(`'[^']*${escVal}[^']*'`);
-
-    const dblMatch = content.match(dblQuoteRegex);
-    const sglMatch = content.match(sglQuoteRegex);
-
-    if (dblMatch) {
-      newContent = content.replace(dblMatch[0], replacement);
-    } else if (sglMatch) {
-      newContent = content.replace(sglMatch[0], replacement);
-    } else {
-      // No enclosing quotes found (e.g., template literal or unquoted)
-      newContent = content.replace(credential.value, replacement);
-    }
-  } else {
-    // For config files (YAML, JSON, .env, etc.), replace value inside quotes
-    newContent = content.replace(credential.value, replacement);
-  }
-
-  if (newContent === content) return false; // nothing changed
-
-  fs.writeFileSync(credential.filePath, newContent, 'utf-8');
+  fs.writeFileSync(credential.filePath, plan.content, 'utf-8');
   return true;
-}
-
-/**
- * Programming languages where env var references must NOT be inside string quotes.
- */
-function shouldStripQuotes(ext: string): boolean {
-  return ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rb', '.java', '.kt', '.rs'].includes(ext);
-}
-
-/**
- * Generate the appropriate env var reference for the file type.
- */
-function getEnvVarReplacement(envVar: string, ext: string, content: string, _original: string): string | null {
-  // Detect language/framework from file extension and content
-  switch (ext) {
-    case '.ts':
-    case '.tsx':
-    case '.js':
-    case '.jsx':
-    case '.mjs':
-    case '.cjs':
-      return `process.env.${envVar}`;
-
-    case '.py':
-      return `os.environ.get('${envVar}')`;
-
-    case '.go':
-      return `os.Getenv("${envVar}")`;
-
-    case '.rb':
-      return `ENV['${envVar}']`;
-
-    case '.java':
-    case '.kt':
-      return `System.getenv("${envVar}")`;
-
-    case '.rs':
-      return `std::env::var("${envVar}").unwrap_or_default()`;
-
-    case '.yaml':
-    case '.yml':
-      return `\${${envVar}}`;
-
-    case '.toml':
-    case '.ini':
-    case '.cfg':
-    case '.conf':
-      return `\${${envVar}}`;
-
-    case '.env':
-    case '.sh':
-    case '.bash':
-    case '.zsh':
-      return `$${envVar}`;
-
-    case '.json':
-      // JSON doesn't support env var references natively.
-      // Replace with a placeholder that frameworks commonly understand.
-      return `\${${envVar}}`;
-
-    case '.dockerfile':
-      return `$${envVar}`;
-
-    default:
-      // For Dockerfiles without extension
-      if (content.includes('FROM ') || content.includes('RUN ')) {
-        return `$${envVar}`;
-      }
-      // Default to shell-style
-      return `\${${envVar}}`;
-  }
 }
 
 /**
