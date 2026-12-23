@@ -31,7 +31,8 @@ const STEP_NAME = 'HackMyAgent security scan';
 
 /**
  * The severity counts as the recipe derives them: straight out of `findings[]`,
- * naming no top-level count key, because the scanner emits none.
+ * naming no top-level count key. The scanner emitted none through 0.30.0; the
+ * pinned 0.33.0 emits a top-level `counts`, which the recipe does not read.
  *
  * This constant is the one place the expressions are written down: the doc
  * cases hold the doc to them and the gate cases build their stand-in scan
@@ -46,8 +47,9 @@ const COUNT_EXPR = {
 
 /**
  * A jq path that reads a severity count out of a top-level object — `.summary.critical`,
- * `.counts.high`. Both spellings have shipped in this recipe and neither exists in the
- * scanner's output, so naming one is the defect itself, not a stylistic choice.
+ * `.counts.high`. Both spellings have shipped in this recipe when neither existed in the
+ * scanner's output, and the recipe counts from `findings[]`, which every pinned build has
+ * carried, so naming one is the defect itself, not a stylistic choice.
  *
  * Checked against the paths the doc actually carries rather than against
  * {@link COUNT_EXPR}, and checked before them: the way this recipe went wrong the
@@ -192,7 +194,8 @@ function gateScript(body: string): string {
 /**
  * A scan report carrying `criticals` critical findings, in the shape the pinned
  * scanner emits: a `findings[]` of items with a lowercase `severity`, and no
- * top-level count object, because 0.30.0 emits none.
+ * top-level count object: the recipe reads none, and through 0.30.0 the
+ * scanner emitted none.
  *
  * Everything outside the critical entries is held identical across both gate
  * reports — same trailing finding, same scores, same coverage — so a difference
