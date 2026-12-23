@@ -46,7 +46,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
   ),
   rollback: engineContract(
     'hackmyagent rollback',
-    'hackmyagent is not installed or could not start',
+    'hackmyagent is not installed or could not start, or a file rollback would restore was edited after the fix (nothing is restored)',
     'not supported; a note is printed and the output stays text',
   ),
   'fix-all': engineContract(
