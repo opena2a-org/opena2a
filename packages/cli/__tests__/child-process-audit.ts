@@ -189,6 +189,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'spawnSync(node dist/index.js secure . --fix) then spawnSync(node dist/index.js rollback .), ' +
       'one at a time; each runs the bundled scanner as its own child (#269)',
   },
+  'rollback-keeps-later-edits.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js scan --fix ...) then spawnSync(node dist/index.js rollback ...), ' +
+      'one at a time; each runs the bundled scanner as its own child',
+  },
   'release/turbo-env-passthrough.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,

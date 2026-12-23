@@ -343,6 +343,16 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
       args: ['rollback'],
       hide: ['hackmyagent'],
       output: /rollback is not installed/,
+    }, {
+      when: 'a file rollback would restore was edited after the fix (nothing is restored)',
+      args: ['rollback'],
+      setup: async (s, cli) => {
+        put(s, 'package.json', '{"name":"fixture","version":"1.0.0"}\n');
+        put(s, '.gitignore', 'node_modules\n');
+        await cli(['scan', '--fix', '--static-only', '--no-registry', '--no-contribute', '--format', 'json']);
+        put(s, '.gitignore', `${readFileSync(join(s.project, '.gitignore'), 'utf-8')}dist\n`);
+      },
+      output: /Rollback stopped: 1 file it would restore was edited after the fix/,
     }],
   },
   'fix-all': {

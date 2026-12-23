@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createAdapter } from './adapters/index.js';
 import { childEnv } from './adapters/registry.js';
@@ -8,6 +8,7 @@ import { protect } from './commands/protect.js';
 import { isContributeEnabled, getRegistryUrl, submitScanReport, normalizeGovernanceReport, recordScanAndMaybePrompt } from './util/report-submission.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { isPhraseArgument } from './natural/known-commands.js';
+import { backupDirs, laterEdits, renderRollbackConflict, scopeBackupToFix } from './util/rollback-scope.js';
 
 export type InputType = 'subcommand' | 'search' | 'context' | 'natural' | 'guided';
 
@@ -463,12 +464,54 @@ export async function dispatchCommand(
     && !adapterArgs.includes('--json')
     && !passthroughStructured;
 
+  const runCwd = globalOptions.cwd ?? process.cwd();
+  const operands = adapterArgs.slice(adapter.config.subcommand ? 1 : 0).filter((arg) => !arg.startsWith('-'));
+  const helpAsked = adapterArgs.includes('--help') || adapterArgs.includes('-h');
+
+  // rollback copies back every file its backup lists. Where one of them was
+  // edited after the fix, that edit would be lost, so the run stops here with
+  // the files named and nothing restored (see util/rollback-scope.ts).
+  // `hackmyagent rollback` takes one operand, the directory, and no option
+  // with a value, so the first operand is the directory it would use.
+  if (adapterName === 'rollback' && !helpAsked) {
+    const conflict = laterEdits(resolvePath(runCwd, operands[0] ?? '.'));
+    if (conflict) {
+      process.stderr.write(renderRollbackConflict(conflict));
+      return 1;
+    }
+  }
+
+  // A fix run of the scanner leaves a backup in the directory it scanned. The
+  // backups each candidate directory holds are noted before the run, so the
+  // one the run adds can be told from those and limited to what the run
+  // changed. The candidates are the working directory and every operand that
+  // is a directory (or a link to one, which the scanner follows as well):
+  // which operand is the scanned one depends on the scanner's option list,
+  // and a directory that gains no backup is left alone.
+  const fixDirs = new Map<string, Set<string>>();
+  if (adapterName === 'scan' && !helpAsked) {
+    for (const operand of ['.', ...operands]) {
+      const dir = resolvePath(runCwd, operand);
+      try {
+        if (statSync(dir).isDirectory()) fixDirs.set(dir, new Set(backupDirs(dir)));
+      } catch {
+        // Not a directory that exists: the scanner does not scan it.
+      }
+    }
+  }
+
   const result = await adapter.run({
     args: adapterArgs,
     ...globalOptions,
     rebrand,
-    cwd: globalOptions.cwd ?? process.cwd(),
+    cwd: runCwd,
   });
+
+  for (const [dir, before] of fixDirs) {
+    for (const backupDir of backupDirs(dir)) {
+      if (!before.has(backupDir)) scopeBackupToFix(dir, backupDir);
+    }
+  }
 
   // Track scan count and prompt to contribute after enough scans.
   // This runs on EVERY scan so the prompt can fire when threshold is reached.
