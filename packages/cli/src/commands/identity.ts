@@ -1,6 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { bold, dim, green, yellow, red, gray, cyan } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 import { resolveServerUrl } from '../util/server-url.js';
 import {
   AimClient,
@@ -215,7 +216,7 @@ export async function identity(options: IdentityOptions): Promise<number> {
     case 'revoke':
       return handleRevoke(options);
     default:
-      process.stderr.write(`Unknown identity subcommand: ${sub}\n`);
+      process.stderr.write(`Unknown identity subcommand: ${printable(sub)}\n`);
       process.stderr.write(USAGE + '\n');
       return 1;
   }

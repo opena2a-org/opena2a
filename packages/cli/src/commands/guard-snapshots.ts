@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import { signedByLabel } from '../util/signed-by.js';
 import { confirm } from '../util/confirm.js';
+import { printable } from '../util/printable.js';
 import * as path from 'node:path';
 
 // --- Types ---
@@ -314,7 +315,7 @@ export async function guardSnapshot(targetDir: string, options: SnapshotOptions)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isJson) { process.stdout.write(JSON.stringify({ error: msg }, null, 2) + '\n'); }
-      else { process.stderr.write(`Error: ${msg}\n`); }
+      else { process.stderr.write(`Error: ${printable(msg)}\n`); }
       return 1;
     }
   }
@@ -348,12 +349,12 @@ export async function guardSnapshot(targetDir: string, options: SnapshotOptions)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isJson) { process.stdout.write(JSON.stringify({ error: msg }, null, 2) + '\n'); }
-      else { process.stderr.write(`Error: ${msg}\n`); }
+      else { process.stderr.write(`Error: ${printable(msg)}\n`); }
       return 1;
     }
   }
 
-  process.stderr.write(`Unknown snapshot action: ${action}\nUsage: opena2a guard snapshot <create|list|restore> [id]\n`);
+  process.stderr.write(`Unknown snapshot action: ${printable(action)}\nUsage: opena2a guard snapshot <create|list|restore> [id]\n`);
   return 1;
 }
 

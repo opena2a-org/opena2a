@@ -405,6 +405,14 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'spawnSync(node dist/index.js <guard|shield|runtime> <unknown word> [--help]) in a scratch ' +
       'HOME and cwd, one at a time (#422)',
   },
+  'unknown-word-echo.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js <parent> <word holding control characters> [--help], ' +
+      'guard <hook|policy|snapshot [restore]> <such a word>, <guard status|runtime init|shield init> ' +
+      '<such a directory>) in a scratch HOME and cwd, one at a time (#422)',
+  },
   'commands/runtime-tail-count-alias.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,

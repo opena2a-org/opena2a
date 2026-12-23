@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import { bold, dim, green, yellow, red, cyan, gray } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 import { getVersion } from '../util/version.js';
 import { registryNameFor } from '../util/mcp-registry-name.js';
 import {
@@ -59,7 +60,7 @@ export async function mcpCommand(options: McpCommandOptions): Promise<number> {
     case 'verify':
       return handleVerify(options);
     default:
-      process.stderr.write(`Unknown mcp subcommand: ${options.subcommand}\n`);
+      process.stderr.write(`Unknown mcp subcommand: ${printable(options.subcommand)}\n`);
       process.stderr.write('\nUsage: opena2a mcp <audit|sign|verify>\n\n');
       process.stderr.write('  audit               Audit MCP server configurations\n');
       process.stderr.write('  sign <server>       Sign an MCP server with AIM identity\n');

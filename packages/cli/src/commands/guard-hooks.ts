@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bold, green, yellow, red, dim } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 
 // --- Types ---
 
@@ -187,7 +188,7 @@ export async function guardHook(
     }
 
     default:
-      process.stderr.write(red(`Unknown hook action: ${action}`) + '\n');
+      process.stderr.write(red(`Unknown hook action: ${printable(action)}`) + '\n');
       process.stderr.write('Usage: opena2a guard hook <install|uninstall|status>\n');
       return 1;
   }

@@ -21,6 +21,7 @@ import { checkMinHmaVersion } from './util/hma-version.js';
 import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
 import { gray } from './util/colors.js';
+import { printable } from './util/printable.js';
 import { wordWrap } from './util/format.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
 import {
@@ -1267,7 +1268,7 @@ Valid actions:
         });
         printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
       } else {
-        process.stderr.write(`Unknown skill subcommand: ${subcommand}\n`);
+        process.stderr.write(`Unknown skill subcommand: ${printable(subcommand)}\n`);
         process.stderr.write('Available: create\n');
         process.exitCode = 1;
       }
@@ -1611,7 +1612,11 @@ export function spawnHackmyagent(args: string[]): Promise<number> {
 // (#246) — must not parse argv or dispatch a command.
 if (typeof module !== 'undefined' && require.main === module) {
   main().catch((err) => {
-    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+    // An error text may quote a path or a word exactly as typed (`runtime
+    // init <dir>` with no such directory): each of its lines is written
+    // without its control characters.
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`Error: ${message.split('\n').map(printable).join('\n')}\n`);
     process.exitCode = 1;
   });
 }

@@ -20,6 +20,7 @@
  */
 
 import { bold, green, yellow, red, dim, cyan, gray } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 import { validateRegistryUrl } from '../util/validate-registry-url.js';
 import { confirm } from '../util/confirm.js';
 
@@ -482,7 +483,7 @@ function usage(isJson: boolean, unknown?: string): number {
   if (unknown !== undefined) {
     const msg = `Unknown admin subcommand: ${unknown}`;
     if (isJson) emitJson({ error: msg, usage: lines });
-    else process.stderr.write(msg + '\n\n' + lines.join('\n') + '\n');
+    else process.stderr.write(printable(msg) + '\n\n' + lines.join('\n') + '\n');
     return 1;
   }
   if (isJson) emitJson({ error: 'unknown or missing subcommand', usage: lines });

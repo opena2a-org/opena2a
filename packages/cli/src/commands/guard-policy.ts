@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { bold, green, yellow, red, dim, gray } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 import { _internals as guardInternals } from './guard.js';
 
 // --- Types ---
@@ -201,7 +202,7 @@ export async function guardPolicy(targetDir: string, action: string, options: { 
     default:
       if (isJson) { process.stdout.write(JSON.stringify({ error: `Unknown policy action: ${action}` }, null, 2) + '\n'); }
       else {
-        process.stderr.write(red(`Unknown policy action: ${action}\n`));
+        process.stderr.write(red(`Unknown policy action: ${printable(action)}\n`));
         process.stderr.write('Usage: opena2a guard policy <init|show>\n');
       }
       return 1;

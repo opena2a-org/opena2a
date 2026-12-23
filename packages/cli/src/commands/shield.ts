@@ -24,6 +24,7 @@ import type { EventSeverity, IntegrityState } from '../shield/types.js';
 import type { EventVerificationStatus } from '../shield/events.js';
 import { bold, dim, gray, green, yellow, red, cyan } from '../util/colors.js';
 import { severityColor } from '../util/format.js';
+import { printable } from '../util/printable.js';
 
 // --- Types ---
 
@@ -87,7 +88,7 @@ export async function shield(options: ShieldOptions): Promise<number> {
     case 'monitor':
       return handleMonitor(options);
     default:
-      process.stderr.write(red(`Unknown shield subcommand: ${options.subcommand}\n\n`));
+      process.stderr.write(red(`Unknown shield subcommand: ${printable(options.subcommand)}\n\n`));
       process.stderr.write('Usage: opena2a shield <subcommand>\n\n');
       process.stderr.write('Subcommands:\n');
       process.stderr.write('  init       Full environment scan, policy generation, shell hooks\n');
@@ -149,7 +150,7 @@ export function resolveInitTarget(
   }
   if (!isDir) {
     return {
-      error: `shield init: ${resolved} is not a directory\n` +
+      error: `shield init: ${printable(resolved)} is not a directory\n` +
         '  Fix: opena2a shield init "${PROJECT_DIR:?set PROJECT_DIR to the folder that holds your code}"',
     };
   }
