@@ -16,7 +16,7 @@ npm install @opena2a/registry-client
 
 The packages in this repository that depend on it pin an exact version, with no caret. To do the same, install with `npm install --save-exact @opena2a/registry-client`.
 
-This package is ESM-only (`"type": "module"`). Consumers must use ESM (`"type": "module"` in their `package.json`, or `.mjs`/`.mts` files).
+The package is published as ES modules only (`"type": "module"`, with no CommonJS build), so load it with `import`.
 
 ## Usage
 
@@ -64,7 +64,7 @@ const result = await client.publishScan({
 });
 ```
 
-Unsigned publishes are recorded by the registry as `community` (the safe default).
+The registry records an unsigned publish as `community` (the safe default), whatever `source` it carries.
 
 ### First-party provenance signing
 
@@ -99,8 +99,9 @@ console.log(direct.publicKey); // base64 — register this in FIRST_PARTY_SCANNE
 ```
 
 A signer's key cannot be printed or serialised: `JSON.stringify` and `util.inspect` show only
-`publicKey` and `source`. The signer refuses to sign an unknown `source`, a score or maxScore that
-is not a safe non-negative integer, a non-integer `signedAt`, and a nonce shorter than 16 characters.
+`publicKey` and `source`. A signer cannot be built for an unknown `source`. It refuses to sign a
+score or maxScore that is not a safe non-negative integer, a `signedAt` that is not a non-negative
+integer, and a nonce that is not a string of at least 16 characters.
 `publishScan` never fails because signing failed: it publishes unsigned and says why in
 `PublishResponse.signing`.
 
@@ -140,23 +141,23 @@ The client has four methods.
 
 **`client.checkTrust(name, type?)`** — look one package up.
 
-- Takes the package name (a non-empty string of at most 512 characters with no control characters) and, optionally, a package type such as `"mcp_server"`, which is sent to the registry as given.
-- Returns a promise of a `TrustAnswer`. The registry's fields are passed through unchanged: `name`, `trustLevel`, `trustScore`, `verdict` and, when the registry sends them, `packageId`, `type`, `packageType`, `scanStatus`, `communityScans`, `cveCount`, `recommendation`, `dependencies` (a `DependencyInfo`, whose `riskSummary` is a `DependencyRiskSummary`), `confidence` and `lastScannedAt`. The client adds one field, `found`: `true` when the answer has a `packageId` that is not the all-zero UUID.
-- The client never computes a trust level or score. It only checks them: a `trustLevel` that is present must be an integer from 0 to 4, and a `trustScore` that is present must be a number from 0 to 100. The registry may send the score as a 0-1 fraction or on a 0-100 scale; the client does not convert it. An answer that leaves either field out is accepted, so at run time the field can be `undefined` or `null` although its type is `number`.
-- Rejects with `PackageNotFoundError` when the registry answers 404, and with `RegistryApiError` for every other failure. An answer can also arrive with `found: false`, so check `found` as well as catching the error.
+- Takes the package name (a non-empty string of at most 512 characters with no control characters) and, optionally, a package type such as `"mcp_server"`, which is sent to the registry as given; an empty `type` is not sent.
+- Returns a promise of a `TrustAnswer`. The registry's fields are passed through unchanged: `name`, `trustLevel`, `trustScore`, `verdict` and, when the registry sends them, `packageId`, `type`, `packageType`, `scanStatus`, `communityScans`, `cveCount`, `recommendation`, `dependencies` (a `DependencyInfo`, whose `riskSummary` is a `DependencyRiskSummary`), `confidence` and `lastScannedAt`. The client adds one field, `found`: `true` when the answer has a `packageId` that is not the all-zero UUID. The meaning of the other fields is the registry's: this package does not define what each trust level, score or verdict stands for, and does not read them beyond the checks below.
+- The client never computes a trust level or score. It only checks them: a `packageId` that is present must be a string, a `trustLevel` that is present must be an integer from 0 to 4, and a `trustScore` that is present must be a number from 0 to 100. The registry may send the score as a 0-1 fraction or on a 0-100 scale; the client does not convert it. An answer that leaves either field out is accepted, so at run time the field can be `undefined` or `null` although its type is `number`.
+- Rejects with `PackageNotFoundError` when the registry answers 404, and with `RegistryApiError` for every other failed request (see [Errors](#errors)). An answer can also arrive with `found: false`, so check `found` as well as catching the error.
 - Use it when you have one package to decide about. A repeated call with the same name and type inside the cache time is answered from memory without a request.
 
 **`client.batchQuery(packages)`** — look many packages up in one request.
 
 - Takes an array of `PackageQuery` objects: `{ name, type?, ecosystem? }`, where `ecosystem` is `"npm"` or `"pypi"`. Each name is checked as in `checkTrust`. The whole array goes out in one request; the client does not split it.
-- Returns a promise of a `BatchResponse`: `results`, an array of `TrustAnswer` checked and given `found` as above, and `meta` with `total` (the registry's count), `found` (the results with `found: true`, counted by the client) and `notFound` (`total` minus `found`).
+- Returns a promise of a `BatchResponse`: `results`, an array of `TrustAnswer` checked and given `found` as above, and `meta` with `total` (the registry's count), `found` (the results with `found: true`, counted by the client) and `notFound` (`total` minus `found`). When the registry's `total` is not a non-negative integer, or is smaller than the client's `found`, the call rejects with `invalid_response`.
 - Never rejects with `PackageNotFoundError`: packages the registry does not know are counted in `meta`, not thrown. A 404 here means the endpoint itself was not found, and rejects with a `RegistryApiError` whose code is `not_found`.
 - Use it for a dependency list or any set of more than a few packages. The cache treats the same set of packages in a different order as the same question.
 
 **`client.publishScan(submission, signer?)`** — send a scan result to the registry.
 
-- Takes a `ScanSubmission`: `name`, `score`, `maxScore`, `findings` (an array of `ScanFinding`), `tool`, `toolVersion` and `scanTimestamp` are required; `version`, `type`, `projectType`, `ecosystem`, `verdict` and `durationMs` are optional. The client does not check the submission; it sends it as given. The optional second argument is a `FirstPartySigner`.
-- Returns a promise of a `PublishResponse`: whatever the registry answered (`accepted`, and when sent `publishId`, `packageId`, `consensusStatus`, `weight`, `idempotent`) plus `signing`, which the client sets to `"signed"` or to `"unsigned: <reason>"`. `"signed"` means a signature was sent, not that the registry honored it.
+- Takes a `ScanSubmission`: `name`, `score`, `maxScore`, `findings` (an array of `ScanFinding`), `tool`, `toolVersion` and `scanTimestamp` are required; `version`, `type`, `projectType`, `ecosystem`, `verdict`, `durationMs`, `source`, `nonce`, `signedAt`, `signature` and `publicKey` are optional. The client does not check the submission; it sends it as given. The optional second argument is a `FirstPartySigner`; when it signs, the five signature fields it returns replace any the submission carried.
+- Returns a promise of a `PublishResponse`: whatever the registry answered (`accepted`, and when sent `publishId`, `packageId`, `consensusStatus`, `weight`, `idempotent`) plus `signing`, which the client sets to `"signed"` or to `"unsigned: <reason>"`. `"signed"` means a signature was sent, not that the registry honored it. The client reads none of the registry's fields, and this package does not define what `consensusStatus`, `weight` or `idempotent` mean; they are passed through as the registry sent them.
 - Never cached. The only check on the answer is that it is a JSON object, so read `accepted` before treating the publish as done.
 - Use it after your tool has scanned a package and you want to contribute the result to the registry.
 
@@ -192,11 +193,13 @@ Use it when you run a scanner or CI publisher whose key the registry operator ha
 | `removeFromEnv` | no | `true` | Delete the variable once it has been read, usable or not, so child processes do not inherit it. A second call for the same variable then finds it unset. |
 | `env` | no | `process.env` | The environment to read, for tests. |
 
+A `source` that is not one of the three classes is treated like an unusable key: `undefined`, or an `Error` under `strict: true`. It is not checked when the variable is unset or empty.
+
 Use it in CI or a scheduled job, where the key is a secret of the runner. The same code then runs unchanged on a machine with no key: it gets `undefined`, passes that to `publishScan`, and the scan is published unsigned. Without `strict: true` a mistyped key is silent in the same way, so set `strict: true` wherever a signature is expected.
 
 ### `decodeSecretKey`
 
-`decodeSecretKey(raw)` takes a string and returns the key bytes as a `Uint8Array` of 32 or 64 bytes, or `null` when the string is empty or only whitespace. It reads hex of exactly 64 or 128 characters, or standard base64 with or without padding. URL-safe base64 is not accepted. Anything else throws an `Error` with the message `decodeSecretKey: expected a base64 or hex Ed25519 32-byte seed or 64-byte secret key`.
+`decodeSecretKey(raw)` takes a string and returns the key bytes as a `Uint8Array` of 32 or 64 bytes, or `null` when the string is empty or only whitespace. Surrounding whitespace is ignored. It reads hex of exactly 64 or 128 characters, or standard base64 with or without padding that decodes to 32 or 64 bytes; a string that could be either is read as hex. URL-safe base64 is not accepted. Anything else throws an `Error` with the message `decodeSecretKey: expected a base64 or hex Ed25519 32-byte seed or 64-byte secret key`.
 
 Use it when the key comes from somewhere other than an environment variable, such as a secrets manager or a file, and pass the result as `secretKey` to `FirstPartySigner`.
 
@@ -248,7 +251,7 @@ These are exported as types only, for TypeScript callers.
 
 ## Errors
 
-A call to `checkTrust`, `batchQuery` or `publishScan` that fails once its input has passed the checks rejects with one of the two classes below. The client never retries, so a retry is the caller's decision. Read `code`, not the message: the message of an HTTP failure is only `Registry API returned <status>`, and the detail is in `statusCode` and `body`.
+A call to `checkTrust`, `batchQuery` or `publishScan` that fails once its input has passed the checks and the request has been built rejects with one of the two classes below. The client never retries, so a retry is the caller's decision. Read `code`, not the message: the message of an HTTP failure is only `Registry API returned <status>`, and the detail is in `statusCode` and `body`.
 
 ### `PackageNotFoundError`
 
@@ -258,7 +261,7 @@ What to do: treat the package as unknown to the registry. Do not retry; the answ
 
 ### `RegistryApiError`
 
-What happened: any other failure. It carries `code` (a `RegistryErrorCode`), `statusCode` when the registry sent an HTTP status, and `body` when that status was not a success: the first 2048 bytes of the registry's answer, with `... [truncated]` added when there was more.
+What happened: any other failure. It carries `code` (a `RegistryErrorCode`), `statusCode` when the registry sent an HTTP status, and `body` when that status was not a success and the answer could be read in time: the first 2048 bytes of the registry's answer, with `... [truncated]` added when there was more. When the answer to a failed request cannot be read, because the connection broke or the time limit passed while reading it, the error for its status is still thrown, without `body`.
 
 | `code` | What happened | What to do next |
 |---|---|---|
@@ -268,8 +271,8 @@ What happened: any other failure. It carries `code` (a `RegistryErrorCode`), `st
 | `not_found` | `batchQuery` or `publishScan` got a 404: the endpoint is not there. | Check `baseUrl`. A retry will not help. |
 | `rate_limited` | The registry answered 429. | Wait, then retry. Ask less often, or use `batchQuery` in place of many `checkTrust` calls. The error does not carry the response headers, so choose the wait yourself. |
 | `server_error` | The registry answered 500 or above, or any other status that is not a success and has no code of its own (409, for example). | Read `statusCode`. For 500 and above, retry later. For anything else, read `body`. |
-| `network` | No answer arrived: the name did not resolve, the connection was refused or dropped, or TLS failed. `statusCode` is not set, unless the connection broke while the answer was being read. | Check the network and `baseUrl`, then retry. |
-| `timeout` | The call took longer than `timeoutMs`. `statusCode` is not set. | Retry, or set a larger `timeoutMs`. |
+| `network` | No answer arrived: the name did not resolve, the connection was refused or dropped, or TLS failed. Any other error `fetch` throws ends here as well, such as one for a `userAgent` that is not a valid header value; the message then starts with `Registry network error:` and holds the error's message. `statusCode` is not set, unless the connection broke while a successful answer was being read. | Check the network and `baseUrl`, then retry. |
+| `timeout` | The call took longer than `timeoutMs` before a status arrived, or while a successful answer was being read. `statusCode` is not set. | Retry, or set a larger `timeoutMs`. |
 | `invalid_response` | The registry answered with a success status, but the answer was larger than the size limit, was not JSON, or did not have the expected shape or value ranges. | Do not use the answer. Check that `baseUrl` points at the registry itself: a proxy or login page that answers 200 with HTML ends here. A retry rarely helps. |
 
 ```ts
@@ -292,9 +295,10 @@ try {
 
 ### Errors that are not typed
 
-Two kinds of failure happen before any request and use the built-in classes.
+These failures happen before any request and use the built-in classes.
 
 - `TypeError`, from the constructor (see above) and from `checkTrust` and `batchQuery` when a package name is empty, longer than 512 characters or contains a control character, or when a `type` contains a control character. Fix the input.
+- The error of `JSON.stringify` (a `TypeError`), from `batchQuery` and `publishScan` when what you passed cannot be turned into JSON, for example because it holds a `BigInt` or refers to itself. Fix the input.
 - `Error`, from `FirstPartySigner`, `decodeSecretKey` and `firstPartySignerFromEnv` with `strict: true`, when a key or a field to sign is not usable. The message starts with `FirstPartySigner:` or `decodeSecretKey:` and names the field. Fix the key or the field. `publishScan` catches the signer's error itself and publishes unsigned.
 
 ## Requests, hosts and limits
@@ -311,14 +315,14 @@ Two kinds of failure happen before any request and use the built-in classes.
 
 The client sets three headers: `Accept: application/json`, `User-Agent` with the value you passed, and `Content-Type: application/json` on the two POST requests. It adds no credentials, no token and nothing that identifies the machine or the user. The `fetch` implementation adds its own transport headers, such as `Host` and `Accept-Encoding`. The client writes nothing to the console or to disk.
 
-**Time limit.** 10 seconds (`10000` ms) for each call unless you set `timeoutMs`. The limit covers the whole call, from sending the request to reading the last byte of the answer, so a registry that sends headers and then stalls still ends in `timeout`.
+**Time limit.** 10 seconds (`10000` ms) for each call unless you set `timeoutMs`. The limit covers the whole call, from sending the request to reading the last byte of the answer, so a registry that sends a success status and then stalls still ends in `timeout`. When the status was not a success, the call ends at the limit with the error for that status, without `body`. An answer from the cache does not count.
 
-**Size limits on an answer.** A successful answer is read up to 1 MiB (1,048,576 bytes) for `checkTrust` and `publishScan`, and up to 10 MiB (10,485,760 bytes) for `batchQuery`. When an answer is larger, reading stops at the limit and the call rejects with `invalid_response`. The body of a failed answer is read up to 2048 bytes and kept on the error as `body`.
+**Size limits on an answer.** A successful answer is read up to 1 MiB (1,048,576 bytes) for `checkTrust` and `publishScan`, and up to 10 MiB (10,485,760 bytes) for `batchQuery`. When an answer is larger, reading stops at the limit and the call rejects with `invalid_response`. The body of a failed answer is read up to 2048 bytes and kept on the error as `body`. These limits are applied while reading the answer's stream; a replacement `fetch` that returns a `Response` with no readable `body` is read whole with `json()` (or `text()` on a failure, kept up to 2048 characters), with no size limit.
 
-**Cache.** Answers of `checkTrust` and `batchQuery` are kept in memory for 60 seconds (`cacheTtlMs`) inside each client. Failures are not cached, and `publishScan` is never cached. Set `cache: false` to turn it off.
+**Cache.** Answers of `checkTrust` and `batchQuery` are kept in memory for 60 seconds (`cacheTtlMs`) inside each client. Failures are not cached, and `publishScan` is never cached. Set `cache: false` to turn it off. The cache has no size limit: an expired answer is dropped only when it is next asked for or when you call `clearCache()`, so a long-running process that asks about many different packages keeps them all until then. A cached answer is the same object each time, so changing it changes what later calls return.
 
 **Retries.** There are none. One call makes one request.
 
 ## License
 
-Apache-2.0
+Apache-2.0. See [LICENSE](LICENSE).
