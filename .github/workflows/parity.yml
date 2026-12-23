@@ -13,6 +13,11 @@ on:
   push:
     branches: [main]
 
+# The called workflow only checks out public repositories and uploads an
+# artifact, so its token needs to read contents and nothing more.
+permissions:
+  contents: read
+
 concurrency:
   group: parity-${{ github.ref }}
   cancel-in-progress: true
