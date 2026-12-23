@@ -99,10 +99,28 @@ describe('benchmark credential mapping (#250)', () => {
     expect(r.rating).not.toBe('Passing');
   });
 
-  it('a clean project is still Partial, not falsely negative', async () => {
-    const r = await runJson(empty);
+  it('a project with a lock file and nothing else is still Partial, not falsely negative', async () => {
+    const locked = fs.mkdtempSync(path.join(tmpdir(), 'bench-locked-'));
+    dirs.push(locked);
+    fs.writeFileSync(path.join(locked, 'package.json'), '{"name":"e","version":"1.0.0"}\n');
+    fs.writeFileSync(
+      path.join(locked, 'package-lock.json'),
+      '{"name":"e","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"e","version":"1.0.0"}}}\n',
+    );
+    const r = await runJson(locked);
     expect(r.rating).toBe('Partial');
     expect(r.summary.failingControls).toBe(0);
+  });
+
+  it('a project with no lock file fails DEP-001, as the scanner reports it', async () => {
+    // The pinned scanner reports DEP-001 as failed for a tree that holds a
+    // package.json and no lock file. That record is passed through as it is:
+    // the control fails, and the rating is the earned negative one.
+    const r = await runJson(empty);
+    const failing = r.categories.flatMap((c: any) => c.failing);
+    expect(failing).toEqual(['DEP-001']);
+    expect(r.summary.failingControls).toBe(1);
+    expect(r.rating).toBe('Needs Improvement');
   });
 
   it('the declared credential vocabulary really is OASB L1', async () => {
