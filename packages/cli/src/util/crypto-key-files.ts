@@ -41,6 +41,16 @@ const KEY_FILE_SEVERITY: Record<string, 'critical' | 'medium'> = {
   '.cer': 'medium',
 };
 
+/**
+ * True for a file {@link scanCryptoKeyFiles} reports as private-key-bearing
+ * (critical) by its extension, so a scan of file contents need not report the
+ * same key a second time. A `.crt` / `.cer` file is not one: its finding says
+ * certificate, and a private key inside it is a different fact.
+ */
+export function isPrivateKeyFile(filePath: string): boolean {
+  return KEY_FILE_SEVERITY[path.extname(filePath).toLowerCase()] === 'critical';
+}
+
 const TITLE_BY_EXT: Record<string, string> = {
   '.key': 'Private key file',
   '.pem': 'PEM key/cert file',

@@ -95,7 +95,20 @@ interface ProtectReport {
    * untracked and its extension added to .gitignore. Closes #126.
    */
   keyFiles?: KeyFileFinding[];
+  /**
+   * PEM private key blocks written into text files (CRED-PEMKEY). Reported
+   * and never migrated: the vault backends store a value under a name and
+   * none takes a file reference. Each entry names the place and the label of
+   * the block; the block itself is never in a report.
+   */
+  embeddedKeys?: EmbeddedKeyFinding[];
 }
+
+/** A private key block in a text file, as a report names it. */
+type EmbeddedKeyFinding = EmbeddedPrivateKeyFinding & {
+  /** Path relative to the scan target (for display) */
+  relativePath: string;
+};
 
 interface AdditionalFixes {
   gitignoreFixed?: boolean;
@@ -163,6 +176,8 @@ import {
 } from '../util/drift-verification.js';
 import { scanMcpCredentials, scanAiConfigFiles } from '../util/ai-config.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
+import { scanEmbeddedPrivateKeys, type EmbeddedPrivateKeyFinding } from '../util/pem-private-keys.js';
+import { printable } from '../util/printable.js';
 import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
 import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatusError, DEFAULT_SOCKET_PATH } from '../aap/index.js';
@@ -290,6 +305,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
     ...keyFileRemediation(m.findingId, path.relative(targetDir, m.filePath)),
   }));
 
+  // PEM private key blocks written into text files. Reported only: protect
+  // neither stores nor rewrites them (see ProtectReport.embeddedKeys), so the
+  // file is left as it is and the exit code says a key is still in it.
+  const embeddedKeys: EmbeddedKeyFinding[] = scanEmbeddedPrivateKeys(targetDir).map(k => ({
+    ...k,
+    relativePath: path.relative(targetDir, k.filePath),
+  }));
+
   spinner.stop();
 
   const isJson = options.format === 'json';
@@ -310,13 +333,16 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   if (matches.length === 0) {
     if (!isJson) {
-      if (keyFiles.length === 0) {
+      if (embeddedKeys.length > 0) {
+        process.stdout.write(yellow('No credential that protect can migrate was detected.\n'));
+      } else if (keyFiles.length === 0) {
         process.stdout.write(green('No hardcoded credentials detected.\n'));
         process.stdout.write(dim('protect also applies git hygiene and config signing.\n'));
       } else {
         process.stdout.write(green('No hardcoded text credentials detected.\n'));
       }
       printKeyFileWarnings(keyFiles);
+      printEmbeddedKeyWarnings(embeddedKeys);
     }
 
     // Even without credentials, apply git hygiene and config signing fixes
@@ -371,18 +397,20 @@ export async function protect(options: ProtectOptions): Promise<number> {
         // Verification passes only when nothing was left for the user to do.
         // Key files are unmigrated surface — flag them as failed verification
         // so CI consumers (--ci callers) get a non-clean signal. Closes #126.
-        verificationPassed: keyFiles.length === 0,
+        verificationPassed: keyFiles.length === 0 && embeddedKeys.length === 0,
         durationMs: Date.now() - startTime,
         ...(anyFix ? { additionalFixes: noCredFixes } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
+        ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
       };
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else if (anyFix) {
       process.stdout.write(dim(`Completed in ${formatDuration(Date.now() - startTime)}\n`));
     }
-    // Exit non-zero when key files were detected but not remediated — they
-    // are a credential surface protect could not handle automatically.
-    return keyFiles.length > 0 ? 1 : 0;
+    // Exit non-zero when key files or private key blocks were detected but
+    // not remediated — a credential surface protect could not handle
+    // automatically.
+    return keyFiles.length > 0 || embeddedKeys.length > 0 ? 1 : 0;
   }
 
   // Phase 1.5: Liveness verification for DRIFT findings
@@ -477,12 +505,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
         durationMs: Date.now() - startTime,
         ...(livenessResults ? { livenessResults: reportedLivenessResults(targetDir, matches, livenessResults) ?? {} } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
+        ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
       };
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
       process.stdout.write(yellow('[DRY RUN] Would migrate the above credentials.\n'));
       process.stdout.write(dim('Run without --dry-run to apply changes.\n'));
       printKeyFileWarnings(keyFiles);
+      printEmbeddedKeyWarnings(embeddedKeys);
     }
 
     // Generate HTML report even in dry-run mode
@@ -490,7 +520,9 @@ export async function protect(options: ProtectOptions): Promise<number> {
       await writeHtmlReport(options.report, targetDir, matches, isJson);
     }
 
-    return 0;
+    // A private key block stays in its file after a real run too, so the
+    // preview exits as that run would for it.
+    return embeddedKeys.length > 0 ? 1 : 0;
   }
 
   // Consent gate. Deliberately ABOVE the isJson branch: `--format json` is an
@@ -697,7 +729,8 @@ export async function protect(options: ProtectOptions): Promise<number> {
     // Verification fails when key/cert files are present — protect cannot
     // remediate them automatically (binary key material requires CA-side
     // rotation). See #126.
-    verificationPassed: verificationPassed && keyFiles.length === 0,
+    // The same holds for a private key block left in a text file.
+    verificationPassed: verificationPassed && keyFiles.length === 0 && embeddedKeys.length === 0,
     durationMs,
     livenessResults: livenessRecord,
     aiToolsUpdated,
@@ -705,6 +738,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
     ...(scoreBefore !== undefined ? { scoreBefore } : {}),
     ...(scoreAfter !== undefined ? { scoreAfter } : {}),
     ...(keyFiles.length > 0 ? { keyFiles } : {}),
+    ...(embeddedKeys.length > 0 ? { embeddedKeys } : {}),
   };
 
   if (options.format === 'json') {
@@ -712,6 +746,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
   } else {
     printReport(report);
     printKeyFileWarnings(keyFiles);
+    printEmbeddedKeyWarnings(embeddedKeys);
 
     // Offer backend upgrade only if currently on local/keychain vault
     if (report.migrated > 0 && !options.ci) {
@@ -799,7 +834,8 @@ export async function protect(options: ProtectOptions): Promise<number> {
     await writeHtmlReport(options.report, targetDir, matches, isJson);
   }
 
-  return failed > 0 || (options.ci && skipped > 0) ? 1 : 0;
+  // A private key block protect left in its file is not a clean result.
+  return failed > 0 || (options.ci && skipped > 0) || embeddedKeys.length > 0 ? 1 : 0;
 }
 
 // --- Scanning ---
@@ -1370,6 +1406,23 @@ function printKeyFileWarnings(keyFiles: KeyFileFinding[]): void {
     process.stdout.write(`  ${sevLabel}  ${k.findingId}  ${k.relativePath}\n`);
     process.stdout.write(dim(`    ${k.title} -- ${k.explanation}\n`));
     process.stdout.write(dim(`    ${k.remediationNote}\n    Fix: ${k.remediation}\n\n`));
+  }
+}
+
+/**
+ * Print the block for PEM private keys written into text files. Each entry
+ * is a place and a label; the key is never printed. The path comes from the
+ * scanned tree, so its control characters are removed before it is echoed.
+ */
+function printEmbeddedKeyWarnings(embeddedKeys: EmbeddedKeyFinding[]): void {
+  if (embeddedKeys.length === 0) return;
+  process.stdout.write('\n' + bold(red('Private keys written in text files')) + '\n');
+  process.stdout.write(dim('protect reports these and does not move or rewrite them:\n'));
+  process.stdout.write(gray('-'.repeat(50)) + '\n');
+  for (const k of embeddedKeys) {
+    process.stdout.write(`  ${red('CRITICAL')}  ${k.findingId}  ${printable(k.relativePath)}:${k.line}\n`);
+    process.stdout.write(dim(`    ${k.title} -- ${k.explanation}\n`));
+    process.stdout.write(dim(`    ${k.remediationNote}\n\n`));
   }
 }
 

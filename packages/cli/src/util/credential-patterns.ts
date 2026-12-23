@@ -543,7 +543,9 @@ export function catalogSeverityForCategory(category?: string): string {
  *     layer owns name-gated values. EVERY included pattern below is a pure
  *     value-shape prefix whose m[0] IS the migratable secret.
  *   - `pem-private-key` (key material — {@link scanCryptoKeyFiles}, extension-
- *     based) and `gcp-service-account` (structural JSON marker, not migratable).
+ *     based, and `scanEmbeddedPrivateKeys` for a whole block in a text file;
+ *     its match is a marker line, not a value to migrate) and
+ *     `gcp-service-account` (structural JSON marker, not migratable).
  *   - Short underscore vendor prefixes with a loose floor — `groq` (gsk_),
  *     `replicate` (r8_), `huggingface` (hf_), `fireworks` (fw_), all
  *     `<prefix>[alnum]{20,}` — match a separator-free mixedCase identifier of
