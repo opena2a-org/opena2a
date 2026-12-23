@@ -300,34 +300,204 @@ describe('protect prints no complete credential value', () => {
     });
   });
 
-  it('--format json reports a liveness result under where the finding is, and a liveness error that quotes the value without it', async () => {
-    const first = 'AIza' + 'k3Tq9ZrW1xVb7NmP5sLd2HgF8jC4yUoE6aX';
-    const second = 'AIza' + 'w8Ln2RvB6tYk4JpS0dQh9XcM3fZg7AeU1iO';
-    fs.writeFileSync(path.join(project, 'config.js'), 'module.exports = {};\n');
-    fs.writeFileSync(path.join(project, 'maps.js'), `const a = "${first}";\nconst b = "${second}";\n`);
-    // A request error that quotes the URL it was sent to, key and all.
-    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
-      throw new Error(`request to ${String(url)} failed`);
-    }));
+  describe('--format json reports one liveness result for each drift finding', () => {
+    // Made-up values in the shape of Google API keys and an AWS access key ID.
+    const GOOGLE_A = 'AIza' + 'k3Tq9ZrW1xVb7NmP5sLd2HgF8jC4yUoE6aX';
+    const GOOGLE_B = 'AIza' + 'w8Ln2RvB6tYk4JpS0dQh9XcM3fZg7AeU1iO';
+    const AWS_ID = 'AKIA' + 'Q7M2X9T4B6K1Z8W3';
+    const DRIFT_VALUES = [GOOGLE_A, GOOGLE_B, AWS_ID];
 
-    for (const dryRun of [true, false]) {
-      const r = await run({ targetDir: project, dryRun, ci: true, format: 'json', skipVerify: true });
-
-      expectNoValue(r.out, 'standard output', [first, second]);
-      expectNoValue(r.err, 'standard error', [first, second]);
-      const report = jsonReport(r.out);
-      if (dryRun) {
-        // Detected as drift findings and sent to the check, or the rest proves nothing.
-        expect(report.results.map((x: { credential: { findingId: string } }) => x.credential.findingId))
-          .toEqual(['DRIFT-001', 'DRIFT-001']);
-        expect(Object.keys(report.livenessResults).sort()).toEqual([
-          `${path.join(project, 'maps.js')}:1`,
-          `${path.join(project, 'maps.js')}:2`,
-        ]);
-        for (const result of Object.values(report.livenessResults) as Array<{ error: string }>) {
-          expect(result.error).toMatch(/^request to https:\/\/\S+\?key=\[redacted\] failed$/);
-        }
-      }
+    interface Entry {
+      result: number;
+      filePath: string;
+      line: number;
+      envVar: string;
+      findingId: string;
+      checked: boolean;
+      live: boolean;
+      escalatedSeverity: string;
+      error?: string;
     }
+
+    /**
+     * The key check answers 200 for the keys in `live` and 403 for the rest,
+     * and the answers for the keys in `slow` arrive after all the others.
+     */
+    function answerKeyCheck(live: string[], slow: string[] = []): ReturnType<typeof vi.fn> {
+      const check = vi.fn(async (url: unknown) => {
+        const asked = String(url);
+        if (slow.some((key) => asked.includes(key))) await new Promise((resolve) => setTimeout(resolve, 40));
+        return live.some((key) => asked.includes(key))
+          ? { status: 200, json: async () => ({ models: [{}, {}] }) }
+          : { status: 403 };
+      });
+      vi.stubGlobal('fetch', check);
+      return check;
+    }
+
+    async function driftReport(dryRun: boolean): Promise<{ results: any[]; livenessResults: Entry[] }> {
+      const r = await run({ targetDir: project, dryRun, ci: true, format: 'json', skipVerify: true });
+      expect(r.exitCode).toBe(0);
+      expectNoValue(r.out, 'standard output', DRIFT_VALUES);
+      expectNoValue(r.err, 'standard error', DRIFT_VALUES);
+      return jsonReport(r.out);
+    }
+
+    /**
+     * Every drift finding of `results[]` has exactly one entry, in the order
+     * of `results[]`, and the entry names the finding it stands for.
+     */
+    function expectOneEntryForEachDriftFinding(report: { results: any[]; livenessResults: Entry[] }): void {
+      const drift = report.results
+        .map((result, index) => ({ credential: result.credential, index }))
+        .filter(({ credential }) => credential.findingId.startsWith('DRIFT-'));
+      expect(Array.isArray(report.livenessResults)).toBe(true);
+      expect(report.livenessResults.map(({ result, filePath, line, envVar, findingId }) => ({ result, filePath, line, envVar, findingId })))
+        .toEqual(drift.map(({ credential, index }) => ({
+          result: index,
+          filePath: credential.filePath,
+          line: credential.line,
+          envVar: credential.envVar,
+          findingId: credential.findingId,
+        })));
+    }
+
+    const modes = [
+      { name: '--dry-run', dryRun: true },
+      { name: 'apply', dryRun: false },
+    ] as const;
+
+    beforeEach(() => {
+      fs.writeFileSync(path.join(project, 'config.js'), 'module.exports = {};\n');
+    });
+
+    for (const { name, dryRun } of modes) {
+      for (const slow of ['first', 'second'] as const) {
+        it(`${name}: two keys on one line, the ${slow} answered last, each have their own`, async () => {
+          const file = path.join(project, 'maps.js');
+          fs.writeFileSync(file, `const keys = ["${GOOGLE_A}", "${GOOGLE_B}"];\n`);
+          // The second key on the line is the live one.
+          answerKeyCheck([GOOGLE_B], [slow === 'first' ? GOOGLE_A : GOOGLE_B]);
+
+          const report = await driftReport(dryRun);
+
+          expect(report.results.map((x) => [x.credential.findingId, x.credential.filePath, x.credential.line, x.credential.severity]))
+            .toEqual([['DRIFT-001', file, 1, 'high'], ['DRIFT-001', file, 1, 'critical']]);
+          expectOneEntryForEachDriftFinding(report);
+          expect(report.livenessResults.map(({ result, live, escalatedSeverity }) => ({ result, live, escalatedSeverity })))
+            .toEqual([
+              { result: 0, live: false, escalatedSeverity: 'high' },
+              { result: 1, live: true, escalatedSeverity: 'critical' },
+            ]);
+        });
+      }
+
+      it(`${name}: a Google key and an AWS key ID in one-line JSON each have their own`, async () => {
+        const file = path.join(project, 'settings.json');
+        fs.writeFileSync(file, JSON.stringify({ maps: GOOGLE_A, aws: AWS_ID }) + '\n');
+        answerKeyCheck([GOOGLE_A]);
+
+        const report = await driftReport(dryRun);
+
+        expect(report.results.map((x) => [x.credential.findingId, x.credential.filePath, x.credential.line]))
+          .toEqual([['DRIFT-001', file, 1], ['DRIFT-002', file, 1]]);
+        expectOneEntryForEachDriftFinding(report);
+        // No secret key stands beside the key ID, so that one is not checked.
+        expect(report.livenessResults.map(({ findingId, checked, live }) => ({ findingId, checked, live })))
+          .toEqual([
+            { findingId: 'DRIFT-001', checked: true, live: true },
+            { findingId: 'DRIFT-002', checked: false, live: false },
+          ]);
+      });
+
+      it(`${name}: a key that is in two files is checked once and has an entry for each file`, async () => {
+        const files = [path.join(project, 'a.js'), path.join(project, 'b.js')];
+        fs.writeFileSync(files[0], `const other = "${GOOGLE_B}";\nconst key = "${GOOGLE_A}";\n`);
+        fs.writeFileSync(files[1], `const key = "${GOOGLE_A}";\n`);
+        const check = answerKeyCheck([GOOGLE_A]);
+
+        const report = await driftReport(dryRun);
+
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(report.results.map((x) => [x.credential.filePath, x.credential.line, x.credential.severity]))
+          .toEqual([[files[0], 1, 'high'], [files[0], 2, 'critical'], [files[1], 1, 'critical']]);
+        expectOneEntryForEachDriftFinding(report);
+        expect(report.livenessResults.map(({ result, filePath, line, live }) => ({ result, filePath, line, live })))
+          .toEqual([
+            { result: 0, filePath: files[0], line: 1, live: false },
+            { result: 1, filePath: files[0], line: 2, live: true },
+            { result: 2, filePath: files[1], line: 1, live: true },
+          ]);
+      });
+
+      it(`${name}: a key written twice in one file is one finding, at its first line, with one entry`, async () => {
+        const file = path.join(project, 'maps.js');
+        fs.writeFileSync(file, `const a = "${GOOGLE_A}";\nconst b = "${GOOGLE_A}";\n`);
+        answerKeyCheck([GOOGLE_A]);
+
+        const report = await driftReport(dryRun);
+
+        expect(report.results.map((x) => [x.credential.filePath, x.credential.line])).toEqual([[file, 1]]);
+        expectOneEntryForEachDriftFinding(report);
+        expect(report.livenessResults).toHaveLength(1);
+        expect(report.livenessResults[0].live).toBe(true);
+      });
+
+      it(`${name}: a request error that quotes the key is reported without it`, async () => {
+        fs.writeFileSync(path.join(project, 'maps.js'), `const a = "${GOOGLE_A}";\nconst b = "${GOOGLE_B}";\n`);
+        // A request error that quotes the URL it was sent to, key and all.
+        vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+          throw new Error(`request to ${String(url)} failed`);
+        }));
+
+        const report = await driftReport(dryRun);
+
+        expectOneEntryForEachDriftFinding(report);
+        expect(report.livenessResults).toHaveLength(2);
+        for (const entry of report.livenessResults) {
+          expect(entry.error).toMatch(/^request to https:\/\/\S+\?key=\[redacted\] failed$/);
+        }
+      });
+    }
+
+    it('findings that share a file, a line and an environment variable name still have an entry each', () => {
+      const credential = {
+        value: GOOGLE_A,
+        filePath: path.join(project, 'maps.js'),
+        line: 1,
+        findingId: 'DRIFT-001',
+        envVar: 'GOOGLE_API_KEY',
+        severity: 'high',
+        title: 'Google API Key (Gemini drift risk)',
+      };
+      const result = (value: string, live: boolean) => ({
+        findingId: 'DRIFT-001',
+        checked: true,
+        live,
+        originalSeverity: 'high',
+        escalatedSeverity: live ? 'critical' : 'high',
+        detail: live ? 'Gemini access confirmed' : `no Gemini access for ${value}`,
+      });
+      const findings = [
+        credential,
+        { ...credential, findingId: 'CRED-003', value: GITHUB_VALUE },
+        { ...credential, value: GOOGLE_B },
+      ];
+
+      const results = findings.map((found) => ({ credential: found }));
+
+      const entries = _protectInternals.livenessOfResults(results, new Map([
+        [GOOGLE_B, result(GOOGLE_B, true)],
+        [GOOGLE_A, result(GOOGLE_A, false)],
+      ]));
+
+      const at = { filePath: credential.filePath, line: 1, envVar: 'GOOGLE_API_KEY' };
+      expect(entries).toEqual([
+        { result: 0, ...at, ...result(GOOGLE_A, false) },
+        { result: 2, ...at, ...result(GOOGLE_B, true) },
+      ]);
+      // No check ran: nothing is reported, rather than an empty list.
+      expect(_protectInternals.livenessOfResults(results, undefined)).toBeUndefined();
+    });
   });
 });

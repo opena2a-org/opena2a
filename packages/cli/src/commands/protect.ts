@@ -72,8 +72,8 @@ interface ProtectReport {
   verificationPassed: boolean;
   /** Duration in milliseconds */
   durationMs: number;
-  /** Liveness verification results for DRIFT findings (`<filePath>:<line>` of the finding -> result) */
-  livenessResults?: Record<string, LivenessResult>;
+  /** Liveness verification results, one for each DRIFT finding in `results`, in that order */
+  livenessResults?: FindingLiveness[];
   /** AI tool config files updated with secretless instructions */
   aiToolsUpdated?: string[];
   /** Additional fixes applied beyond credential migration */
@@ -89,6 +89,16 @@ interface ProtectReport {
    * untracked and its extension added to .gitignore. Closes #126.
    */
   keyFiles?: KeyFileFinding[];
+}
+
+/** The liveness result of one DRIFT finding, and which finding it is. */
+interface FindingLiveness extends LivenessResult {
+  /** Index in `results` of the finding this is the result for */
+  result: number;
+  /** The finding's file, line and environment variable name */
+  filePath: string;
+  line: number;
+  envVar: string;
 }
 
 interface AdditionalFixes {
@@ -187,26 +197,33 @@ function withoutValues(text: string, values: readonly string[]): string {
   return out;
 }
 
-/** `<filePath>:<line>`, the key a liveness result is reported under. */
-function findingLocation(match: CredentialMatch): string {
-  return `${match.filePath}:${match.line}`;
-}
-
 /**
- * The liveness results keyed by where the finding is. verifyDriftFindings
- * keys them by the credential value itself, which must not reach a report.
+ * The liveness results as a report carries them: one entry for each entry of
+ * `results` whose credential has a liveness result, in the order of `results`.
+ * verifyDriftFindings keys its results by the credential value, which must
+ * not reach a report, and checks a value once however many findings hold it.
+ * An entry is tied to its finding by position, not by a key built from the
+ * finding, because no field of a finding is unique: two findings can be on
+ * one line, and one value can be in two files.
  */
-function livenessByLocation(
-  livenessResults: Map<string, LivenessResult>,
-  matches: CredentialMatch[],
-): Record<string, LivenessResult> {
-  const record: Record<string, LivenessResult> = {};
-  let unplaced = 0;
-  for (const [value, result] of livenessResults) {
-    const match = matches.find(m => m.value === value);
-    record[match ? findingLocation(match) : `${result.findingId}#${++unplaced}`] = result;
-  }
-  return record;
+function livenessOfResults(
+  results: ReadonlyArray<{ credential: CredentialMatch }>,
+  livenessResults: Map<string, LivenessResult> | undefined,
+): FindingLiveness[] | undefined {
+  if (!livenessResults) return undefined;
+  const entries: FindingLiveness[] = [];
+  results.forEach(({ credential }, index) => {
+    const liveness = livenessResults.get(credential.value);
+    if (!liveness) return;
+    entries.push({
+      result: index,
+      filePath: credential.filePath,
+      line: credential.line,
+      envVar: credential.envVar,
+      ...liveness,
+    });
+  });
+  return entries.length > 0 ? entries : undefined;
 }
 
 /**
@@ -473,21 +490,23 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   if (options.dryRun) {
     if (isJson) {
+      const results: MigrationResult[] = matches.map(m => ({
+        credential: m,
+        stored: false,
+        replaced: false,
+        policyCreated: false,
+      }));
+      const livenessEntries = livenessOfResults(results, livenessResults);
       const report: ProtectReport = {
         targetDir,
         totalFound: matches.length,
         migrated: 0,
         failed: 0,
         skipped: matches.length,
-        results: matches.map(m => ({
-          credential: m,
-          stored: false,
-          replaced: false,
-          policyCreated: false,
-        })),
+        results,
         verificationPassed: false,
         durationMs: Date.now() - startTime,
-        ...(livenessResults ? { livenessResults: livenessByLocation(livenessResults, matches) } : {}),
+        ...(livenessEntries ? { livenessResults: livenessEntries } : {}),
         ...(keyFiles.length > 0 ? { keyFiles } : {}),
       };
       process.stdout.write(serializeReport(report) + '\n');
@@ -691,12 +710,6 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   // Report
   const durationMs = Date.now() - startTime;
-  // Convert liveness results map to plain object for JSON serialization
-  let livenessRecord: Record<string, LivenessResult> | undefined;
-  if (livenessResults && livenessResults.size > 0) {
-    livenessRecord = livenessByLocation(livenessResults, matches);
-  }
-
   const hasAdditionalFixes = additionalFixes.gitignoreFixed ||
     (additionalFixes.gitExclusionsAdded && additionalFixes.gitExclusionsAdded.length > 0) ||
     (additionalFixes.configsSigned && additionalFixes.configsSigned > 0);
@@ -713,7 +726,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
     // rotation). See #126.
     verificationPassed: verificationPassed && keyFiles.length === 0,
     durationMs,
-    livenessResults: livenessRecord,
+    livenessResults: livenessOfResults(results, livenessResults),
     aiToolsUpdated,
     ...(hasAdditionalFixes ? { additionalFixes } : {}),
     ...(scoreBefore !== undefined ? { scoreBefore } : {}),
@@ -1613,6 +1626,7 @@ export const _protectInternals = {
   renderRollbackLines,
   isInsideGitWorkTree,
   serializeReport,
+  livenessOfResults,
 };
 
 // --- Utilities ---
