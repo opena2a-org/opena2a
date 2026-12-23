@@ -72,6 +72,10 @@ export async function enrichFromRegistry(
     );
 
     for (const result of response.results) {
+      // A name the registry holds no record of still comes back as a result,
+      // with a level of 0 and the verdict "unknown". That is not a verdict on
+      // the package, so it is left out and the server stays without trust data.
+      if (result.found === false) continue;
       if (!result.packageType) continue;
       const key = `${result.name}:${result.packageType}`;
       enrichments.set(key, {

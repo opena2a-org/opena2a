@@ -61,7 +61,7 @@ const CONTRIBUTION_PREMISE = 'This is **separate** from the community-contributi
 /** The rest of the contribution sentence, and the usage telemetry sentence. */
 const FLOW_REST = ", and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.";
 /** The label `detect --registry` appends to the row of a server the Registry has a record of, as the docblock and the guide show it. */
-const TRUST_LABEL_EXAMPLE = 'Trust: 92/100 | 45 shared scans (unverified)';
+const TRUST_LABEL_EXAMPLE = 'Scanned (level 3 of 4), trust score 92 / 100 | 45 shared scans (unverified)';
 
 const README = 'packages/cli/README.md';
 const GUIDE = 'docs/use-cases/security-team.md';

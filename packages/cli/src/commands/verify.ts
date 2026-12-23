@@ -14,6 +14,15 @@ import { Spinner } from '../util/spinner.js';
 import { table } from '../util/format.js';
 import { validateRegistryUrl } from '../util/validate-registry-url.js';
 import { getVersion } from '../util/version.js';
+import {
+  describeTrustAnswer,
+  loadTrustWords,
+  paintTrust,
+  trustAdviceLine,
+  trustNextStep,
+  type TrustAnswerView,
+  type TrustWords,
+} from '../util/trust-answer.js';
 
 function clientUserAgent(): string {
   return `opena2a-cli/${getVersion()}`;
@@ -43,6 +52,21 @@ interface VerifyResult {
    */
   scoreMatchesInstalled: boolean | null;
   trustVerdict: string | null;
+  /**
+   * Whether the registry holds a record of the package: false when it answered
+   * and holds none, in which case no trust field is filled, since the level of
+   * 0 and the verdict "unknown" it sends for such a name are not a verdict on
+   * the package. Null when the lookup got no answer.
+   */
+  trustFound: boolean | null;
+  /** The registry's trust level, 0 to 4; null when its answer names none. */
+  trustLevel: number | null;
+  /** The level's name, as `check` prints it; null with a null level. */
+  trustLevelName: string | null;
+  /** False when the registry lists the package and never scanned it, so its score measures nothing; null without an answer. */
+  trustScanned: boolean | null;
+  /** The command that shows why, for a Blocked or Warning level; null for any other. */
+  trustNextStep: string | null;
   oracleVerdict: string | null;
   oracleSignatureValid: boolean | null;
   dependencyRiskCount: number | null;
@@ -171,6 +195,11 @@ export async function verify(options: VerifyOptions): Promise<number> {
         scannedVersion: r.scannedVersion,
         scoreMatchesInstalled: r.scoreMatchesInstalled,
         trustVerdict: r.trustVerdict,
+        trustFound: r.trustFound,
+        trustLevel: r.trustLevel,
+        trustLevelName: r.trustLevelName,
+        trustScanned: r.trustScanned,
+        trustNextStep: r.trustNextStep,
         oracleVerdict: r.oracleVerdict,
         oracleSignatureValid: r.oracleSignatureValid,
         dependencyRiskCount: r.dependencyRiskCount,
@@ -179,7 +208,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
     };
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
-    printResults(results, registryUrl);
+    printResults(results, registryUrl, await loadTrustWords());
   }
 
   const tampered = results.filter(r => r.registryStatus === 'tamper_detected');
@@ -190,6 +219,8 @@ export async function verify(options: VerifyOptions): Promise<number> {
 
 interface TrustProfile {
   trustScore: number;
+  /** The level in words, from the answer's `trustLevel` and `verdict`. */
+  answer: TrustAnswerView;
   scannedVersion: string | null;
   verdict: string;
   lastScannedAt: string | null;
@@ -201,7 +232,18 @@ interface OracleVerdict {
   signatureValid: boolean;
 }
 
-async function queryTrustProfile(registryUrl: string, name: string, type?: string): Promise<TrustProfile | null> {
+/** The registry answered and holds no record of the package. */
+const NOT_IN_REGISTRY = 'not-in-registry';
+
+/**
+ * The registry's record of a package, NOT_IN_REGISTRY when it answered and
+ * holds none, or null when the lookup got no answer.
+ */
+async function queryTrustProfile(
+  registryUrl: string,
+  name: string,
+  type?: string,
+): Promise<TrustProfile | typeof NOT_IN_REGISTRY | null> {
   try {
     const { RegistryClient } = await import('@opena2a/registry-client');
     const client = new RegistryClient({
@@ -209,11 +251,15 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
       userAgent: clientUserAgent(),
     });
     const data = await client.checkTrust(name, type);
+    // An answer for a name the registry has no record of carries a level of 0
+    // and the verdict "unknown". Neither is a finding about the package.
+    if (!data.found) return NOT_IN_REGISTRY;
     // The answer carries the version its score was computed for when the
     // registry has one; the client's type does not declare the field.
     const rawVersion = (data as { version?: unknown }).version;
     return {
       trustScore: data.trustScore ?? 0,
+      answer: describeTrustAnswer(await loadTrustWords(), data),
       scannedVersion: typeof rawVersion === 'string' && rawVersion !== '' && rawVersion !== PLACEHOLDER_VERSION
         ? rawVersion
         : null,
@@ -223,8 +269,9 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
         ? (data.dependencies.riskSummary.blocked + data.dependencies.riskSummary.warning)
         : 0,
     };
-  } catch {
-    return null;
+  } catch (err) {
+    // A 404 is an answer: the registry holds no record of the package.
+    return (err as { code?: unknown } | null)?.code === 'not_found' ? NOT_IN_REGISTRY : null;
   }
 }
 
@@ -264,6 +311,11 @@ async function verifyPackage(
     scannedVersion: null,
     scoreMatchesInstalled: null,
     trustVerdict: null,
+    trustFound: null,
+    trustLevel: null,
+    trustLevelName: null,
+    trustScanned: null,
+    trustNextStep: null,
     oracleVerdict: null,
     oracleSignatureValid: null,
     dependencyRiskCount: null,
@@ -327,10 +379,12 @@ async function verifyPackage(
   // ai_tool as mcp_server, and asking for the wrong type finds no record. Let
   // the registry resolve a scoped name to whatever type it has on record.
   const type = packageName.startsWith('@') ? undefined : 'ai_tool';
-  const [trustProfile, oracle] = await Promise.all([
+  const [trustLookup, oracle] = await Promise.all([
     queryTrustProfile(registryUrl, packageName, type),
     queryOracleVerdict(registryUrl, packageName),
   ]);
+  // With no record there is no profile: every trust field stays null.
+  const trustProfile = trustLookup === NOT_IN_REGISTRY ? null : trustLookup;
 
   const trustScore = trustProfile?.trustScore ?? null;
   const scannedVersion = trustProfile?.scannedVersion ?? null;
@@ -345,6 +399,11 @@ async function verifyPackage(
       ? null
       : scannedVersion === pkgVersion,
     trustVerdict: trustProfile?.verdict ?? null,
+    trustFound: trustLookup === null ? null : trustLookup !== NOT_IN_REGISTRY,
+    trustLevel: trustProfile?.answer.level ?? null,
+    trustLevelName: trustProfile?.answer.levelName ?? null,
+    trustScanned: trustProfile ? trustProfile.answer.scanned : null,
+    trustNextStep: trustProfile?.answer.needsAction ? trustNextStep(packageName) : null,
     oracleVerdict: oracle?.verdict ?? null,
     oracleSignatureValid: oracle?.signatureValid ?? null,
     dependencyRiskCount: trustProfile?.dependencyRiskCount ?? null,
@@ -391,7 +450,7 @@ export function scoreVersionNote(r: Pick<VerifyResult, 'version' | 'scannedVersi
   return dim(`(scanned ${r.scannedVersion})`);
 }
 
-function printResults(results: VerifyResult[], registryUrl: string): void {
+function printResults(results: VerifyResult[], registryUrl: string, words: TrustWords): void {
   // Detailed per-package output
   for (const r of results) {
     if (r.registryStatus === 'not_installed') {
@@ -415,7 +474,23 @@ function printResults(results: VerifyResult[], registryUrl: string): void {
     process.stdout.write(`  ${dim('Version')}          ${r.version}\n`);
     process.stdout.write(`  ${dim('Hash Check')}       ${statusLabel} ${dim('(SHA-256 ' + hashDisplay + ')')}\n`);
 
-    if (r.trustScore !== null) {
+    // The level in words, before any number: its name beside its position
+    // on the scale, and under a Blocked or Warning one the command to run.
+    // A package the registry has no record of reads as that, never as a level.
+    const answer = r.trustFound === false
+      ? describeTrustAnswer(words, { found: false })
+      : r.trustVerdict !== null || r.trustLevel !== null
+        ? describeTrustAnswer(words, { trustLevel: r.trustLevel, verdict: r.trustVerdict })
+        : null;
+    if (answer !== null && (answer.level !== null || !answer.inRegistry)) {
+      process.stdout.write(`  ${dim('Trust Level')}      ${paintTrust(answer.tone, answer.label)}\n`);
+      const advice = trustAdviceLine(answer, r.packageName);
+      if (advice !== null) {
+        process.stdout.write(`                   ${paintTrust(answer.tone, advice)}\n`);
+      }
+    }
+    // A package the registry lists and never scanned has no score: its 0 measures nothing.
+    if (r.trustScore !== null && answer?.scanned !== false) {
       // API returns 0-1 scale; display as 0-100
       const displayScore = r.trustScore <= 1 ? Math.round(r.trustScore * 100) : Math.round(r.trustScore);
       const scoreColor = displayScore >= 80 ? green : displayScore >= 60 ? yellow : red;
@@ -425,6 +500,7 @@ function printResults(results: VerifyResult[], registryUrl: string): void {
       const verdictColor = r.trustVerdict === 'trusted' ? green
         : r.trustVerdict === 'caution' ? yellow
         : r.trustVerdict === 'untrusted' ? red
+        : answer !== null && answer.level !== null ? (text: string) => paintTrust(answer.tone, text)
         : dim;
       process.stdout.write(`  ${dim('Trust Verdict')}    ${verdictColor(r.trustVerdict)}\n`);
     }

@@ -368,3 +368,215 @@ describe('verify does not guess a scoped package is an MCP server', () => {
     expect(lines).toContain('Dependencies     1 risk');
   });
 });
+
+// The level was a bare score: a blocked package read `5 / 100` and a dim
+// verdict, and a package the registry lists and never scanned read
+// `0 / 100` in red, the colour of a bad result.
+describe('verify puts the trust level in words', () => {
+  const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
+
+  function registry(trustAnswer: Record<string, unknown>): void {
+    mockFetch.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/api/v1/trust/query') && u.includes('includeProfile')) {
+        return { ok: true, status: 200, json: async () => trustAnswer, text: async () => '' };
+      }
+      if (u.includes('/api/v1/trust/query')) {
+        return { ok: true, status: 200, json: async () => ({ contentVerification: { status: 'verified' } }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+    });
+  }
+
+  async function run(format?: 'json'): Promise<string> {
+    vi.spyOn(_internals, 'resolvePackagePath').mockReturnValue({ mainFile: __filename, version: '0.7.2' });
+    const { output } = await captureStdout(() => verify({
+      packageName: 'hackmyagent',
+      registryUrl: 'https://test-registry.example.com',
+      ci: true,
+      format,
+    }));
+    return output.replace(STRIP_ANSI, '');
+  }
+
+  const lines = (output: string): string[] => output.split('\n').map(l => l.trim());
+  const base = { packageId: '11111111-1111-1111-1111-111111111111', name: 'hackmyagent', version: '0.7.2' };
+
+  it('shows the word Blocked beside the level, and under it the command to run next', async () => {
+    registry({ ...base, trustScore: 0.05, trustLevel: 0, verdict: 'blocked' });
+    const out = lines(await run());
+    const row = out.indexOf('Trust Level      Blocked (level 0 of 4)');
+
+    expect(row).toBeGreaterThan(-1);
+    expect(out[row + 1]).toBe('Blocked by registry. Next: opena2a check hackmyagent');
+    expect(out).toContain('Trust Score      5 / 100 (scanned 0.7.2)');
+  });
+
+  it('shows the word Warning beside the level, and under it the command to run next', async () => {
+    registry({ ...base, trustScore: 0.41, trustLevel: 1, verdict: 'warning' });
+    const out = lines(await run());
+    const row = out.indexOf('Trust Level      Warning (level 1 of 4)');
+
+    expect(row).toBeGreaterThan(-1);
+    expect(out[row + 1]).toBe('Warning — review before installing. Next: opena2a check hackmyagent');
+  });
+
+  it('prints "not scanned" and no "0 / 100" for a listed, never-scanned package', async () => {
+    registry({ ...base, version: '0.0.0-discovered', trustScore: 0, trustLevel: 2, verdict: 'listed', scanStatus: '' });
+    const output = await run();
+
+    expect(lines(output)).toContain('Trust Level      not scanned (Listed, level 2 of 4)');
+    expect(output).not.toContain('0 / 100');
+    expect(output).not.toContain('Trust Score');
+    expect(output).not.toContain('Next: opena2a check');
+  });
+
+  it('shows a scanned package with its level beside its score, and no next step', async () => {
+    registry({ ...base, trustScore: 0.85, trustLevel: 3, verdict: 'passed' });
+    const out = lines(await run());
+
+    expect(out).toContain('Trust Level      Scanned (level 3 of 4)');
+    expect(out).toContain('Trust Score      85 / 100 (scanned 0.7.2)');
+    expect(out.join('\n')).not.toContain('Next: opena2a check');
+  });
+
+  it('carries the level, its name and the next step in JSON, beside the fields it had', async () => {
+    registry({ ...base, trustScore: 0.05, trustLevel: 0, verdict: 'blocked' });
+    const blocked = JSON.parse(await run('json')).packages[0];
+    expect(blocked).toMatchObject({
+      trustScore: 0.05,
+      trustVerdict: 'blocked',
+      trustLevel: 0,
+      trustFound: true,
+      trustLevelName: 'Blocked',
+      trustScanned: true,
+      trustNextStep: 'opena2a check hackmyagent',
+    });
+
+    registry({ ...base, trustScore: 0, trustLevel: 2, verdict: 'listed' });
+    const listed = JSON.parse(await run('json')).packages[0];
+    expect(listed).toMatchObject({
+      trustScore: 0,
+      trustFound: true,
+      trustLevel: 2,
+      trustLevelName: 'Listed',
+      trustScanned: false,
+      trustNextStep: null,
+    });
+  });
+
+  // For a name it has no record of, the registry answers 200 with the
+  // all-zero packageId (or none), level 0 and the verdict "unknown", and the
+  // client marks the answer `found: false`. That 0 is the absence of a record.
+  // Worded as a level it read "Blocked (level 0 of 4)" in red with "Blocked by
+  // registry" under it: a verdict the registry never gave.
+  describe('for a package the registry has no record of', () => {
+    const NULL_UUID = '00000000-0000-0000-0000-000000000000';
+    const noRecord = { name: 'hackmyagent', trustLevel: 0, trustScore: 0, verdict: 'unknown' };
+    const answers: [string, Record<string, unknown>][] = [
+      ['the all-zero packageId', { ...noRecord, packageId: NULL_UUID }],
+      ['no packageId', noRecord],
+      ['a null packageId', { ...noRecord, packageId: null }],
+    ];
+
+    it.each(answers)('reads "not in registry" in text, never Blocked, for an answer with %s', async (_what, answer) => {
+      registry(answer);
+      const output = await run();
+
+      expect(lines(output)).toContain('Trust Level      not in registry');
+      expect(output).not.toContain('Blocked');
+      expect(output).not.toContain('level 0 of 4');
+      expect(output).not.toContain('Next: opena2a check');
+      // No record means no score, verdict or dependency count to show.
+      expect(output).not.toContain('0 / 100');
+      expect(output).not.toContain('Trust Score');
+      expect(output).not.toContain('Trust Verdict');
+      expect(output).not.toContain('Dependencies');
+    });
+
+    it.each(answers)('carries no level, name, score or next step in JSON for an answer with %s', async (_what, answer) => {
+      registry(answer);
+      const pkg = JSON.parse(await run('json')).packages[0];
+
+      expect(pkg).toMatchObject({
+        trustFound: false,
+        trustLevel: null,
+        trustLevelName: null,
+        trustScanned: null,
+        trustNextStep: null,
+        trustScore: null,
+        trustVerdict: null,
+        scannedVersion: null,
+        dependencyRiskCount: null,
+        lastScannedAt: null,
+      });
+      expect(JSON.stringify(pkg)).not.toContain('Blocked');
+    });
+
+    it('is not painted in the red of a bad result on a terminal', async () => {
+      const stdout = process.stdout as { isTTY?: boolean };
+      const savedTty = stdout.isTTY;
+      const savedNoColor = process.env.NO_COLOR;
+      stdout.isTTY = true;
+      delete process.env.NO_COLOR;
+      vi.resetModules();
+      try {
+        const fresh = await import('../../src/commands/verify.js');
+        registry({ ...noRecord, packageId: NULL_UUID });
+        vi.spyOn(fresh._internals, 'resolvePackagePath').mockReturnValue({ mainFile: __filename, version: '0.7.2' });
+        const { output } = await captureStdout(() => fresh.verify({
+          packageName: 'hackmyagent',
+          registryUrl: 'https://test-registry.example.com',
+          ci: true,
+        }));
+        const row = output.split('\n').find(l => l.includes('not in registry')) ?? '';
+
+        expect(row).toContain('\x1b[2mnot in registry\x1b[22m');
+        expect(row).not.toContain('\x1b[31m');
+      } finally {
+        stdout.isTTY = savedTty;
+        if (savedNoColor === undefined) delete process.env.NO_COLOR;
+        else process.env.NO_COLOR = savedNoColor;
+        vi.resetModules();
+      }
+    });
+
+    it('reads a 404 from the registry the same way', async () => {
+      mockFetch.mockImplementation(async (url: string) => {
+        const u = String(url);
+        if (u.includes('/api/v1/trust/query') && u.includes('includeProfile')) {
+          return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+        }
+        if (u.includes('/api/v1/trust/query')) {
+          return { ok: true, status: 200, json: async () => ({}) };
+        }
+        return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+      });
+      const output = await run();
+      expect(lines(output)).toContain('Trust Level      not in registry');
+      expect(output).not.toContain('Blocked');
+
+      const pkg = JSON.parse(await run('json')).packages[0];
+      expect(pkg).toMatchObject({ trustFound: false, trustLevel: null, trustLevelName: null, trustScore: null });
+    });
+
+    it('says nothing about the registry holding a record when the lookup got no answer', async () => {
+      mockFetch.mockImplementation(async (url: string) => {
+        const u = String(url);
+        if (u.includes('/api/v1/trust/query') && u.includes('includeProfile')) {
+          return { ok: false, status: 503, json: async () => ({}), text: async () => '' };
+        }
+        if (u.includes('/api/v1/trust/query')) {
+          return { ok: true, status: 200, json: async () => ({}) };
+        }
+        return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+      });
+      const output = await run();
+      expect(output).not.toContain('not in registry');
+      expect(output).not.toContain('Trust Level');
+
+      const pkg = JSON.parse(await run('json')).packages[0];
+      expect(pkg).toMatchObject({ trustFound: null, trustLevel: null, trustLevelName: null, trustScore: null });
+    });
+  });
+});

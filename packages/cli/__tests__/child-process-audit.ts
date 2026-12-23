@@ -434,4 +434,11 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited to exit before the next, asynchronous so the in-process registry stub ' +
       'keeps answering while it runs',
   },
+  'commands/trust-answer-help.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js [detect | mcp audit | mcp verify | verify | check] --help) ' +
+      'in a scratch HOME and cwd, one at a time',
+  },
 };

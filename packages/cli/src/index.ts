@@ -20,6 +20,7 @@ import { printFooter } from './util/footer.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
+import { TRUST_NEXT_STEP_HELP } from './util/trust-answer.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
@@ -968,6 +969,10 @@ whether that hash matches its record. "no data" means the registry returned
 neither a match nor a mismatch; it is not a pass. The trust score line names
 the version the registry scored; when that is not the installed version, or
 the registry does not say, the line says the score may not apply to it.
+The trust level is the level's name beside its number, 0 to 4; a package the
+registry lists and never scanned reads "not scanned" and gets no score, and
+one it has no record of reads "not in registry" and gets no level.
+${TRUST_NEXT_STEP_HELP}
 
 Without --package it checks hackmyagent, secretless-ai and ai-trust; each is
 installed with opena2a-cli. opena2a-cli is not in that list; check it with
@@ -1132,7 +1137,11 @@ Auth: set OPENA2A_INTERNAL_API_KEY or INTERNAL_API_KEY (the key is never printed
 Output formats:
   --format text   Audit summary (default)
   --format json   Result on stdout
-  Any other --format value, sarif included, exits 2.`)
+  Any other --format value, sarif included, exits 2.
+
+With --registry, each MCP server the Registry has a record of is shown with
+its trust level: the level's name beside its number, 0 to 4.
+${TRUST_NEXT_STEP_HELP}`)
     .action(async (directory: string | undefined, opts) => {
       const { detect } = await import('./commands/detect.js');
       const globalOpts = program.opts();

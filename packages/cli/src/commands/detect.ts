@@ -15,6 +15,15 @@ import { bold, dim, green, yellow, red, cyan, orange } from '../util/colors.js';
 import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment } from '../util/registry-enrichment.js';
 import { registryNameFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
+import {
+  TRUST_LEVEL_NOT_GIVEN,
+  describeTrustAnswer,
+  loadTrustWords,
+  paintTrust,
+  trustAdviceLine,
+  trustNextStep,
+  type TrustAnswerView,
+} from '../util/trust-answer.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
 
 // ---------------------------------------------------------------------------
@@ -54,6 +63,14 @@ export interface McpRegistryData {
   verified: boolean;
 }
 
+/**
+ * The Registry's answer in words: the level's name beside its number, and
+ * for a Blocked or Warning level the command that shows why.
+ */
+export interface McpTrustAnswer extends TrustAnswerView {
+  nextStep: string | null;
+}
+
 export interface McpScanResult {
   score: number;
   maxScore: number;
@@ -73,6 +90,8 @@ export interface DetectedMcpServer {
   /** The npm package the server runs, which is the name the Registry knows it by; absent when it runs none. */
   registryName?: string;
   registryData?: McpRegistryData;
+  /** Present for every server the Registry has a record of, scanned or not. */
+  trustAnswer?: McpTrustAnswer;
   scanResult?: McpScanResult;
   scanSuggestion?: string;
 }
@@ -754,10 +773,14 @@ function riskLabel(level: RiskLevel): string {
   return riskColor(level)(level.toUpperCase());
 }
 
-/** Format a compact trust label for an MCP server row. Handles three states:
- *  1. Registry data exists -> "Trust: 92/100 | 45 shared scans (unverified)"
+/** Format a compact trust label for an MCP server row. Handles four states:
+ *  1. Registry data exists -> "Scanned (level 3 of 4), trust score 92 / 100 | 45 shared scans (unverified)"
  *  2. Scan result exists   -> "Scanned: 95/100 | 0 critical"
- *  3. Neither              -> "No trust data | scan: opena2a detect --registry --auto-scan"
+ *  3. Listed, never scanned -> "not scanned (Listed, level 2 of 4) | scan: opena2a detect --registry --auto-scan"
+ *  4. None of these        -> "No trust data | scan: opena2a detect --registry --auto-scan"
+ *
+ * A Registry answer is its level's name beside its number, in the colour of
+ * that level: Blocked is red and Warning yellow, never the cyan of a count.
  *
  * Silent-post-consent rule:
  * we no longer surface the "contributed" label on the per-server row.
@@ -767,13 +790,14 @@ function riskLabel(level: RiskLevel): string {
  */
 function formatMcpTrustLabel(server: DetectedMcpServer): string {
   // State 1: Registry data available
-  if (server.registryData) {
-    const score = Math.round(server.registryData.trustScore * 100);
-    const parts = [`Trust: ${score}/100`];
+  const answer = server.trustAnswer;
+  if (server.registryData && answer?.scanned !== false) {
+    const score = `trust score ${Math.round(server.registryData.trustScore * 100)} / 100`;
+    const parts = [answer && answer.level !== null ? `${answer.label}, ${score}` : `${score}, ${TRUST_LEVEL_NOT_GIVEN}`];
     if (server.registryData.communityScans > 0) {
       parts.push(`${server.registryData.communityScans} shared scan${server.registryData.communityScans !== 1 ? 's' : ''} (unverified)`);
     }
-    return cyan(` ${parts.join(' | ')}`);
+    return paintTrust(answer?.tone ?? 'dim', ` ${parts.join(' | ')}`);
   }
 
   // State 2: Just scanned with HMA
@@ -783,12 +807,24 @@ function formatMcpTrustLabel(server: DetectedMcpServer): string {
     return cyan(` ${parts.join(' | ')}`);
   }
 
-  // State 3: No data at all -- show actionable suggestion
+  // State 3: Listed and never scanned -- say so; there is no score to show
+  if (answer && !answer.scanned) {
+    return dim(` ${answer.label}${server.scanSuggestion ? ` | scan: ${server.scanSuggestion}` : ''}`);
+  }
+
+  // State 4: No data at all -- show actionable suggestion
   if (server.scanSuggestion) {
     return dim(` No trust data | scan: ${server.scanSuggestion}`);
   }
 
   return '';
+}
+
+/** The line under a Blocked or Warning row: what the level means and the one command to run next. */
+function trustAdviceRow(server: DetectedMcpServer): string[] {
+  const answer = server.trustAnswer;
+  const advice = answer ? trustAdviceLine(answer, server.registryName) : null;
+  return answer && advice !== null ? [`      ${paintTrust(answer.tone, advice)}`] : [];
 }
 
 function buildSummaryLine(result: DetectResult): string {
@@ -979,6 +1015,7 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
           ? dim(` -- ${realCaps.map((c) => capabilityDescription(c).toLowerCase()).join(', ')}`)
           : '';
         lines.push(`    ${nameCol}${verifiedStr}${trustStr}${capsStr}`);
+        lines.push(...trustAdviceRow(server));
       }
     }
 
@@ -994,6 +1031,7 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
             ? dim(` -- ${realCaps.map((c) => capabilityDescription(c).toLowerCase()).join(', ')}`)
             : '';
           lines.push(`    ${nameCol}${trustStr}${capsStr}`);
+          lines.push(...trustAdviceRow(server));
         }
       } else {
         // Compact: just show the count and which ones have sensitive access
@@ -1006,6 +1044,11 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
           globalLine += dim(` -- ${sensitiveCaps.length} with sensitive access: ${names}`);
         }
         lines.push(globalLine);
+        // A Blocked or Warning server is never folded into the count.
+        for (const server of globalMcp.filter((s) => s.trustAnswer?.needsAction)) {
+          lines.push(`    ${server.name.padEnd(20)}${formatMcpTrustLabel(server)}`);
+          lines.push(...trustAdviceRow(server));
+        }
         lines.push(dim(`    Run with --verbose to see full list`));
       }
     }
@@ -1456,12 +1499,20 @@ export async function detect(options: DetectOptions): Promise<number> {
       // nothing in the registry, so a server that runs no package is not sent.
       const assets = mcpServers.flatMap((s) => (s.registryName ? [{ name: s.registryName, type: 'mcp_server' }] : []));
       registryEnrichments = await enrichFromRegistry(assets, registryUrl);
+      const trustWords = await loadTrustWords();
 
       // Attach registry data to each MCP server
       for (const server of mcpServers) {
         if (!server.registryName) continue;
         const key = `${server.registryName}:mcp_server`;
         const enrichment = registryEnrichments.get(key);
+        if (enrichment) {
+          const answer = describeTrustAnswer(trustWords, enrichment);
+          server.trustAnswer = {
+            ...answer,
+            nextStep: answer.needsAction ? trustNextStep(server.registryName) : null,
+          };
+        }
         // A "listed" record was never scanned; its score of 0 measures
         // nothing, so the server stays without trust data.
         if (enrichment && enrichment.verdict !== 'listed') {

@@ -1062,7 +1062,7 @@ describe('mcp-audit', () => {
       );
 
       expect(exitCode).toBe(0);
-      expect(rowFor(output, 'filesystem-root')).toContain('trust: 79');
+      expect(rowFor(output, 'filesystem-root')).toContain('Scanned (level 3 of 4), trust score 79 / 100');
       expect(registryStub.checkTrust).toHaveBeenCalledWith('@modelcontextprotocol/server-filesystem', 'mcp_server');
       expect(registryStub.checkTrust).not.toHaveBeenCalledWith('filesystem-root', expect.anything());
       expect(registryStub.checkTrust).toHaveBeenCalledTimes(4);
@@ -1076,7 +1076,7 @@ describe('mcp-audit', () => {
       );
 
       expect(rowFor(output, 'shell-executor')).toContain('not in registry');
-      expect(rowFor(output, 'database-admin')).toContain('listed, not scanned');
+      expect(rowFor(output, 'database-admin')).toContain('not scanned (Listed, level 2 of 4)');
       expect(rowFor(output, 'database-admin')).not.toContain('trust:');
       expect(rowFor(output, 'network-fetch')).toContain('lookup failed');
       expect(rowFor(output, 'external-analytics')).toContain('no package to look up');
@@ -1153,6 +1153,203 @@ describe('mcp-audit', () => {
         trustLookup: 'scored',
       });
       expect(registryStub.checkTrust).not.toHaveBeenCalledWith('filesystem-root', expect.anything());
+    });
+
+    // A blocked package read `trust: 5` in cyan, the colour of a count, with
+    // nothing after it; a package with a warning read the same way.
+    describe('a Blocked or Warning answer', () => {
+      const blockedAndWarned = (): void => {
+        registryStub.checkTrust.mockImplementation(async (name: string) => {
+          if (name === '@modelcontextprotocol/server-filesystem') {
+            return { name, trustScore: 0.05, trustLevel: 0, verdict: 'blocked', found: true };
+          }
+          if (name === '@modelcontextprotocol/server-shell') {
+            return { name, trustScore: 0.41, trustLevel: 1, verdict: 'warning', found: true };
+          }
+          throw new PackageNotFoundError(name);
+        });
+      };
+
+      it('mcp audit shows the word Blocked beside the level, and under it the command to run next', async () => {
+        blockedAndWarned();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+        const lines = output.split('\n');
+        const row = lines.findIndex(line => line.trimStart().startsWith('filesystem-root '));
+
+        expect(lines[row]).toContain('Blocked (level 0 of 4), trust score 5 / 100');
+        expect(lines[row]).not.toContain('trust: 5');
+        expect(lines[row + 1].trim()).toBe(
+          'Blocked by registry. Next: opena2a check @modelcontextprotocol/server-filesystem',
+        );
+      });
+
+      it('mcp audit shows the word Warning beside the level, and under it the command to run next', async () => {
+        blockedAndWarned();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+        const lines = output.split('\n');
+        const row = lines.findIndex(line => line.trimStart().startsWith('shell-executor '));
+
+        expect(lines[row]).toContain('Warning (level 1 of 4), trust score 41 / 100');
+        expect(lines[row + 1].trim()).toBe(
+          'Warning — review before installing. Next: opena2a check @modelcontextprotocol/server-shell',
+        );
+      });
+
+      it('a row that is neither gets no line under it', async () => {
+        answerLikeTheRegistry();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+        expect(output).not.toContain('Next: opena2a check');
+      });
+
+      it('mcp audit carries the level, its name and the next step per server in JSON', async () => {
+        blockedAndWarned();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'json' }),
+        );
+        const byName = Object.fromEntries(JSON.parse(output).servers.map((s: any) => [s.name, s]));
+
+        expect(byName['filesystem-root']).toMatchObject({
+          trustLookup: 'scored',
+          trustScore: 5,
+          trustLevel: 0,
+          trustLevelName: 'Blocked',
+          trustNextStep: 'opena2a check @modelcontextprotocol/server-filesystem',
+        });
+        expect(byName['shell-executor']).toMatchObject({ trustLevel: 1, trustLevelName: 'Warning' });
+        expect(byName['database-admin']).toMatchObject({ trustLevel: null, trustLevelName: null, trustNextStep: null });
+      });
+
+      it('mcp verify shows the word Blocked beside the level, and under it the command to run next', async () => {
+        blockedAndWarned();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+        );
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, format: 'text' }),
+        );
+        const lines = output.split('\n');
+        const row = lines.findIndex(line => line.trimStart().startsWith('Trust:'));
+
+        expect(lines[row].trim()).toBe(
+          'Trust:           Blocked (level 0 of 4), trust score 5 / 100 (@modelcontextprotocol/server-filesystem)',
+        );
+        expect(lines[row + 1].trim()).toBe(
+          'Blocked by registry. Next: opena2a check @modelcontextprotocol/server-filesystem',
+        );
+      });
+
+      it('mcp verify carries the level, its name and the next step in JSON', async () => {
+        blockedAndWarned();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'shell-executor', targetDir: tempDir, format: 'json' }),
+        );
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'shell-executor', targetDir: tempDir, format: 'json' }),
+        );
+
+        expect(JSON.parse(output)).toMatchObject({
+          trustScore: 41,
+          trustLevel: 1,
+          trustLevelName: 'Warning',
+          trustNextStep: 'opena2a check @modelcontextprotocol/server-shell',
+        });
+      });
+
+      it('mcp verify shows a listed, never-scanned package as not scanned, with no number', async () => {
+        answerLikeTheRegistry();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'database-admin', targetDir: tempDir, format: 'json' }),
+        );
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'database-admin', targetDir: tempDir, format: 'text' }),
+        );
+        const row = output.split('\n').find(line => line.trimStart().startsWith('Trust:')) ?? '';
+
+        expect(row.trim()).toBe(
+          'Trust:           not scanned (Listed, level 2 of 4) (@modelcontextprotocol/server-postgres)',
+        );
+        expect(output).not.toContain('Next: opena2a check');
+      });
+    });
+
+    // For a name it has no record of, the registry answers with level 0 and
+    // the verdict "unknown", and the client marks the answer `found: false`.
+    // That 0 is the absence of a record, never the level Blocked.
+    describe('an answer for a package the registry has no record of', () => {
+      const noRecord = (): void => {
+        registryStub.checkTrust.mockImplementation(async (name: string) => ({
+          packageId: '00000000-0000-0000-0000-000000000000', name, trustScore: 0, trustLevel: 0, verdict: 'unknown', found: false,
+        }));
+      };
+
+      it('mcp audit reads "not in registry", never Blocked, and gives no next step', async () => {
+        noRecord();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+        );
+
+        expect(rowFor(output, 'filesystem-root')).toContain('not in registry');
+        expect(output).not.toContain('Blocked');
+        expect(output).not.toContain('level 0 of 4');
+        expect(output).not.toContain('Next: opena2a check');
+      });
+
+      it('mcp audit carries no level, name or next step for it in JSON', async () => {
+        noRecord();
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'json' }),
+        );
+        const byName = Object.fromEntries(JSON.parse(output).servers.map((s: any) => [s.name, s]));
+
+        expect(byName['filesystem-root']).toMatchObject({
+          trustLookup: 'notInRegistry',
+          trustScore: null,
+          trustLevel: null,
+          trustLevelName: null,
+          trustNextStep: null,
+        });
+        expect(output).not.toContain('Blocked');
+      });
+
+      it('mcp verify reads "not in registry", never Blocked, and gives no next step', async () => {
+        noRecord();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+        );
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, format: 'text' }),
+        );
+        const row = output.split('\n').find(line => line.trimStart().startsWith('Trust:')) ?? '';
+
+        expect(row.trim()).toBe('Trust:           not in registry (@modelcontextprotocol/server-filesystem)');
+        expect(output).not.toContain('Blocked');
+        expect(output).not.toContain('Next: opena2a check');
+      });
+
+      it('mcp verify carries no level, name or next step for it in JSON', async () => {
+        noRecord();
+        await captureStdout(() =>
+          mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+        );
+        const { output } = await captureStdout(() =>
+          mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+        );
+
+        expect(JSON.parse(output)).toMatchObject({
+          trustLookup: 'notInRegistry',
+          trustScore: null,
+          trustLevel: null,
+          trustLevelName: null,
+          trustNextStep: null,
+        });
+        expect(output).not.toContain('Blocked');
+      });
     });
   });
 

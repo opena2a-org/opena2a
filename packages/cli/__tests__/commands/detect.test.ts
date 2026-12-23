@@ -509,6 +509,150 @@ describe('detect command', () => {
     }
   });
 
+  // A blocked package read `Trust: 5/100` in cyan, the colour of a count,
+  // and a machine-wide one was folded into "Machine-wide (n)" unseen.
+  describe('--registry puts a trust answer in words', () => {
+    let savedHome: string | undefined;
+    const record = (name: string, trustScore: number, trustLevel: number, verdict: string) => [
+      `${name}:mcp_server`,
+      { name, packageType: 'mcp_server', trustScore, trustLevel, verdict, communityScans: 0, verified: false, scanStatus: '' },
+    ] as const;
+    const servers = {
+      mcpServers: {
+        'filesystem-root': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/'] },
+        'shell-executor': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-shell'] },
+        'database-admin': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres'] },
+        'network-fetch': { command: 'npx', args: ['-y', '@modelcontextprotocol/server-fetch'] },
+      },
+    };
+
+    beforeEach(() => {
+      savedHome = process.env.HOME;
+      process.env.HOME = path.join(tempDir, 'home');
+      registryEnrichment.enrichFromRegistry.mockResolvedValue(new Map([
+        record('@modelcontextprotocol/server-filesystem', 0.05, 0, 'blocked'),
+        record('@modelcontextprotocol/server-shell', 0.41, 1, 'warning'),
+        record('@modelcontextprotocol/server-postgres', 0, 2, 'listed'),
+        record('@modelcontextprotocol/server-fetch', 0.92, 3, 'passed'),
+      ]));
+    });
+
+    afterEach(() => {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+    });
+
+    async function textLines(verbose = false): Promise<string[]> {
+      const { output } = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'text', ci: true, registry: true, verbose })
+      );
+      return output.split('\n');
+    }
+
+    const rowOf = (lines: string[], server: string): number =>
+      lines.findIndex((line) => line.trimStart().startsWith(`${server} `));
+
+    it('shows the word Blocked beside the level, and under it the command to run next', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = rowOf(lines, 'filesystem-root');
+
+      expect(lines[row]).toContain('Blocked (level 0 of 4), trust score 5 / 100');
+      expect(lines[row]).not.toContain('Trust: 5/100');
+      expect(lines[row + 1].trim()).toBe(
+        'Blocked by registry. Next: opena2a check @modelcontextprotocol/server-filesystem'
+      );
+    });
+
+    it('shows the word Warning beside the level, and under it the command to run next', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = rowOf(lines, 'shell-executor');
+
+      expect(lines[row]).toContain('Warning (level 1 of 4), trust score 41 / 100');
+      expect(lines[row + 1].trim()).toBe(
+        'Warning — review before installing. Next: opena2a check @modelcontextprotocol/server-shell'
+      );
+    });
+
+    it('shows a listed, never-scanned package as not scanned, with no score', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = lines[rowOf(lines, 'database-admin')];
+
+      expect(row).toContain('not scanned (Listed, level 2 of 4)');
+      expect(row).not.toMatch(/\b0 ?\/ ?100\b/);
+      expect(lines[rowOf(lines, 'database-admin') + 1]).not.toContain('Next: opena2a check');
+    });
+
+    it('shows a scanned package with its level, and no line under it', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = rowOf(lines, 'network-fetch');
+
+      expect(lines[row]).toContain('Scanned (level 3 of 4), trust score 92 / 100');
+      expect(lines[row + 1]).not.toContain('Next: opena2a check');
+    });
+
+    it('names a Blocked machine-wide server when the machine-wide list is folded into a count', async () => {
+      fs.mkdirSync(path.join(tempDir, 'home', '.cursor'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, 'home', '.cursor', 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = rowOf(lines, 'filesystem-root');
+
+      expect(lines.some((line) => line.includes('Machine-wide (4)'))).toBe(true);
+      expect(lines[row]).toContain('Blocked (level 0 of 4), trust score 5 / 100');
+      expect(lines[row + 1].trim()).toBe(
+        'Blocked by registry. Next: opena2a check @modelcontextprotocol/server-filesystem'
+      );
+      // A scanned server stays in the count.
+      expect(rowOf(lines, 'network-fetch')).toBe(-1);
+    });
+
+    // The registry answers a name it has no record of with level 0 and the
+    // verdict "unknown"; enrichFromRegistry leaves that result out (its own
+    // test pins that), so the server has no record here.
+    it('shows a server whose package the registry has no record of as having no trust data, never as Blocked', async () => {
+      registryEnrichment.enrichFromRegistry.mockResolvedValue(new Map([
+        record('@modelcontextprotocol/server-fetch', 0.92, 3, 'passed'),
+      ]));
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const lines = await textLines();
+      const row = rowOf(lines, 'filesystem-root');
+
+      expect(lines[row]).toContain('No trust data');
+      expect(lines.join('\n')).not.toContain('Blocked');
+      expect(lines.join('\n')).not.toContain('Next: opena2a check');
+
+      const { output } = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'json', ci: true, registry: true })
+      );
+      const byName = Object.fromEntries(JSON.parse(output).mcpServers.map((s: any) => [s.name, s]));
+      expect(byName['filesystem-root'].trustAnswer).toBeUndefined();
+      expect(byName['filesystem-root'].registryData).toBeUndefined();
+      expect(byName['network-fetch'].trustAnswer).toMatchObject({ inRegistry: true, level: 3 });
+    });
+
+    it('carries the answer in words per server in JSON, beside the fields it had', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify(servers));
+      const { output } = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'json', ci: true, registry: true })
+      );
+      const byName = Object.fromEntries(JSON.parse(output).mcpServers.map((s: any) => [s.name, s]));
+
+      expect(byName['filesystem-root'].registryData).toMatchObject({ trustScore: 0.05, trustLevel: 0, verdict: 'blocked' });
+      expect(byName['filesystem-root'].trustAnswer).toMatchObject({
+        level: 0,
+        levelName: 'Blocked',
+        tone: 'critical',
+        nextStep: 'opena2a check @modelcontextprotocol/server-filesystem',
+      });
+      expect(byName['shell-executor'].trustAnswer).toMatchObject({ level: 1, levelName: 'Warning', tone: 'warning' });
+      expect(byName['database-admin'].registryData).toBeUndefined();
+      expect(byName['database-admin'].trustAnswer).toMatchObject({ level: 2, levelName: 'Listed', scanned: false, tone: 'dim', nextStep: null });
+    });
+  });
+
   it('includes MCP servers from project-local config in JSON', async () => {
     fs.writeFileSync(
       path.join(tempDir, 'mcp.json'),
@@ -1183,6 +1327,37 @@ describe('generateDetectHtml', () => {
     // The governance score is rendered by JS from the embedded JSON data
     // Verify the JSON data contains the score
     expect(html).toContain('"governanceScore":42');
+  });
+
+  it('gives the trust badge the level name the terminal shows, in the colour of that level', () => {
+    const html = generateDetectHtml(mockDetectResult({
+      mcpServers: [{
+        name: 'filesystem-root',
+        transport: 'stdio',
+        source: 'mcp.json (project)',
+        verified: false,
+        capabilities: [],
+        risk: 'low',
+        registryName: 'pkg',
+        registryData: { trustScore: 0.05, trustLevel: 0, verdict: 'blocked', communityScans: 0, verified: false },
+        trustAnswer: {
+          inRegistry: true,
+          level: 0,
+          levelName: 'Blocked',
+          scanned: true,
+          needsAction: true,
+          label: 'Blocked (level 0 of 4)',
+          tone: 'critical',
+          advice: 'Blocked by registry',
+          nextStep: 'opena2a check pkg',
+        },
+      }],
+    }));
+
+    // The badge is rendered by JS from the embedded JSON data.
+    expect(html).toContain('Blocked (level 0 of 4)');
+    expect(html).toContain("label=esc(ta.label)+', trust score '+sc+' / 100'");
+    expect(html).toContain("col=ta.tone==='critical'?'var(--fail)':ta.tone==='warning'?'var(--warn)':'var(--pass)'");
   });
 
   it('contains "Shadow AI Agent Audit" title', () => {

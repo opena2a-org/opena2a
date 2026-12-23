@@ -143,11 +143,11 @@ Cross-reference discovered MCP servers against the OpenA2A Trust Registry to see
 npx opena2a-cli detect "$HOME" --registry
 ```
 
-The report is the same one Step 1 prints. What `--registry` changes is the `MCP Servers` section: each server row gains a trust label, and the label has exactly three forms.
+The report is the same one Step 1 prints. What `--registry` changes is the `MCP Servers` section: each server row gains a trust label. For a server the registry has a record of, the label opens with the trust level's name beside its number (Blocked, Warning, Listed, Scanned or Verified, level 0 to 4) in that level's colour, and under a Blocked or Warning row the next line names the command that shows why, `opena2a check` with the package's name. A package the registry lists and never scanned reads `not scanned (Listed, level 2 of 4)` in place of `No trust data`, and gets no score. Otherwise the label has these three forms.
 
 | What is known about the server | Label appended to its row |
 |---|---|
-| The registry has a record of it | `Trust: 92/100 \| 45 shared scans (unverified)` (the count is dropped when it is zero) |
+| The registry has a record of it | `Scanned (level 3 of 4), trust score 92 / 100 \| 45 shared scans (unverified)` (the count is dropped when it is zero) |
 | No record, but a local scan ran | `Scanned: 95/100 \| 0 critical` |
 | Neither | `No trust data \| scan: opena2a detect --registry --auto-scan` |
 
