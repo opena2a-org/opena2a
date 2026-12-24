@@ -66,8 +66,15 @@ is skipped: it neither rejects the credential nor counts toward accepting it.
 atx-spec §13 requires a verifier to reject a credential that declares a suite it
 does not implement, as `SIGNATURE_INVALID`; this version does not do that yet.
 
-`mldsaPresent` reports that an ML-DSA-65 entry was declared. On a `valid: true`
-result that entry also verified.
+`mldsaPresent` becomes `true` once the verifier reaches an ML-DSA-65 entry, and
+only these results carry it: `valid: true`; the rejection
+`no Ed25519 signature verified`; and a rejection because an ML-DSA-65 entry has
+no usable trust anchor or did not verify. On a `valid: true` result, `true` means
+that entry also verified, and `false` means the credential declares none. Every
+other rejection leaves it `undefined`, which does not mean that no ML-DSA-65
+entry was declared: a rejection returned before the signature entries are read,
+one for an Ed25519 entry (even if an ML-DSA-65 entry came before it), and one for
+an ML-DSA-65 entry whose `value` cannot be read at all, such as a missing one.
 
 > **Upgrading from 0.4.0 or earlier.** A deployment that configures only Ed25519
 > trust anchors will see hybrid credentials move from accept to reject, with the
@@ -222,6 +229,21 @@ one top-level member, for strict-parsing a credential embedded in a larger
 envelope), `foldKey`, `normalizeRfc3339`, `StrictParseError`, `MAX_SCAN_DEPTH`,
 and `SUPPORTED_ATX_VERSION` / `SUPPORTED_ATX_VERSION_V11`. Each carries doc
 comments in the published `.d.ts`.
+
+Four more exported types name the parts of a verifier's input and result:
+
+- `AtxSignature` is one entry of a credential's `signatures`: the `algorithm`, the
+  base64 `value`, and an optional `keyId`, which the verifier uses only to name
+  the entry in a rejection's `reason`.
+- `AtxPublicKey` is one entry of `AtxTrustAnchors.publicKeys`, a key you trust: the
+  `algorithm`, the raw public key as `publicKeyHex`, and an optional `keyId` that
+  can bind the key to an issuer (see "Key-to-issuer binding").
+- `AtxVerificationResult` is what `verify` and `verifyCredential` return: `valid`,
+  with the `context` when it is true, or the `rejectCategory` and `reason` when it
+  is false, and `mldsaPresent` on the results listed under "Scope".
+- `ResolutionContext` is the `context` of a `valid: true` result, the fields of the
+  accepted credential to resolve authorization against, with `signedCapabilities`
+  to say whether its capabilities were covered by the signature.
 
 ## Conformance
 
