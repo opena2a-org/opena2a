@@ -14,7 +14,7 @@ import { getUserConfigDir } from '@opena2a/shared';
 import { bold, dim, green, yellow, red, cyan, orange } from '../util/colors.js';
 import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment } from '../util/registry-enrichment.js';
-import { registryNameFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
+import { registryPackageFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
 
 // ---------------------------------------------------------------------------
@@ -70,8 +70,8 @@ export interface DetectedMcpServer {
   verified: boolean;
   capabilities: string[];
   risk: RiskLevel;
-  /** The npm package the server runs, which is the name the Registry knows it by; absent when it runs none. */
-  registryName?: string;
+  registryName?: string; // the package the launch command runs, the name the Registry knows it by; absent when it runs none
+  registryEcosystem?: 'npm' | 'pypi'; // where that package is published: npm (npx, pnpm dlx, bunx) or PyPI (uvx); absent with registryName
   registryData?: McpRegistryData;
   scanResult?: McpScanResult;
   scanSuggestion?: string;
@@ -271,11 +271,11 @@ export function parseMcpConfig(
       // Extract capabilities from server name and config
       const capabilities = inferMcpCapabilities(name, e);
       const risk = classifyMcpRisk(name, capabilities, transport);
-      const registryName = registryNameFor({ transport, command: e.command, args: e.args, url: e.url });
+      const registryPackage = registryPackageFor({ transport, command: e.command, args: e.args, url: e.url });
 
       servers.push({
         name, transport, source: label, verified: false, capabilities, risk,
-        ...(registryName ? { registryName } : {}),
+        ...(registryPackage ? { registryName: registryPackage.name, registryEcosystem: registryPackage.ecosystem } : {}),
       });
     }
 
@@ -1049,10 +1049,10 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
  * Registry. A server that runs no npm package, or whose package is not
  * installed in either place, is scanned in the project directory, the context
  * its config sits in: that scan describes the project, not the package, so it
- * stays local. The key of the config entry is a label the user chose and
- * names no directory.
+ * stays local; so is a server that runs a PyPI package (uvx). The key of the
+ * config entry is a label the user chose and names no directory.
  *
- * The package name is the one registryNameFor read from the launch command,
+ * The package name is the one registryPackageFor read from the launch command,
  * so it has the form of an npm package name: `name` or `@scope/name`, no
  * path segment of any other kind. installedPackageDir checks that form again
  * itself and answers only a directory that lies under the node_modules
@@ -1062,7 +1062,7 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
  * absent.
  */
 function resolveMcpServerPath(server: DetectedMcpServer, projectDir: string): { targetDir: string; packageDir: boolean } {
-  if (server.registryName) {
+  if (server.registryName && server.registryEcosystem === 'npm') {
     const localPath = installedPackageDir(path.join(projectDir, 'node_modules'), server.registryName);
     if (localPath) return { targetDir: localPath, packageDir: true };
 
@@ -1153,7 +1153,7 @@ function npmOnPath(): string | null {
  * `.`, `_`, `~` and `-`), which names one directory one or two levels below
  * node_modules and nothing else; a path of either separator kind, a `.` or
  * `..` segment, a drive letter, a control character and a character outside
- * ASCII are refused before anything is resolved. The names registryNameFor
+ * ASCII are refused before anything is resolved. The names registryPackageFor
  * produces have that form by construction; the check here is the lookup's
  * own.
  *
@@ -1289,7 +1289,7 @@ async function scanUnknownAssets(
       if (verbose) {
         process.stderr.write(dim(`  Scanning ${server.name}...\n`));
         if (server.registryName && !packageDir) {
-          process.stderr.write(dim(`  ${server.registryName} is not installed under node_modules or the global npm prefix; the project directory is scanned and the result is not sent.\n`));
+          process.stderr.write(dim(`  ${server.registryName} ${server.registryEcosystem === 'pypi' ? 'is a PyPI package, which is not scanned where it is installed' : 'is not installed under node_modules or the global npm prefix'}; the project directory is scanned and the result is not sent.\n`));
         }
       }
 
@@ -1445,7 +1445,7 @@ export async function detect(options: DetectOptions): Promise<number> {
   let registryEnrichments: Map<string, RegistryEnrichment> | undefined;
   if (options.registry && mcpServers.length > 0) {
     try {
-      const { enrichFromRegistry } = await import('../util/registry-enrichment.js');
+      const { enrichFromRegistry, enrichmentKey, mcpServerAsset } = await import('../util/registry-enrichment.js');
       const { getRegistryUrl } = await import('../util/report-submission.js');
 
       // getRegistryUrl always returns a usable host now, so the old
@@ -1454,13 +1454,13 @@ export async function detect(options: DetectOptions): Promise<number> {
       const registryUrl = await getRegistryUrl();
       // Look a server up under the package it runs; its config key names
       // nothing in the registry, so a server that runs no package is not sent.
-      const assets = mcpServers.flatMap((s) => (s.registryName ? [{ name: s.registryName, type: 'mcp_server' }] : []));
+      const assets = mcpServers.flatMap((s) => (s.registryName ? [mcpServerAsset(s.registryName, s.registryEcosystem)] : []));
       registryEnrichments = await enrichFromRegistry(assets, registryUrl);
 
       // Attach registry data to each MCP server
       for (const server of mcpServers) {
         if (!server.registryName) continue;
-        const key = `${server.registryName}:mcp_server`;
+        const key = enrichmentKey(mcpServerAsset(server.registryName, server.registryEcosystem));
         const enrichment = registryEnrichments.get(key);
         // A "listed" record was never scanned; its score of 0 measures
         // nothing, so the server stays without trust data.

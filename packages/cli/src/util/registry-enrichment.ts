@@ -35,19 +35,47 @@ const DEFAULT_REGISTRY_BASE = 'https://api.oa2a.org';
 // Public API
 // ---------------------------------------------------------------------------
 
+/** A package to ask the Registry about. `ecosystem` is set only for a package outside npm. */
+export interface RegistryAsset {
+  name: string;
+  type: string;
+  ecosystem?: 'npm' | 'pypi';
+}
+
+/**
+ * The asset detect asks the Registry about for an MCP server that runs
+ * `name`. An npm package is asked for by name and type, as it always was; a
+ * PyPI package carries its ecosystem, so that the answer is not the one for
+ * an npm package of the same name.
+ */
+export function mcpServerAsset(name: string, ecosystem?: 'npm' | 'pypi'): RegistryAsset {
+  return ecosystem === 'pypi' ? { name, type: 'mcp_server', ecosystem } : { name, type: 'mcp_server' };
+}
+
+/**
+ * The key enrichFromRegistry files the answer for `asset` under:
+ * "name:type", followed by ":ecosystem" when the asset names one.
+ */
+export function enrichmentKey(asset: RegistryAsset): string {
+  return asset.ecosystem ? `${asset.name}:${asset.type}:${asset.ecosystem}` : `${asset.name}:${asset.type}`;
+}
+
 /**
  * Enrich a list of assets with community trust data from the OpenA2A Registry.
  *
- * Uses the batch endpoint for efficiency. Handles errors gracefully -- if the
- * registry is unreachable, slow, or returns unexpected data, returns an empty
- * map instead of throwing.
+ * Uses the batch endpoint for efficiency, one request for the assets that
+ * name no ecosystem and one for each ecosystem named: an answer carries a
+ * name and a type and no ecosystem, so only the request it came back on says
+ * which of two packages of one name it describes. Handles errors gracefully
+ * -- if the registry is unreachable, slow, or returns unexpected data, the
+ * assets of that request are left out of the map instead of throwing.
  *
- * @param assets  Array of { name, type } to query (e.g. MCP server names)
+ * @param assets  Array of { name, type } to query (e.g. the packages MCP servers run), with `ecosystem` for a package outside npm
  * @param registryBaseUrl  Base URL of the registry (no trailing slash)
- * @returns Map of "name:type" -> enrichment data
+ * @returns Map of enrichmentKey ("name:type", or "name:type:ecosystem") -> enrichment data
  */
 export async function enrichFromRegistry(
-  assets: { name: string; type: string }[],
+  assets: RegistryAsset[],
   registryBaseUrl?: string,
 ): Promise<Map<string, RegistryEnrichment>> {
   const enrichments = new Map<string, RegistryEnrichment>();
@@ -59,34 +87,41 @@ export async function enrichFromRegistry(
   const baseUrl = (registryBaseUrl || DEFAULT_REGISTRY_BASE).replace(/\/+$/, '');
   validateRegistryUrl(baseUrl);
 
-  try {
-    const { RegistryClient } = await import('@opena2a/registry-client');
-    const client = new RegistryClient({
-      baseUrl,
-      userAgent: `opena2a-cli/${getVersion()}`,
-      timeoutMs: REGISTRY_TIMEOUT_MS,
-    });
+  const byEcosystem = new Map<RegistryAsset['ecosystem'], RegistryAsset[]>();
+  for (const asset of assets) {
+    byEcosystem.set(asset.ecosystem, [...(byEcosystem.get(asset.ecosystem) ?? []), asset]);
+  }
 
-    const response = await client.batchQuery(
-      assets.map((a) => ({ name: a.name, type: a.type })),
-    );
-
-    for (const result of response.results) {
-      if (!result.packageType) continue;
-      const key = `${result.name}:${result.packageType}`;
-      enrichments.set(key, {
-        name: result.name,
-        packageType: result.packageType,
-        trustScore: result.trustScore,
-        trustLevel: result.trustLevel,
-        verdict: result.verdict,
-        communityScans: result.communityScans ?? 0,
-        verified: result.verdict === 'verified' || result.trustLevel >= 4,
-        scanStatus: result.scanStatus ?? '',
+  for (const [ecosystem, group] of byEcosystem) {
+    try {
+      const { RegistryClient } = await import('@opena2a/registry-client');
+      const client = new RegistryClient({
+        baseUrl,
+        userAgent: `opena2a-cli/${getVersion()}`,
+        timeoutMs: REGISTRY_TIMEOUT_MS,
       });
+
+      const response = await client.batchQuery(
+        group.map((a) => (ecosystem ? { name: a.name, type: a.type, ecosystem } : { name: a.name, type: a.type })),
+      );
+
+      for (const result of response.results) {
+        if (!result.packageType) continue;
+        const key = enrichmentKey({ name: result.name, type: result.packageType, ecosystem });
+        enrichments.set(key, {
+          name: result.name,
+          packageType: result.packageType,
+          trustScore: result.trustScore,
+          trustLevel: result.trustLevel,
+          verdict: result.verdict,
+          communityScans: result.communityScans ?? 0,
+          verified: result.verdict === 'verified' || result.trustLevel >= 4,
+          scanStatus: result.scanStatus ?? '',
+        });
+      }
+    } catch {
+      // Registry unreachable, timed out, or returned bad data -- skip enrichment
     }
-  } catch {
-    // Registry unreachable, timed out, or returned bad data -- skip enrichment
   }
 
   return enrichments;

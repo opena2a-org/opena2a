@@ -256,6 +256,30 @@ describe('parseMcpConfig', () => {
     ]);
   });
 
+  it('records the ecosystem of the package a server runs: npm for npx, pnpm dlx and bunx, PyPI for uvx, none where no package is named', () => {
+    const configPath = path.join(tempDir, 'mcp.json');
+    fs.writeFileSync(configPath, JSON.stringify({
+      mcpServers: {
+        files: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/'] },
+        pg: { command: 'pnpm', args: ['dlx', '@modelcontextprotocol/server-postgres@0.6.2'] },
+        mem: { command: 'bunx', args: ['@modelcontextprotocol/server-memory'] },
+        fetch: { command: 'uvx', args: ['mcp-server-fetch'] },
+        git: { command: 'uvx', args: ['--from', 'git+https://github.com/user/repo', 'serve'] },
+        local: { command: 'python', args: ['server.py'] },
+      },
+    }));
+
+    const servers = parseMcpConfig(configPath, 'test-source');
+    expect(servers.map((s) => [s.name, s.registryName, s.registryEcosystem])).toEqual([
+      ['files', '@modelcontextprotocol/server-filesystem', 'npm'],
+      ['pg', '@modelcontextprotocol/server-postgres', 'npm'],
+      ['mem', '@modelcontextprotocol/server-memory', 'npm'],
+      ['fetch', 'mcp-server-fetch', 'pypi'],
+      ['git', undefined, undefined],
+      ['local', undefined, undefined],
+    ]);
+  });
+
   it('returns empty array for non-existent file', () => {
     const servers = parseMcpConfig('/nonexistent/path/mcp.json', 'test');
     expect(servers).toHaveLength(0);
@@ -503,6 +527,49 @@ describe('detect command', () => {
       expect(byName['filesystem-root'].registryData.trustScore).toBe(0.7866666666666666);
       expect(byName['database-admin'].registryData).toBeUndefined();
       expect(byName['local'].registryData).toBeUndefined();
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+    }
+  });
+
+  // The config keys here are names of other packages: a lookup by key would
+  // answer for `express` and `requests`, which neither server runs.
+  it('--registry looks a uvx server up as the PyPI package it runs, and sends no lookup for a server whose package cannot be derived', async () => {
+    const savedHome = process.env.HOME;
+    process.env.HOME = path.join(tempDir, 'home');
+    fs.writeFileSync(
+      path.join(tempDir, 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          express: { command: 'uvx', args: ['mcp-server-fetch@latest'] },
+          requests: { command: 'uvx', args: ['--from', 'git+https://github.com/user/repo', 'serve'] },
+          'mcp-server-fetch': { command: 'python', args: ['-m', 'server'] },
+        },
+      })
+    );
+    registryEnrichment.enrichFromRegistry.mockReset();
+    registryEnrichment.enrichFromRegistry.mockResolvedValue(new Map([
+      // The npm package of the same name, which no server here runs.
+      ['mcp-server-fetch:mcp_server', { name: 'mcp-server-fetch', packageType: 'mcp_server', trustScore: 0.9, trustLevel: 3, verdict: 'passed', communityScans: 4, verified: false, scanStatus: '' }],
+      ['mcp-server-fetch:mcp_server:pypi', { name: 'mcp-server-fetch', packageType: 'mcp_server', trustScore: 0.41, trustLevel: 2, verdict: 'warnings', communityScans: 1, verified: false, scanStatus: '' }],
+    ]));
+
+    try {
+      const { exitCode, output } = await captureStdout(() =>
+        detect({ targetDir: tempDir, format: 'json', ci: true, registry: true })
+      );
+      expect(exitCode).toBe(0);
+      expect(registryEnrichment.enrichFromRegistry.mock.calls[0][0]).toEqual([
+        { name: 'mcp-server-fetch', type: 'mcp_server', ecosystem: 'pypi' },
+      ]);
+      const byName = Object.fromEntries(JSON.parse(output).mcpServers.map((s: any) => [s.name, s]));
+      expect(byName['express']).toMatchObject({ registryName: 'mcp-server-fetch', registryEcosystem: 'pypi' });
+      expect(byName['express'].registryData.trustScore).toBe(0.41);
+      expect(byName['requests'].registryName).toBeUndefined();
+      expect(byName['requests'].registryData).toBeUndefined();
+      expect(byName['mcp-server-fetch'].registryName).toBeUndefined();
+      expect(byName['mcp-server-fetch'].registryData).toBeUndefined();
     } finally {
       if (savedHome === undefined) delete process.env.HOME;
       else process.env.HOME = savedHome;
