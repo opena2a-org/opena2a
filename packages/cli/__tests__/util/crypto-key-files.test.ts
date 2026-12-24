@@ -3,7 +3,22 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { ignoreCommand, moveOutCommand, scanCryptoKeyFiles, untrackCommand } from '../../src/util/crypto-key-files.js';
+import {
+  embeddedKeyCommand,
+  ignoreCommand,
+  isEmbeddedKeySource,
+  keyFileRemediation,
+  moveOutCommand,
+  scanCryptoKeyFiles,
+  untrackCommand,
+} from '../../src/util/crypto-key-files.js';
+
+// A private key header is built from fragments, so that no file of this
+// repository holds one in its text.
+const DASHES = '-'.repeat(5);
+const pemHeader = (kind = ''): string => `${DASHES}BEGIN ${kind}PRIVATE ${'KEY'}${DASHES}`;
+const pemFooter = (kind = ''): string => `${DASHES}END ${kind}PRIVATE ${'KEY'}${DASHES}`;
+const PGP_HEADER = `${DASHES}BEGIN PGP PRIVATE ${'KEY'} BLOCK${DASHES}`;
 
 /** git in `dir` with no hook, signing or user config of the machine running the test. */
 function git(dir: string, args: string[]): string {
@@ -101,6 +116,136 @@ describe('scanCryptoKeyFiles (#116)', () => {
     expect(m.explanation!.length).toBeGreaterThan(20);
     expect(typeof m.businessImpact).toBe('string');
     expect(m.businessImpact!.length).toBeGreaterThan(20);
+  });
+});
+
+// A private key pasted into a source or config file has no key extension, so
+// the file is read for a key header. One finding per file, at the header's
+// line; the file is reported and never changed.
+describe('private keys embedded in source files', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-keyfiles-embedded-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports a .js file that embeds a PEM private key, with its line', () => {
+    const source = [
+      `'use strict';`,
+      `// signing key`,
+      'const key = `' + pemHeader('RSA '),
+      'RkFLRQ==',
+      pemFooter('RSA ') + '`;',
+      'module.exports = { key };',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'signer.js'), source);
+
+    const matches = scanCryptoKeyFiles(dir);
+    expect(matches).toHaveLength(1);
+    const [m] = matches;
+    expect(m.findingId).toBe('CRED-KEYFILE');
+    expect(m.severity).toBe('critical');
+    expect(m.title).toBe('Private key embedded in source');
+    expect(m.filePath).toBe(path.join(dir, 'signer.js'));
+    expect(m.line).toBe(3);
+    expect(m.explanation).toContain('on line 3');
+    expect(m.explanation).toContain('in the working tree, not tracked by git');
+    // Report only: the file is as it was written.
+    expect(fs.readFileSync(path.join(dir, 'signer.js'), 'utf-8')).toBe(source);
+  });
+
+  it('reports nothing for a .js file that only mentions the words PRIVATE KEY', () => {
+    fs.writeFileSync(path.join(dir, 'notes.js'), [
+      '// Load the PRIVATE KEY from the environment, never from this file.',
+      `const label = 'BEGIN PRIVATE KEY';`,
+      `const hint = '${DASHES}BEGIN PUBLIC KEY${DASHES}';`,
+      `const cert = '${DASHES}BEGIN CERTIFICATE${DASHES}';`,
+      '',
+    ].join('\n'));
+    expect(scanCryptoKeyFiles(dir)).toHaveLength(0);
+  });
+
+  it('reads every source and config extension, and every header kind', () => {
+    const kinds = ['', 'RSA ', 'EC ', 'DSA ', 'OPENSSH ', 'ENCRYPTED '];
+    const files = ['a.js', 'b.mjs', 'c.cjs', 'd.ts', 'e.py', 'f.json', 'g.yaml', 'h.yml'];
+    files.forEach((f, i) => {
+      const header = i < kinds.length ? pemHeader(kinds[i]) : PGP_HEADER;
+      fs.writeFileSync(path.join(dir, f), `first line\n"${header}\\nRkFLRQ=="\n`);
+    });
+    // The same text under an extension that is not read.
+    fs.writeFileSync(path.join(dir, 'i.md'), `${pemHeader()}\n`);
+    fs.writeFileSync(path.join(dir, 'j.txt'), `${PGP_HEADER}\n`);
+
+    const matches = scanCryptoKeyFiles(dir);
+    expect(matches.map(m => path.basename(m.filePath)).sort()).toEqual(files);
+    for (const m of matches) {
+      expect(m.findingId, m.filePath).toBe('CRED-KEYFILE');
+      expect(m.severity, m.filePath).toBe('critical');
+      expect(m.title, m.filePath).toBe('Private key embedded in source');
+      expect(m.line, m.filePath).toBe(2);
+    }
+  });
+
+  it('reports one finding per file, at the first header', () => {
+    fs.writeFileSync(path.join(dir, 'keys.yml'), [
+      'keys:',
+      '  first: |',
+      `    ${pemHeader('EC ')}`,
+      `    ${pemFooter('EC ')}`,
+      '  second: |',
+      `    ${pemHeader()}`,
+      `    ${pemFooter()}`,
+      '',
+    ].join('\r\n'));
+    const matches = scanCryptoKeyFiles(dir);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].line).toBe(3);
+  });
+
+  it('does not read a file of 1 MB or more', () => {
+    const header = `${pemHeader()}\n`;
+    fs.writeFileSync(path.join(dir, 'big.js'), header + 'x'.repeat(1024 * 1024 - header.length));
+    fs.writeFileSync(path.join(dir, 'under.js'), header + 'x'.repeat(1024 * 1024 - header.length - 1));
+    expect(scanCryptoKeyFiles(dir).map(m => path.basename(m.filePath))).toEqual(['under.js']);
+  });
+
+  it('says a committed source file is tracked by git', () => {
+    git(dir, ['init', '-q']);
+    fs.writeFileSync(path.join(dir, 'config.json'), `{\n  "private_key": "${pemHeader()}\\nRkFLRQ=="\n}\n`);
+    git(dir, ['add', '--', 'config.json']);
+    git(dir, ['commit', '-qm', 'x']);
+    const [m] = scanCryptoKeyFiles(dir);
+    expect(m.line).toBe(2);
+    expect(m.explanation).toContain('on line 2 of a source file tracked by git');
+    expect(m.explanation).not.toContain('not tracked');
+  });
+
+  it('gets a command that prints the header with its line and changes nothing, never git rm --cached', () => {
+    git(dir, ['init', '-q']);
+    const source = `// one\nconst key = "${pemHeader()}";\n`;
+    fs.writeFileSync(path.join(dir, `it's.js`), source);
+    git(dir, ['add', '--', `it's.js`]);
+
+    expect(isEmbeddedKeySource(`it's.js`)).toBe(true);
+    expect(isEmbeddedKeySource('server.key')).toBe(false);
+    const fix = keyFileRemediation('CRED-KEYFILE', `it's.js`);
+    expect(fix.remediation).toBe(embeddedKeyCommand([`it's.js`]));
+    expect(fix.remediation).not.toMatch(/git rm|\.gitignore|&&|\|\||;|>/);
+    expect(fix.remediationNote).toContain('No command takes the key out of the file');
+    expect(fix.remediationNote).not.toMatch(/stops git tracking|\.gitignore/);
+
+    const printed = execFileSync('sh', ['-c', fix.remediation], { cwd: dir, encoding: 'utf-8' });
+    expect(printed).toBe(`2:${pemHeader()}\n`);
+    expect(fs.readFileSync(path.join(dir, `it's.js`), 'utf-8')).toBe(source);
+    expect(git(dir, ['ls-files']).split('\n').filter(Boolean)).toEqual([`it's.js`]);
+
+    // A key file keeps the command and the note it had.
+    expect(keyFileRemediation('CRED-KEYFILE', 'leak.key').remediation).toBe(`git rm --cached 'leak.key'`);
   });
 });
 

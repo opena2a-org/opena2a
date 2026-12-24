@@ -142,6 +142,33 @@ describe('init commands name files from the directory init runs in', () => {
     expect(runPrinted(elsewhere, cmd)).toBe('line two\n');
   });
 
+  it('a key embedded in a source file is verified by its header and offered no git rm --cached, .gitignore rule or move', () => {
+    // Built from fragments, so this file holds no private key header.
+    const header = `${'-'.repeat(5)}BEGIN PRIVATE ${'KEY'}${'-'.repeat(5)}`;
+    fs.writeFileSync(path.join(scanned, 'src', 'app.ts'), `line one\nconst k = "${header}\\nRkFLRQ==";\n`);
+    git(scanned, ['init', '-q']);
+    // Untracked and not ignored, tracked, then untracked and ignored: a key
+    // file gets a different Fix in each state, a source file gets none.
+    const embedded = located('CRED-KEYFILE', 'src/app.ts', 2);
+    const states = [
+      () => undefined,
+      () => { git(scanned, ['add', '--', 'src/app.ts']); },
+      () => {
+        git(scanned, ['rm', '-q', '--cached', '--', 'src/app.ts']);
+        fs.writeFileSync(path.join(scanned, '.gitignore'), 'src/\n');
+      },
+    ];
+    for (const enter of states) {
+      enter();
+      expect(getToolRecommendation(embedded, scanned)).toBeNull();
+    }
+    // The Verify prints the header with its line number and not the rest of
+    // the line, which holds the key.
+    const verify = getVerificationCommand(embedded, scanned)!;
+    expect(verify).toBe(`grep -n -o -e '-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----' -- 'project/src/app.ts'`);
+    expect(runPrinted(shellDir, verify)).toBe(`2:${header}\n`);
+  });
+
   it('the key-file Fix runs from the shell directory with git -C the repository root', () => {
     git(scanned, ['init', '-q']);
     git(scanned, ['add', '--', 'server.key', 'src/app.ts']);

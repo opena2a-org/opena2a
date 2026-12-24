@@ -174,6 +174,56 @@ describe('printed commands over scanned paths run as printed', () => {
     expect(fs.existsSync(path.join(repo, 'CANARY'))).toBe(false);
   }, 60_000);
 
+  it('a key embedded in a tracked source file stays tracked: no Fix, a Verify and an action that only print the header', async () => {
+    // Built from fragments, so this file holds no private key header.
+    const dashes = '-'.repeat(5);
+    const header = `${dashes}BEGIN EC PRIVATE ${'KEY'}${dashes}`;
+    const embedded = ['-s$(touch CANARY).js', "lib/a b'c.py"];
+    fs.mkdirSync(path.join(repo, 'lib'));
+    for (const f of embedded) {
+      fs.writeFileSync(path.join(repo, f), `# one\nKEY = '${header}'\n`);
+    }
+    git(repo, ['add', '--', ...embedded.map(f => `./${f}`)]);
+
+    const report = JSON.parse(await captureStdout(() => init({ targetDir: repo, format: 'json' })));
+    const inSource = report.findings.filter((f: { title: string }) => f.title === 'Private key embedded in source');
+    expect(inSource).toHaveLength(1);
+    expect(inSource[0].findingId).toBe('CRED-KEYFILE');
+    expect(inSource[0].severity).toBe('critical');
+    expect(inSource[0].locations.map((l: { file: string; line: number }) => [path.relative(repo, l.file), l.line]).sort())
+      .toEqual(embedded.map(f => [f, 2]).sort());
+    expect(inSource[0].fix).toBeUndefined();
+    expect(inSource[0].verify).toMatch(/^grep -n -o -e /);
+    runPrinted(repo, inSource[0].verify);
+
+    // The key-file actions name the key files and no source file.
+    const untrack = report.actions.find((a: { command: string }) => a.command.startsWith('git rm --cached'));
+    expect(untrack.command).toBe(`git rm --cached './-n2.key' 'a b'\\''c.key' 'server.key' 'x$(touch CANARY).key'`);
+    for (const a of report.actions as { command: string }[]) {
+      if (/git rm|\.gitignore|mv -n/.test(a.command)) expect(a.command).not.toMatch(/\.js|\.py/);
+    }
+
+    const show = report.actions.find((a: { command: string }) => a.command.startsWith('grep -n -o -e '));
+    expect(show).toBeDefined();
+    expect(show.description).toMatch(/^Take the private key out of 2 source files /);
+    expect(show.command).toBe(`grep -n -o -e '-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----' -- './-s$(touch CANARY).js' 'lib/a b'\\''c.py'`);
+    const before = git(repo, ['status', '--porcelain']);
+    const printed = execFileSync('sh', ['-c', show.command], { cwd: repo, encoding: 'utf-8' });
+    expect(printed.split('\n').filter(Boolean))
+      .toEqual(embedded.map(f => `${f.startsWith('-') ? `./${f}` : f}:2:${header}`));
+    expect(git(repo, ['status', '--porcelain'])).toBe(before);
+    for (const f of embedded) expect(indexed(repo)).toContain(f);
+
+    // protect's per-file command is the same read-only one.
+    for (const f of embedded) {
+      const fix = keyFileRemediation('CRED-KEYFILE', f);
+      expect(fix.remediation).toMatch(/^grep -n -o -e /);
+      runPrinted(repo, fix.remediation);
+      expect(indexed(repo)).toContain(f);
+    }
+    expect(fs.existsSync(path.join(repo, 'CANARY'))).toBe(false);
+  }, 60_000);
+
   it('protect prints the revoke-first note beside the command, never inside it', () => {
     const key = keyFileRemediation('CRED-KEYFILE', 'leak.key');
     expect(key.remediation).toBe(`git rm --cached 'leak.key'`);
