@@ -183,6 +183,29 @@ describe('review report: Summary', () => {
     expect(t).not.toMatch(/available from the first fix/);
   });
 
+  it('says in words when a critical finding holds the score at the cap', () => {
+    const held = { ...ENV_GROUP, recovery: { kind: 'nextRun', points: null, from: 20, to: null } };
+    const t = text(renderOverview(report({
+      compositeScore: 20,
+      reportFindings: [held],
+      fixFirst: [held.fingerprint],
+      scoreModel: { weightSet: 'withHma', weights: [], weightedScore: 84, floorBand: 30, floorHeldBy: [], criticalCap: 20, capHeldBy: ['HMA Scan'] },
+    })));
+    expect(t).toContain('Score 20 of 100. The score is held at 20 because HMA reported a critical finding on this tree. It rises once that analyzer reports none; fixes in other areas do not change the score until then.');
+    expect(t).not.toContain('scored this tree 20 of 100');
+  });
+
+  it('names the cap beside the floor when both hold the score at the same value', () => {
+    const held = { ...ENV_GROUP, recovery: { kind: 'nextRun', points: null, from: 20, to: null } };
+    const t = text(renderOverview(report({
+      compositeScore: 20,
+      reportFindings: [held],
+      fixFirst: [held.fingerprint],
+      scoreModel: { weightSet: 'withHma', weights: [], weightedScore: 84, floorBand: 30, floorHeldBy: ['Credentials'], criticalCap: 20, capHeldBy: ['HMA Scan'] },
+    })));
+    expect(t).toContain('The score is held at 20 because Credentials scored this tree 20 of 100. It rises once that score reaches 30; fixes in other areas do not change the score until then. A critical finding HMA reported holds it at 20 as well, until that analyzer reports none.');
+  });
+
   it('a fix the floor pins says which analyzer holds the score, not that it is measured on the next run', () => {
     const pinned = { ...ENV_GROUP, recovery: { kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['HMA Scan'] } };
     const t = text(renderOverview(report({

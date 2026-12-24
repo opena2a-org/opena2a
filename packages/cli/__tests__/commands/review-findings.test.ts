@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { CRITICAL_BAND, scoreReview, type DetectPhaseData, type HmaFinding, type InitPhaseData } from '../../src/commands/review.js';
+import { CRITICAL_BAND, hmaCriticalCredentialCount, scoreReview, type DetectPhaseData, type HmaFinding, type InitPhaseData } from '../../src/commands/review.js';
 import { buildReviewFindings, maskEvidenceLine } from '../../src/commands/review-findings.js';
 import type { EnvFileFact } from '../../src/commands/review-facts.js';
 import type { CredentialMatch } from '../../src/util/credential-patterns.js';
@@ -38,7 +38,7 @@ function build(o: { warn: string[]; envFiles?: EnvFileFact[]; hmaScore: number; 
     credentialData, guardData, shieldData, detectData,
     findings: matches.map(m => ({ id: m.findingId, title: m.title, severity: m.severity, source: 'credential-scan', detail: `src/config.ts:${m.line}`, remediation: '' })),
     hmaData: { available: true, score: o.hmaScore, allFailedFindings: o.hmaFindings } as never,
-    state: { hygieneChecks, credentials: credentialData, guard: guardData, shield: shieldData, hma: { available: true, score: o.hmaScore, critical: o.hmaFindings.filter(f => f.severity === 'critical').length }, detect: detectData },
+    state: { hygieneChecks, credentials: credentialData, guard: guardData, shield: shieldData, hma: { available: true, score: o.hmaScore, critical: o.hmaFindings.filter(f => f.severity === 'critical').length, criticalCredentials: hmaCriticalCredentialCount({ available: true, allFailedFindings: o.hmaFindings }) }, detect: detectData },
     score: scoreReview,
     floorBand: CRITICAL_BAND,
   });
@@ -276,6 +276,55 @@ describe('recovery while a floor holder pins the score', () => {
     expect(r.recoverySummary.opportunities).toEqual([
       { dimension: 'Credentials', pointsRecoverable: r.recoverySummary.totalRecoverable, action: 'opena2a protect' },
     ]);
+  });
+});
+
+describe('a critical credential only HMA reports holds the score where the local check\'s does (#415)', () => {
+  // AWS-shaped credentials in .env.example: the local credential check does not
+  // read that file, HMA rates the key critical and scores the tree 69.
+  const scannerKey = hma('CRED-001', 'critical', 'credentials', '.env.example', { line: 1, fix: 'npx secretless-ai init' });
+  const scannerOnly = () => build({ warn: ['Lock file'], hmaScore: 69, guard: 'valid', hmaFindings: [scannerKey] });
+  // The same tree with a second key in a file the local check reads.
+  const both = () => build({ warn: ['Lock file'], hmaScore: 69, guard: 'valid', credentials: credentialMatches('critical', 1), hmaFindings: [scannerKey] });
+
+  it('caps the composite at 20 and names HMA as what moves it', () => {
+    const r = scannerOnly();
+    expect(r.scoreModel).toMatchObject({ floorHeldBy: [], criticalCap: 20, capHeldBy: ['HMA Scan'] });
+    expect(r.scoreModel.weightedScore).toBeGreaterThan(69);
+    expect(r.recoverySummary).toEqual({
+      currentScore: 20, potentialScore: null, totalRecoverable: null,
+      opportunities: [{ dimension: 'HMA Scan', pointsRecoverable: null, action: 'address the 1 critical finding under HMA Scan', kind: 'nextRun' }],
+    });
+    // The finding that holds the cap is re-scored by HMA on the next run; a fix elsewhere is pinned by it.
+    expect(r.reportFindings.find(f => f.foundBy[0].checkId === 'CRED-001')!.recovery).toEqual({ kind: 'nextRun', points: null, from: 20, to: null });
+    expect(r.reportFindings.find(f => f.foundBy[0].checkId === 'Lock file')!.recovery)
+      .toEqual({ kind: 'floorPinned', points: 0, from: 20, to: 20, holder: ['HMA Scan'] });
+  });
+
+  it('scores the same as a critical credential the local check reads', () => {
+    const local = build({ warn: ['Lock file'], hmaScore: 93, guard: 'valid', credentials: credentialMatches('critical', 1), hmaFindings: [] });
+    expect(local.scoreModel).toMatchObject({ floorHeldBy: ['Credentials'], criticalCap: null, capHeldBy: [] });
+    expect(scannerOnly().recoverySummary.currentScore).toBe(local.recoverySummary.currentScore);
+  });
+
+  it('names both analyzers when each reports a critical credential, since clearing one leaves the score at 20', () => {
+    const r = both();
+    expect(r.scoreModel).toMatchObject({ floorHeldBy: ['Credentials'], criticalCap: 20, capHeldBy: ['HMA Scan'] });
+    expect(r.recoverySummary).toEqual({
+      currentScore: 20, potentialScore: null, totalRecoverable: null,
+      opportunities: [
+        { dimension: 'Credentials', pointsRecoverable: null, action: 'opena2a protect', kind: 'nextRun' },
+        { dimension: 'HMA Scan', pointsRecoverable: null, action: 'address the 1 critical finding under HMA Scan', kind: 'nextRun' },
+      ],
+    });
+    expect(r.reportFindings.find(f => f.foundBy[0].checkId === 'Lock file')!.recovery)
+      .toEqual({ kind: 'floorPinned', points: 0, from: 20, to: 20, holder: ['Credentials', 'HMA Scan'] });
+  });
+
+  it('leaves a critical HMA finding outside the credential checks at the 69 cap', () => {
+    const r = build({ warn: ['Lock file'], hmaScore: 69, guard: 'valid', hmaFindings: [hma('GIT-003', 'critical', 'git', '.env')] });
+    expect(r.scoreModel).toMatchObject({ floorHeldBy: [], criticalCap: 69, capHeldBy: ['HMA Scan'] });
+    expect(r.recoverySummary.currentScore).toBe(69);
   });
 });
 
