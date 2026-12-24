@@ -23,9 +23,9 @@ const credentialMatches = (severity: string, count: number): CredentialMatch[] =
   value: MASK, filePath: '/tmp/x/src/config.ts', line: i + 1, findingId: 'CRED-010', envVar: `SERVICE_KEY_${i + 1}`, severity, title: 'Service key',
 }));
 
-function build(o: { warn: string[]; envFiles?: EnvFileFact[]; hmaScore: number; hmaFindings: HmaFinding[]; guard: 'unsigned' | 'valid'; detect?: Partial<DetectPhaseData>; credentials?: CredentialMatch[] }) {
+function build(o: { warn: string[]; envFiles?: EnvFileFact[]; hmaScore: number; hmaFindings: HmaFinding[]; guard: 'unsigned' | 'valid' | 'tampered'; detect?: Partial<DetectPhaseData>; credentials?: CredentialMatch[]; deduped?: boolean; tampered?: string[] }) {
   const hygieneChecks = checks(o.warn);
-  const guardData = { filesMonitored: 0, tamperedFiles: [], signatureStatus: o.guard, candidates: ['package.json'] };
+  const guardData = { filesMonitored: 0, tamperedFiles: o.tampered ?? [], signatureStatus: o.guard, candidates: ['package.json'] };
   const matches = o.credentials ?? [];
   const bySeverity: Record<string, number> = {};
   for (const m of matches) bySeverity[m.severity] = (bySeverity[m.severity] ?? 0) + 1;
@@ -36,7 +36,7 @@ function build(o: { warn: string[]; envFiles?: EnvFileFact[]; hmaScore: number; 
     targetDir: '/tmp/x',
     initData: { projectType: 'Node.js', hygieneChecks, envFiles: o.envFiles ?? [], advisories: [], matchedPackages: [] } as never,
     credentialData, guardData, shieldData, detectData,
-    findings: matches.map(m => ({ id: m.findingId, title: m.title, severity: m.severity, source: 'credential-scan', detail: `src/config.ts:${m.line}`, remediation: '' })),
+    findings: o.deduped ? [] : matches.map(m => ({ id: m.findingId, title: m.title, severity: m.severity, source: 'credential-scan', detail: `src/config.ts:${m.line}`, remediation: '' })),
     hmaData: { available: true, score: o.hmaScore, allFailedFindings: o.hmaFindings } as never,
     state: { hygieneChecks, credentials: credentialData, guard: guardData, shield: shieldData, hma: { available: true, score: o.hmaScore, critical: o.hmaFindings.filter(f => f.severity === 'critical').length, criticalCredentials: hmaCriticalCredentialCount({ available: true, allFailedFindings: o.hmaFindings }) }, detect: detectData },
     score: scoreReview,
@@ -44,9 +44,9 @@ function build(o: { warn: string[]; envFiles?: EnvFileFact[]; hmaScore: number; 
   });
 }
 
-// The measured envcase tree (weighted average 88): tiny-clean-repo without its
-// .env ignore rules, a .env setting three values, and HMA 0.30.0's results on
-// it. HMA rates GIT-003 critical, which caps the composite at 69; `gitSeverity`
+// The measured envcase tree (weighted average 88): a small clean Node.js package
+// with no lock file, a .gitignore without a rule for .env, a .env setting three
+// values, and HMA 0.30.0's results on it. HMA rates GIT-003 critical, which caps the composite at 69; `gitSeverity`
 // rates it lower to measure the recovery arithmetic without the cap.
 const envcase = (gitSeverity = 'critical') => build({
   warn: ['.env protection', 'Lock file'],
@@ -66,7 +66,8 @@ const envcase = (gitSeverity = 'critical') => build({
   ],
 });
 
-// test/hma's shape: HMA 0/100 plus in-repo critical MCP and AI config signals.
+// A tree HMA scores 0/100 (findings in a skill, a governance file, an env file and
+// a gateway config) whose own mcp.json and .cursorrules are critical signals too.
 const hmaFixture = () => build({
   warn: ['Lock file'],
   hmaScore: 0,
@@ -252,14 +253,15 @@ describe('recovery while a floor holder pins the score', () => {
   it('marks a fix that moves its own dimension but not the composite as floorPinned, naming the holder', () => {
     const r = heldTree();
     const credential = r.reportFindings.find(f => f.foundBy[0].source === 'credential-scan')!;
-    expect(credential.recovery).toEqual({ kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['Credentials'] });
+    expect(credential.recovery).toEqual({ kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['Credentials', 'HMA Scan'] });
     const lockFile = r.reportFindings.find(f => f.foundBy[0].checkId === 'Lock file')!;
     expect(lockFile.recovery).toEqual({ kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['Credentials', 'HMA Scan'] });
     const only = hmaOnly();
     expect(only.reportFindings.find(f => f.foundBy[0].checkId === 'Lock file')!.recovery)
       .toEqual({ kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['HMA Scan'] });
-    // A fix that may also move the one holder cannot be re-scored here.
-    expect(only.reportFindings.find(f => f.foundBy[0].source === 'credential-scan')!.recovery.kind).toBe('nextRun');
+    // HMA reported nothing in the credential's file, so the fix cannot move the one holder.
+    expect(only.reportFindings.find(f => f.foundBy[0].source === 'credential-scan')!.recovery)
+      .toEqual({ kind: 'floorPinned', points: 0, from: 0, to: 0, holder: ['HMA Scan'] });
   });
 
   it('keeps none for a fix that changes no score input', () => {
@@ -276,6 +278,60 @@ describe('recovery while a floor holder pins the score', () => {
     expect(r.recoverySummary.opportunities).toEqual([
       { dimension: 'Credentials', pointsRecoverable: r.recoverySummary.totalRecoverable, action: 'opena2a protect' },
     ]);
+  });
+});
+
+describe('recovery of a credential finding (#408)', () => {
+  const tree = (hmaFindings: HmaFinding[], severity = 'critical', count = 1, hmaScore = 90) =>
+    build({ warn: [], hmaScore, guard: 'valid', credentials: credentialMatches(severity, count), hmaFindings });
+  const local = (r: ReturnType<typeof build>) => r.reportFindings.find(f => f.foundBy[0].source === 'credential-scan')!;
+
+  it('is computed when HMA reported nothing in the file, since its share cannot move', () => {
+    const r = tree([hma('GIT-002', 'low', 'git', '.gitignore')]);
+    expect(local(r).recovery.kind).toBe('computed');
+    expect(local(r).recovery.points).toBe(r.recoverySummary.totalRecoverable);
+  });
+
+  it('stays atLeast when HMA reported something else in the file, or a credential with no file', () => {
+    expect(local(tree([hma('X-001', 'low', 'misc', 'src/config.ts')])).recovery.kind).toBe('atLeast');
+    expect(local(tree([hma('CRED-002', 'low', 'credentials')])).recovery.kind).toBe('atLeast');
+  });
+
+  // HMA's credential finding at the same line, so the local match joins it.
+  const joined = (r: ReturnType<typeof build>) => r.reportFindings.filter(f => f.foundBy.some(b => b.source === 'credential-scan'));
+  /** The same matches, left out of aggregateFindings' list as it does for a file HMA reports a credential in. */
+  const both = (count: number, hmaFindings: HmaFinding[]) =>
+    build({ warn: [], hmaScore: 90, guard: 'valid', credentials: credentialMatches('critical', count), hmaFindings, deduped: true });
+
+  it('credits a credential both scans report with what the summary credits', () => {
+    const r = both(1, [hma('CRED-001', 'high', 'credentials', 'src/config.ts', { line: 1 })]);
+    const [finding, ...others] = joined(r);
+    expect(others).toEqual([]);
+    expect(r.recoverySummary.totalRecoverable).toBeGreaterThan(0);
+    expect(finding.recovery).toEqual({
+      kind: 'atLeast', points: r.recoverySummary.totalRecoverable, from: r.recoverySummary.currentScore, to: r.recoverySummary.potentialScore,
+    });
+  });
+
+  it('credits every match that joined one finding, and holds the score while another finding keeps one', () => {
+    const oneFinding = both(2, [hma('CRED-001', 'high', 'credentials', 'src/config.ts')]);
+    expect(joined(oneFinding)[0].recovery).toMatchObject({ kind: 'atLeast', points: oneFinding.recoverySummary.totalRecoverable });
+    const two = both(2, [1, 2].map(line => hma('CRED-001', 'high', 'credentials', 'src/config.ts', { line })));
+    expect(joined(two).map(f => f.recovery)).toEqual([1, 2].map(() => ({ kind: 'floorPinned', points: 0, from: 20, to: 20, holder: ['Credentials'] })));
+  });
+
+  it('credits each HMA finding at the line of the credential, and lists the local match under one', () => {
+    const r = both(1, ['AST-CRED-001', 'AST-CRED-003'].map(id => hma(id, 'high', 'Credential Security', 'src/config.ts', { line: 1 })));
+    expect(joined(r).map(f => f.foundBy[0].checkId)).toEqual(['AST-CRED-001']);
+    const credited = { kind: 'atLeast', points: r.recoverySummary.totalRecoverable };
+    expect(r.reportFindings).toHaveLength(2);
+    for (const f of r.reportFindings) expect(f.recovery).toMatchObject(credited);
+  });
+
+  it('joins the finding that reports a credential, not another one at the same line', () => {
+    const r = both(1, [hma('X-001', 'high', 'misc', 'src/config.ts', { line: 1 }), hma('ENVLEAK-001', 'high', 'env-leak', 'src/config.ts')]);
+    expect(joined(r).map(f => f.foundBy[0].checkId)).toEqual(['ENVLEAK-001']);
+    expect(joined(r)[0].recovery.kind).toBe('atLeast');
   });
 });
 
@@ -365,6 +421,67 @@ describe('maskEvidenceLine inputs', () => {
     expect(maskEvidenceLine(head + fake(300) + '@db/app', false)).toBe(`${head}${MASK}@db/app`);
     expect(maskEvidenceLine(head + fake(5000) + '@db/app', false)).toBe(`${head}${MASK}…`);
     expect(maskEvidenceLine('u=' + head + fake(5000), false)).toBe(`u=${head}${MASK}…`);
+  });
+});
+
+describe('the rest of a partly masked value in a secret finding', () => {
+  const LONG = SECRET + SECRET;
+
+  it.each([
+    [`password: abc ${LONG}`, `password: ${MASK} ${MASK}`],
+    [`API_KEY=one,${LONG}`, `API_KEY=${MASK},${MASK}`],
+    [`Authorization: ApiKey ${LONG}`, `Authorization: ${MASK} ${MASK}`],
+  ])('masks the long token in %s', (line, masked) => {
+    expect(maskEvidenceLine(line, true)).toBe(masked);
+  });
+});
+
+describe('the wording of a finding', () => {
+  const env = (o: { tracked: boolean; assignments: number; warn?: string[]; hmaFindings?: HmaFinding[] }) => build({
+    warn: o.warn ?? ['.env protection'], hmaScore: 90, guard: 'valid', hmaFindings: o.hmaFindings ?? [],
+    envFiles: [{ path: '.env', assignments: o.assignments, gitIgnored: false, gitTracked: o.tracked, stagedByAddAll: true, mode: '-rw-------' }],
+  }).reportFindings[0];
+  const RULE = 'Appends one ignore rule to .gitignore, creating the file if needed.';
+
+  it('says one line assigns and two lines assign', () => {
+    expect(env({ tracked: false, assignments: 1 }).evidence[1].text).toBe('1 line assigns a value (values are not read)');
+    expect(env({ tracked: false, assignments: 2 }).evidence[1].text).toBe('2 lines assign a value (values are not read)');
+  });
+
+  it('says the ignore rule, the second step for a tracked env file, earns the points', () => {
+    const f = env({ tracked: true, assignments: 1 });
+    expect(f.recovery.kind).toBe('computed');
+    expect(f.recovery.points).toBeGreaterThan(0);
+    expect(f.fix!.command).toBe('git rm --cached -- .env');
+    expect(f.then!.changes).toBe(`${RULE} The re-scored +${f.recovery.points} comes from this step, not from the command before it.`);
+  });
+
+  it('names no step when no points are re-scored, or when the rule is the first step', () => {
+    expect(env({ tracked: true, assignments: 1, warn: [] }).then!.changes).toBe(RULE);
+    expect(env({ tracked: false, assignments: 1 }).fix!.changes).toBe(RULE);
+  });
+
+  it('says guard resign needs a terminal or --ci', () => {
+    const r = build({ warn: [], hmaScore: 90, guard: 'tampered', tampered: ['package.json'], hmaFindings: [] });
+    const resign = r.reportFindings.find(f => f.foundBy[0].source === 'guard')!.then!;
+    expect(resign.command).toBe('opena2a guard resign');
+    expect(resign.changes).toContain('asks for confirmation at a terminal; without one it refuses unless --ci is passed');
+  });
+});
+
+describe('commands that need a POSIX shell', () => {
+  const env = (name: string) => build({
+    warn: ['.env protection', 'Lock file'], hmaScore: 90, guard: 'valid', hmaFindings: [hma('PERM-001', 'high', 'permissions', name)],
+    envFiles: [{ path: name, assignments: 1, gitIgnored: false, gitTracked: true, stagedByAddAll: true, mode: '-rw-r--r--' }],
+  });
+
+  it('name it, whether the tool is a shell or a quoted path is passed to git', () => {
+    for (const c of [...commandsOf(env('.env')), ...commandsOf(env('a b/.env'))]) {
+      const needsPosix = c.tool === 'shell' || c.command.includes("'");
+      expect([c.command, c.shell]).toEqual([c.command, needsPosix ? 'posix' : undefined]);
+    }
+    expect(commandsOf(env('a b/.env')).filter(c => c.tool === 'git').map(c => c.shell)).toEqual(['posix', 'posix']);
+    expect(commandsOf(env('.env')).filter(c => c.tool === 'git').map(c => c.shell)).toEqual([undefined, undefined]);
   });
 });
 
