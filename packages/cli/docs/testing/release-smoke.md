@@ -226,6 +226,33 @@ npm run release-smoke:comply   # all assertions pass; exit 0
 Fail the release if any assertion fails. A raw-secret leak is a P0 — the command
 exists to keep sensitive data out of an LLM, so it must not print it itself.
 
+## Captures in the guides
+
+The guides under `docs/` show output kept in `docs/captures/`. Each capture is a
+hand run in a prepared environment, described in the `.json` file beside it; no
+script makes them. `npm test` holds each capture of the CLI to a range of two
+versions: the one `packages/cli/package.json` names, and the release before it.
+
+- **A release may keep the captures of the release before it.** The version in
+  `packages/cli/package.json` rises before the release is published, and until
+  the release is out the one before it is the newest build a reader can
+  install. Do not take the captures again in the release commit.
+- **After the release, take the captures again from the published CLI**, as an
+  ordinary change: run each sidecar's command with the published version, and
+  change the capture, its sidecar and the label in the guide together. Do it
+  before the version rises again; a capture two releases back fails the tests.
+- **One guide, one version.** A guide that shows a capture of one release beside
+  a capture of another fails the tests, so take all of a guide's captures again
+  in the same change.
+- A capture of a tool the CLI depends on is held to the exact version
+  `packages/cli/package.json` pins, and is taken again in the change that moves
+  the pin.
+
+The release before is the highest dated heading of the root `CHANGELOG.md`
+(`## [X.Y.Z] - YYYY-MM-DD`) below the current version, so the heading of the
+release being prepared goes above it and the older one stays. The rule is in
+`packages/cli/scripts/capture-versions.ts`.
+
 ## When this checklist isn't enough
 
 - If the diff touches `src/router.ts` or any subcommand action — also run the relevant subcommand against a real target (`opena2a check express`, `opena2a status`, etc.) — telemetry hooks fire on the postAction phase, so a broken hook only surfaces with a real action.
