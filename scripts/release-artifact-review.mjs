@@ -572,7 +572,130 @@ function resolveHackmyagent() {
   if (!existsSync(bin)) {
     throw new Precondition('node_modules/.bin/hackmyagent does not exist — run `npm ci --ignore-scripts` first');
   }
-  return { bin: realpathSync(bin), version };
+  return { bin: realpathSync(bin), version, dir: realpathSync(path.dirname(pkgPath)) };
+}
+
+// ---------------------------------------------------------------------------
+// The scanner's workspace links.
+//
+// `npm ci` satisfies a dependency of the installed scanner with a link into
+// `packages/` whenever a workspace carries a version in the range it asks for
+// (hackmyagent 0.33.0: @opena2a/registry-client, shared, check-core,
+// contribute and telemetry). A link has no `dist` until that workspace is
+// built, and release.yml's `review` job installs and builds nothing: the
+// scanner stopped at `Cannot find module
+// .../node_modules/@opena2a/registry-client/dist/index.js`, so the tarball was
+// not scanned and the review of every tarball failed, whichever package the
+// tag named (run for `shared-v0.1.3`, 2026-10-25).
+//
+// So the script compiles the links itself, before the scanner starts, and
+// only those: the packages reached from the scanner through `dependencies`
+// and `optionalDependencies`, resolved the way Node resolves them, whose real
+// path is in this repository's source and whose entry file is not there. A
+// package whose build is more than `tsc` is not run from here; it is named
+// and the scan reports a precondition. So does a compile that fails, and one
+// that leaves the entry file missing: a scanner that cannot load is never a
+// pass. Each package built is named in the check's detail.
+// ---------------------------------------------------------------------------
+
+function readManifest(dir) {
+  try {
+    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The directory Node loads `name` from when a file under `fromDir` requires it, or null. */
+function resolveInstalledPackage(fromDir, name) {
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', name);
+    if (existsSync(path.join(candidate, 'package.json'))) return realpathSync(candidate);
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+/** True for a directory in this repository's own source, which is what a workspace link resolves to. */
+function isWorkspaceSource(dir) {
+  const rel = path.relative(realpathSync(REPO_ROOT), dir);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.split(path.sep).includes('node_modules');
+}
+
+/**
+ * Workspace packages the scanner can load, each after the workspace packages
+ * it needs itself, so a compile finds the declarations of the one before it.
+ */
+function scannerWorkspaceLinks(scannerDir) {
+  const seen = new Set();
+  const links = [];
+  const visit = (dir, withDev) => {
+    if (seen.has(dir)) return;
+    seen.add(dir);
+    const manifest = readManifest(dir);
+    if (!manifest) return;
+    const workspace = dir !== scannerDir && isWorkspaceSource(dir);
+    // A workspace is compiled against its devDependencies too; an installed
+    // package never loads its own.
+    const names = Object.keys({
+      ...(manifest.dependencies ?? {}),
+      ...(manifest.optionalDependencies ?? {}),
+      ...(withDev || workspace ? manifest.devDependencies ?? {} : {}),
+    }).sort();
+    for (const name of names) {
+      const dep = resolveInstalledPackage(dir, name);
+      // Only links are followed out of a workspace's devDependencies: its
+      // compiler and test runner are not the scanner's to load.
+      if (dep && (!workspace || isWorkspaceSource(dep))) visit(dep, false);
+    }
+    if (workspace) links.push({ dir, manifest });
+  };
+  visit(scannerDir, false);
+  return links;
+}
+
+/** Compile every workspace link of the scanner that has no entry file. Returns the detail lines. */
+function buildScannerWorkspaceLinks(scanner) {
+  const built = [];
+  for (const { dir, manifest } of scannerWorkspaceLinks(scanner.dir)) {
+    const entry = path.join(dir, manifest.main ?? 'index.js');
+    if (existsSync(entry)) continue;
+    const label = `${manifest.name}@${manifest.version}`;
+    const where = path.relative(REPO_ROOT, dir) || dir;
+    const why = `hackmyagent@${scanner.version} loads ${label} through a link to ${where}, and ${path.relative(dir, entry)} is not there`;
+    const build = manifest.scripts?.build;
+    if (build !== 'tsc') {
+      throw new Precondition(
+        `${why}; its build script is ${build === undefined ? 'absent' : `"${build}"`}, which this review does not run, so the tarball was not scanned`
+      );
+    }
+    let tsc;
+    try {
+      tsc = createRequire(path.join(dir, 'package.json')).resolve('typescript/bin/tsc');
+    } catch {
+      throw new Precondition(`${why}; typescript is not installed to compile it — run \`npm ci --ignore-scripts\` first`);
+    }
+    // A whole compile, not an incremental one: every workspace is a composite
+    // project that keeps tsconfig.tsbuildinfo beside its sources, and with
+    // that record present and `dist` gone a plain `tsc` emits nothing and
+    // exits 0. --noEmitOnError: a compile that fails leaves no entry file
+    // behind for the next review of this run to take for a build.
+    const res = spawnSync(process.execPath, [tsc, '--composite', 'false', '--incremental', 'false', '--noEmitOnError'], {
+      cwd: dir,
+      encoding: 'utf8',
+      timeout: 300_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (res.error || res.status !== 0) {
+      throw new Precondition(
+        `${why}; compiling it failed (${res.error ? res.error.message : `exit ${res.status}`}), so the tarball was not scanned: ${short(`${res.stdout ?? ''}${res.stderr ?? ''}`, 300)}`
+      );
+    }
+    if (!existsSync(entry)) {
+      throw new Precondition(`${why}; compiling it produced no ${path.relative(dir, entry)}, so the tarball was not scanned`);
+    }
+    built.push(`compiled ${label} in ${where} for the scanner, which loads it through a workspace link that had no ${path.relative(dir, entry)}`);
+  }
+  return built;
 }
 
 function checkCredentialScan(extractedRoot, scratchRoot) {
@@ -582,8 +705,10 @@ function checkCredentialScan(extractedRoot, scratchRoot) {
   }
 
   let scanner;
+  let compiled;
   try {
     scanner = resolveHackmyagent();
+    compiled = buildScannerWorkspaceLinks(scanner);
   } catch (e) {
     if (e instanceof Precondition) return { status: 'precondition', detail: [e.message] };
     throw e;
@@ -600,7 +725,7 @@ function checkCredentialScan(extractedRoot, scratchRoot) {
   // files plus one control per batch keeps every batch far under the cap, and
   // every batch carries its OWN control so no batch's silence goes unproven.
   const shippedFiles = [...walkFiles(distRoot)];
-  const detail = [];
+  const detail = [...compiled];
   for (const f of shippedFiles) {
     if (f.rel.split('/').includes('dist')) {
       // A dist/ directory nested inside dist/ would be skipped by the scanner
