@@ -20,8 +20,25 @@ function esc(s: string | null | undefined): string {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/**
+ * The report as JSON that is safe as the text of a script element.
+ *
+ * Inside a script element the HTML tokenizer keys on `<!--` and `<script` as
+ * well as on `</script`: after `<!--<script>` it reads the element's own
+ * closing tag as script text, and nothing after it runs. Every `<` is written
+ * as its JSON escape, so no text in the data can move the tokenizer, and
+ * JSON.parse gives the same value back. U+2028 and U+2029 are escaped as well,
+ * so the text is also valid where it is read as JavaScript.
+ */
+function embeddedReportJson(report: ReviewReport): string {
+  return JSON.stringify(report)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export function generateReviewHtml(report: ReviewReport): string {
-  const jsonData = JSON.stringify(report).replace(/<\//g, '<\\/');
+  const jsonData = embeddedReportJson(report);
 
   return `<!DOCTYPE html>
 <html lang="en">
