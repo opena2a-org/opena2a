@@ -65,6 +65,12 @@ export interface AdvisoryCheck {
   reason: string | null;
   /** True when OPENA2A_ADVISORIES=off or --no-advisories turned the request off. */
   turnedOff: boolean;
+  /** True when no list was read because the configured registry.url cannot be
+   *  used: the validator refused it (plain HTTP to a host that is not
+   *  loopback, or a value that is not a URL), or it holds a user name or
+   *  password, which fetch refuses. Waiting for the Registry does not help
+   *  then; the URL has to be corrected. */
+  urlRefused: boolean;
 }
 
 /** The request reads the advisories published in this many days... */
@@ -79,8 +85,8 @@ export const ADVISORIES_ENV = 'OPENA2A_ADVISORIES';
 export const NO_ADVISORIES_FLAG = '--no-advisories';
 
 /** The result when no advisory list was read. */
-export function advisoriesNotChecked(reason: string | null = null, turnedOff = false): AdvisoryCheck {
-  return { advisories: [], matchedPackages: [], total: 0, listed: 0, fromCache: false, checked: false, reason, turnedOff };
+export function advisoriesNotChecked(reason: string | null = null, turnedOff = false, urlRefused = false): AdvisoryCheck {
+  return { advisories: [], matchedPackages: [], total: 0, listed: 0, fromCache: false, checked: false, reason, turnedOff, urlRefused };
 }
 
 function advisoriesTurnedOff(): boolean {
@@ -108,6 +114,18 @@ function urlParts(registryUrl: string): string | null {
     return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
   } catch {
     return null;
+  }
+}
+
+/** Whether a Registry URL holds a user name or password. fetch sends no
+ *  request to such a URL, so no advisory list is read from it however long
+ *  the Registry is waited for. */
+function holdsCredentials(registryUrl: string): boolean {
+  try {
+    const u = new URL(registryUrl);
+    return u.username !== '' || u.password !== '';
+  } catch {
+    return false;
   }
 }
 
@@ -294,13 +312,13 @@ function writeCache(registryUrl: string, data: AdvisoryResponse): void {
  * about the project: dependencies are matched against the list here, on this
  * machine. When no list is read, `reason` says why in one line.
  */
-async function fetchAdvisories(registryUrl: string): Promise<{ data: AdvisoryResponse } | { reason: string }> {
+async function fetchAdvisories(registryUrl: string): Promise<{ data: AdvisoryResponse } | { reason: string; urlRefused?: boolean }> {
   // The validator accepts an empty URL, which would build a relative one.
   if (!registryUrl) return { reason: 'no Registry URL is configured' };
   try {
     validateRegistryUrl(registryUrl);
   } catch (err) {
-    return { reason: refusalReason(err) };
+    return { reason: refusalReason(err), urlRefused: true };
   }
   const where = shownUrl(registryUrl);
   const since = new Date(Date.now() - ADVISORY_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
@@ -549,7 +567,9 @@ export async function checkAdvisories(
     fromCache = true;
   } else {
     const fetched = await fetchAdvisories(registryUrl);
-    if ('reason' in fetched) return advisoriesNotChecked(fetched.reason);
+    if ('reason' in fetched) {
+      return advisoriesNotChecked(fetched.reason, false, fetched.urlRefused === true || holdsCredentials(registryUrl));
+    }
     data = fetched.data;
     writeCache(registryUrl, data);
   }
@@ -564,7 +584,7 @@ export async function checkAdvisories(
   const total = typeof data.total === 'number' && Number.isFinite(data.total) ? Math.max(data.total, received) : received;
 
   if (listed === 0) {
-    return { advisories: [], matchedPackages: [], total, listed, fromCache, checked: true, reason: null, turnedOff: false };
+    return { advisories: [], matchedPackages: [], total, listed, fromCache, checked: true, reason: null, turnedOff: false, urlRefused: false };
   }
 
   // Match advisories against project packages
@@ -595,6 +615,7 @@ export async function checkAdvisories(
     checked: true,
     reason: null,
     turnedOff: false,
+    urlRefused: false,
   };
 }
 
@@ -603,7 +624,7 @@ export async function checkAdvisories(
  * OPENA2A_ADVISORIES=off or `skip` is true (--no-advisories), otherwise read
  * from the Registry `resolveRegistryUrl` names. A configured URL the resolver refuses leaves the advisories not
  * checked, with the refusal, named without the URL's user name and
- * password, as the reason.
+ * password, as the reason, and `urlRefused` set.
  */
 export async function readAdvisories(
   dir: string,
@@ -620,7 +641,7 @@ export async function readAdvisories(
   try {
     registryUrl = await resolveRegistryUrl();
   } catch (err) {
-    return advisoriesNotChecked(refusalReason(err));
+    return advisoriesNotChecked(refusalReason(err), false, true);
   }
   // The advisory check never stops review or init: an error the read or the
   // comparison throws leaves the advisories not checked. Its message is not

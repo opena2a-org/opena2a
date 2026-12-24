@@ -245,6 +245,9 @@ export interface InitPhaseData {
     total: number;
     notCheckedReason: string | null;
     turnedOff: boolean;
+    /** The configured registry.url cannot be used, so the next step is to
+     *  correct it, not to wait for the Registry. */
+    urlRefused: boolean;
   };
   /** Env files in the tree with their git state, value count and mode. */
   envFiles: EnvFileFact[];
@@ -1079,6 +1082,7 @@ async function runInitPhase(
       total: advisoryCheck.total,
       notCheckedReason: advisoryCheck.reason,
       turnedOff: advisoryCheck.turnedOff,
+      urlRefused: advisoryCheck.urlRefused,
     },
     envFiles: collectEnvFileFacts(targetDir),
   };

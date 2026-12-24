@@ -398,6 +398,60 @@ describe('advisory findings, scope and reasons in review and init (#464)', () =>
     expect(mockFetch).not.toHaveBeenCalled();
   }, 60_000);
 
+  // Regression (#552): the Hygiene tab said "Run the review again when the
+  // Registry is reachable." under a registry.url that was refused, which no
+  // amount of waiting corrects.
+  const SET_URL_STEP = 'Set registry.url to an https URL, or an http URL on a loopback address, without a user name or password, then run the review again.';
+  const WAIT_STEP = 'Run the review again when the Registry is reachable.';
+
+  it('a registry.url the validator refuses is followed by the step that corrects it', async () => {
+    for (const url of ['http://registry.internal.example', 'http://FAKE-user:FAKE-pw@registry.internal.example']) {
+      registry.answer = refusalOf(url);
+
+      const { report } = await runReview();
+      const t = hygieneText(report);
+
+      expect(report.initData.advisoriesChecked, url).toBe(false);
+      expect(report.initData.advisoryRead.urlRefused, url).toBe(true);
+      expect(t, url).toContain(`Reason: Registry URL must use HTTPS: http://registry.internal.example. ${SET_URL_STEP}`);
+      expect(t, url).not.toContain(WAIT_STEP);
+      expect(t, url).not.toMatch(/fake/i);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+  }, 60_000);
+
+  // The validator accepts this URL and fetch refuses it, as the Request
+  // constructor does here.
+  it('an https registry.url with a user name and password is followed by the step that corrects it', async () => {
+    registry.answer = 'https://FAKE-user:FAKE-pw@registry.internal.example';
+    mockFetch.mockImplementation(async (input: string) => new Request(input));
+
+    const { report } = await runReview();
+    const t = hygieneText(report);
+
+    expect(report.initData.advisoriesChecked).toBe(false);
+    expect(report.initData.advisoryRead.urlRefused).toBe(true);
+    expect(t).toContain(SET_URL_STEP);
+    expect(t).not.toContain(WAIT_STEP);
+    expect(t).not.toMatch(/fake/i);
+  });
+
+  it('a registry.url that is accepted and does not answer keeps the step that waits for the Registry', async () => {
+    for (const url of [REGISTRY_URL, 'http://localhost:8080']) {
+      registry.answer = url;
+      mockFetch.mockReset();
+      mockFetch.mockRejectedValue(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
+
+      const { report } = await runReview();
+      const t = hygieneText(report);
+
+      expect(report.initData.advisoriesChecked, url).toBe(false);
+      expect(report.initData.advisoryRead.urlRefused, url).toBe(false);
+      expect(t, url).toContain(WAIT_STEP);
+      expect(t, url).not.toContain(SET_URL_STEP);
+    }
+  }, 60_000);
+
   it('OPENA2A_ADVISORIES=off makes no request and says how to turn the check back on', async () => {
     process.env.OPENA2A_ADVISORIES = 'off';
 
@@ -407,6 +461,7 @@ describe('advisory findings, scope and reasons in review and init (#464)', () =>
     expect(mockFetch).not.toHaveBeenCalled();
     expect(report.initData.advisoriesChecked).toBe(false);
     expect(report.initData.advisoryRead.turnedOff).toBe(true);
+    expect(report.initData.advisoryRead.urlRefused).toBe(false);
     expect(t).toContain('not checked');
     expect(t).toContain('Unset OPENA2A_ADVISORIES and drop --no-advisories to check them.');
   });
