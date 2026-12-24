@@ -289,6 +289,16 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'the opena2a stub and jq as its own children) and spawnSync(jq --version | jq -s -c .), ' +
       'one at a time (#432)',
   },
+  'repo/post-incident-review-doc.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js identity|guard|shield ... and <command> --help) into scratch ' +
+      'HOMEs and projects, execFileSync(git ls-files -z) once, spawnSync(bash -o pipefail -c ' +
+      '<documented jq example>) per example (bash runs jq as its own child) and spawnSync(jq ' +
+      '--version | jq -s -c .), one at a time; execFile(node dist/index.js identity audit|sync), ' +
+      'awaited one at a time, while an http listener on 127.0.0.1 in the test process answers',
+  },
   'repo/no-internal-references.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
