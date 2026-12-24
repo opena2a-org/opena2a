@@ -287,12 +287,12 @@ const CODE_SPAN_SIGN_STEP = {
 /**
  * The two bare-prose lines the negative case plants. Appended to IN-MEMORY
  * copies — nothing here writes to the tree. Their landing line numbers are
- * fixed by the files' current lengths (README.md 103 lines, developer.md 316),
+ * fixed by the files' current lengths (README.md 106 lines, developer.md 316),
  * and pinning them is what proves the report addresses the right line and not
  * merely some line.
  */
 const PLANTED: Readonly<Record<string, { readonly text: string; readonly line: number }>> = {
-  'README.md': { text: 'Use npx -y opena2a-cli detect to list agents.', line: 107 },
+  'README.md': { text: 'Use npx -y opena2a-cli detect to list agents.', line: 108 },
   'docs/use-cases/developer.md': {
     text: 'Run npx opena2a-cli review from your project root.',
     line: 318,
@@ -505,7 +505,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const { fenced, codeSpan, bare } = classify(plant(readWalkedSet()));
 
     expect(bare.map((o) => `${o.file}:${o.line}`)).toEqual([
-      'README.md:107',
+      'README.md:108',
       'docs/use-cases/developer.md:318',
     ]);
     expect(bare).toHaveLength(2);

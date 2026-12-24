@@ -94,6 +94,7 @@ In this repository:
 - [Post-incident review](docs/post-incident-review.md): reading the local audit log.
 - [Recorded walkthrough of `review`](docs/images/review-demo.gif).
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md) and [status](STATUS.md).
+- [LLM instructions](llm-instructions.md): how an LLM runs the CLI.
 
 Elsewhere:
 
