@@ -10,14 +10,49 @@
  * what was stored for another.
  */
 
-import { AimClient, loadServerConfig } from './aim-client.js';
+import { AimClient, loadServerConfig, type StorableApiKey } from './aim-client.js';
 import { loadAuth, saveAuth, isAuthValid } from './auth.js';
 import { resolveServerUrl } from './server-url.js';
+import { envApiKey } from './env-api-key.js';
+
+/**
+ * Where an API key came from: typed with --api-key (`flag`), read from
+ * OPENA2A_INTERNAL_API_KEY (`env`), or kept with the agent connection
+ * (`stored`).
+ */
+export type ApiKeySource = 'flag' | 'env' | 'stored';
 
 export interface ServerSignIn {
   token?: string;
   apiKey?: string;
+  /** Where `apiKey` came from. Set whenever `apiKey` is. */
+  apiKeySource?: ApiKeySource;
   agentId?: string;
+}
+
+/**
+ * The API key a command may write to the stored agent connection: the key,
+ * unless it came from the environment or its source is not known. A
+ * credential from the environment is never persisted.
+ *
+ * The source decides, not the value: a key typed with --api-key or already
+ * stored is storable also when the environment holds the same value. This is
+ * the only place a StorableApiKey is made, and `saveServerConfig` takes no
+ * other kind of key, so a command that saves a connection has to come here.
+ */
+export function storableApiKey(signIn: Pick<ServerSignIn, 'apiKey' | 'apiKeySource'>): StorableApiKey | undefined {
+  const { apiKey, apiKeySource } = signIn;
+  return apiKey && (apiKeySource === 'flag' || apiKeySource === 'stored') ? (apiKey as StorableApiKey) : undefined;
+}
+
+/**
+ * The API key a command that takes one from the user signs in with, and where
+ * it came from: OPENA2A_INTERNAL_API_KEY first, then --api-key.
+ */
+export function apiKeyFromEnvOrFlag(flagValue: string | undefined): Pick<ServerSignIn, 'apiKey' | 'apiKeySource'> {
+  const fromEnv = envApiKey();
+  if (fromEnv) return { apiKey: fromEnv, apiKeySource: 'env' };
+  return flagValue ? { apiKey: flagValue, apiKeySource: 'flag' } : {};
 }
 
 /** The origin of a server URL or --server value, or undefined when it is not an http(s) URL. */
@@ -48,7 +83,16 @@ export interface TypedApiKey {
  * expired gives the token before a token kept with the agent connection,
  * which is a copy that is not refreshed. A key typed with --api-key replaces
  * the stored key for the server typed with it, or, typed without --server,
- * for the server the command sends to.
+ * for the server the command sends to. A key in OPENA2A_INTERNAL_API_KEY
+ * replaces both: it is read first, for whichever server the command sends to.
+ * `apiKeySource` says which of the three the key is, so that a caller that
+ * saves a connection can leave out a key that came from the environment.
+ *
+ * When the environment key is returned, `token` is absent: the command signs
+ * in with that key alone and does not fall back to a stored login or token.
+ * If the server refuses the key, the command reports the refusal; unset the
+ * variable to sign in with what is stored. Nothing stored is changed by this:
+ * the token is left out of the returned value only.
  */
 export function authFor(serverUrl: string, typed: TypedApiKey = {}): ServerSignIn {
   const found: ServerSignIn = {};
@@ -59,11 +103,22 @@ export function authFor(serverUrl: string, typed: TypedApiKey = {}): ServerSignI
   const connection = loadServerConfig();
   if (connection && sameOrigin(connection.serverUrl, serverUrl)) {
     found.token ??= connection.accessToken || undefined;
-    found.apiKey = connection.apiKey || undefined;
+    if (connection.apiKey) {
+      found.apiKey = connection.apiKey;
+      found.apiKeySource = 'stored';
+    }
     found.agentId = connection.agentId || undefined;
   }
   if (typed.apiKey && (!typed.apiKeyServer || sameOrigin(typed.apiKeyServer, serverUrl))) {
     found.apiKey = typed.apiKey;
+    found.apiKeySource = 'flag';
+  }
+  const fromEnv = envApiKey();
+  if (fromEnv) {
+    // The key is read first, so no stored token is used beside it.
+    found.apiKey = fromEnv;
+    found.apiKeySource = 'env';
+    delete found.token;
   }
   return found;
 }

@@ -9,6 +9,7 @@
  */
 
 import { routeThroughEnvProxy, describeProxyRoute, fetchWithEnvProxy, type ProxyRoute } from './env-proxy.js';
+import { redactEnvApiKey } from './env-api-key.js';
 
 // ---------------------------------------------------------------------------
 // Types — mirror the AIM server API shapes (camelCase)
@@ -133,13 +134,25 @@ export class AimClient {
   private readonly timeoutMs: number;
   private readonly apiKey?: string;
   private readonly accessToken?: string;
+  private readonly credential?: AimCredential;
 
-  constructor(serverUrl: string, options?: { timeoutMs?: number; apiKey?: string; accessToken?: string }) {
+  /**
+   * `credential` signs in every request that carries no credential of its
+   * own, exactly as a per-call credential does: an API key goes in X-API-Key,
+   * the header the AIM server reads, and a token goes as a bearer token.
+   * `apiKey` is the older option: it goes in X-AIM-API-Key. A caller passes
+   * a key in one of the two, so the key leaves in one header.
+   */
+  constructor(
+    serverUrl: string,
+    options?: { timeoutMs?: number; apiKey?: string; accessToken?: string; credential?: AimCredential },
+  ) {
     // Normalize: strip trailing slash
     this.baseUrl = serverUrl.replace(/\/+$/, '');
     this.timeoutMs = options?.timeoutMs ?? 10_000;
     this.apiKey = options?.apiKey;
     this.accessToken = options?.accessToken;
+    this.credential = options?.credential;
   }
 
   /** The AIM server URL requests go to, without a trailing slash. */
@@ -183,12 +196,17 @@ export class AimClient {
     return this.post('/api/v1/agents', serverBody);
   }
 
-  async listAgents(token: string, params?: { page?: number; pageSize?: number }): Promise<AgentListResponse> {
+  /**
+   * The server's agents. The credential is a token, as before, or an API key
+   * as `{ apiKey }`: a string still goes as a bearer token, so a caller that
+   * passes a token sends what it sent.
+   */
+  async listAgents(credential: AimCredential, params?: { page?: number; pageSize?: number }): Promise<AgentListResponse> {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     const query = qs.toString();
-    return this.get(`/api/v1/agents${query ? '?' + query : ''}`, token);
+    return this.get(`/api/v1/agents${query ? '?' + query : ''}`, credential);
   }
 
   async getAgent(credential: AimCredential, agentId: string): Promise<ServerAgent> {
@@ -367,12 +385,23 @@ export class AimClient {
 
   // ---- Generic HTTP helpers -----------------------------------------------
 
-  private async get<T>(path: string, credential?: AimCredential, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { 'Accept': 'application/json' };
+  /**
+   * The headers that sign in one request, the same for every method: the
+   * per-call credential, else the client's `credential`, else its access
+   * token; and the client's `apiKey` in X-AIM-API-Key.
+   */
+  private authHeaders(perCall?: AimCredential): Record<string, string> {
+    const headers: Record<string, string> = {};
+    const credential = perCall ?? this.credential;
     if (typeof credential === 'object') headers['X-API-Key'] = credential.apiKey;
     else if (credential) headers['Authorization'] = `Bearer ${credential}`;
     else if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
     if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
+    return headers;
+  }
+
+  private async get<T>(path: string, credential?: AimCredential, signal?: AbortSignal): Promise<T> {
+    const headers: Record<string, string> = { 'Accept': 'application/json', ...this.authHeaders(credential) };
 
     const response = await this.fetch(path, { method: 'GET', headers }, signal);
     return this.parseResponse<T>(response);
@@ -383,9 +412,7 @@ export class AimClient {
       'Accept': 'application/json',
       'Content-Type': 'application/json',
     };
-    if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
-    if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
-    Object.assign(headers, extraHeaders);
+    Object.assign(headers, this.authHeaders(), extraHeaders);
 
     const response = await this.fetch(path, {
       method: 'POST',
@@ -399,9 +426,8 @@ export class AimClient {
     const headers: Record<string, string> = {
       'Accept': 'application/json',
       'Content-Type': 'application/json',
+      ...this.authHeaders(),
     };
-    if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
-    if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
 
     const response = await this.fetch(path, {
       method: 'PUT',
@@ -412,9 +438,7 @@ export class AimClient {
   }
 
   private async del<T>(path: string): Promise<T> {
-    const headers: Record<string, string> = { 'Accept': 'application/json' };
-    if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
-    if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
+    const headers: Record<string, string> = { 'Accept': 'application/json', ...this.authHeaders() };
 
     const response = await this.fetch(path, { method: 'DELETE', headers });
     return this.parseResponse<T>(response);
@@ -480,6 +504,10 @@ export class AimClient {
       } catch {
         serverMsg = text;
       }
+      // A server that repeats the environment key back in its answer does
+      // not get it printed: the key's value is replaced before the answer
+      // becomes an error. Nothing changes when the variable is not set.
+      if (typeof serverMsg === 'string') serverMsg = redactEnvApiKey(serverMsg);
       throw new AimServerError(
         `AIM server returned ${response.status}: ${serverMsg}`,
         response.status,
@@ -491,7 +519,7 @@ export class AimClient {
       return JSON.parse(text) as T;
     } catch {
       throw new AimServerError(
-        `Invalid JSON response from AIM server: ${text.slice(0, 200)}`,
+        `Invalid JSON response from AIM server: ${redactEnvApiKey(text).slice(0, 200)}`,
         response.status,
       );
     }
@@ -536,7 +564,33 @@ export function loadServerConfig(): ServerConfig | null {
   }
 }
 
-export function saveServerConfig(config: ServerConfig): void {
+/**
+ * An API key that may be written to the stored agent connection. Only
+ * `storableApiKey` (identity-auth-lookup.ts) makes one, from a key whose
+ * source is known and is not the environment, so a key read from
+ * OPENA2A_INTERNAL_API_KEY does not type-check as one.
+ */
+export type StorableApiKey = string & { readonly __storableApiKey: true };
+// The brand is a compile-time check, and a cast to this type would get past
+// it. So the cast is written once in this package, inside
+// `storableApiKey`, and never elsewhere: identity-env-api-key-not-stored.test.ts
+// reads every source file under src/ and fails if a second cast appears. A
+// caller that has a key to save calls `storableApiKey` with the key's source.
+// What the brand cannot see, that test also covers: it runs each command
+// that saves a connection and reads the saved files back.
+
+/** The agent connection as it is written: its key, if any, is a StorableApiKey. */
+export type ServerConfigToSave = Omit<ServerConfig, 'apiKey'> & { apiKey?: StorableApiKey };
+
+/**
+ * Write the agent connection. What decides whether a key is written is where
+ * it came from, never its value: the parameter takes a key only as a
+ * StorableApiKey, and a credential from the environment is never one. A key
+ * typed with --api-key or already stored is written unchanged, also when the
+ * environment happens to hold the same value. The caller's object is not
+ * changed.
+ */
+export function saveServerConfig(config: ServerConfigToSave): void {
   const dir = identitiesDir();
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
