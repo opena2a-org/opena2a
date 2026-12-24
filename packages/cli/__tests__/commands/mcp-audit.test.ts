@@ -134,6 +134,67 @@ describe('mcp-audit', () => {
       expect(servers[0].url).toBe('http://localhost:3001/sse');
     });
 
+    it('parses a server defined with transport.url', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          filesystem: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] },
+          memory: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
+          local: { command: 'node', args: ['server.js'] },
+          python: { command: 'uvx', args: ['mcp-server-git'] },
+          remote: { url: 'https://remote.example.com/sse' },
+          nested: {
+            transport: { type: 'sse', url: 'https://nested.example.com/sse' },
+            env: { API_KEY: 'test-key' },
+            tools: ['search'],
+          },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers).toHaveLength(6);
+
+      const nested = servers.find(s => s.name === 'nested');
+      expect(nested?.transport).toBe('sse');
+      expect(nested?.url).toBe('https://nested.example.com/sse');
+      expect(nested?.env).toEqual({ API_KEY: 'test-key' });
+      expect(nested?.capabilities).toEqual(['tools']);
+    });
+
+    it('prefers a top-level url over transport.url', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          both: {
+            url: 'https://top.example.com/sse',
+            transport: { type: 'sse', url: 'https://nested.example.com/sse' },
+          },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers).toHaveLength(1);
+      expect(servers[0].url).toBe('https://top.example.com/sse');
+    });
+
+    it('skips an entry whose transport holds no url string', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          valid: { command: 'npx', args: ['server'] },
+          named: { transport: 'sse' },
+          empty: { transport: null },
+          numeric: { transport: { type: 'sse', url: 3001 } },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers.map(s => s.name)).toEqual(['valid']);
+    });
+
     it('parses flat config format (no mcpServers wrapper)', () => {
       const configPath = path.join(tempDir, 'mcp.json');
       const config = {

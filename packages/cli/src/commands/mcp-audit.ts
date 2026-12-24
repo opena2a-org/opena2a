@@ -98,7 +98,11 @@ function parseConfigFile(filePath: string, label: string): McpServerEntry[] {
     for (const [name, config] of Object.entries(servers)) {
       if (typeof config !== 'object' || config === null) continue;
 
-      const hasUrl = typeof config.url === 'string';
+      // Some clients nest the endpoint: { transport: { type, url } }. A top-level url wins.
+      const url = typeof config.url !== 'string' && typeof config.transport?.url === 'string'
+        ? config.transport.url
+        : config.url;
+      const hasUrl = typeof url === 'string';
       const hasCommand = typeof config.command === 'string';
       if (!hasUrl && !hasCommand) continue;
 
@@ -112,7 +116,7 @@ function parseConfigFile(filePath: string, label: string): McpServerEntry[] {
         transport,
         command: config.command,
         args,
-        url: config.url,
+        url,
         env: config.env,
         capabilities,
         pinnedVersion,
