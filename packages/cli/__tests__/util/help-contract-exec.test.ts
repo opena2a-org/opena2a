@@ -305,16 +305,20 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         },
       },
       {
-        when: 'the --report or --export-csv file could not be written',
-        args: (s) => ['detect', '--ci', '--report', join(s.project, 'missing', 'report.html')],
-      },
-      {
-        when: 'the --report or --export-csv file could not be written',
+        when: 'the --export-csv file could not be written',
         args: (s) => ['detect', '--ci', '--export-csv', join(s.project, 'missing', 'assets.csv')],
       },
     ],
     '2': [
       { when: 'an unsupported --format', args: ['detect', '--ci', '--format', 'sarif'] },
+      {
+        when: 'the --report file could not be written',
+        args: (s) => ['detect', '--ci', '--report', join(s.project, 'missing', 'report.html')],
+      },
+      {
+        when: 'the --report file could not be written',
+        args: (s) => ['detect', '--ci', '--format', 'json', '--report', join(s.project, 'missing', 'report.html')],
+      },
     ],
   },
   scan: {

@@ -1132,7 +1132,8 @@ Auth: set OPENA2A_INTERNAL_API_KEY or INTERNAL_API_KEY (the key is never printed
 Output formats:
   --format text   Audit summary (default)
   --format json   Result on stdout
-  Any other --format value, sarif included, exits 2.`)
+  Any other --format value, sarif included, exits 2.
+  Exits 2 when the --report file cannot be written.`)
     .action(async (directory: string | undefined, opts) => {
       const { detect } = await import('./commands/detect.js');
       const globalOpts = program.opts();

@@ -303,8 +303,8 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
   detect: {
     exit: [
       ['0', 'discovery finished'],
-      ['1', 'the directory cannot be read, or the --report or --export-csv file could not be written'],
-      ['2', 'an unsupported --format'],
+      ['1', 'the directory cannot be read, or the --export-csv file could not be written'],
+      ['2', 'an unsupported --format, or the --report file could not be written'],
     ],
     json: 'prints the result as JSON',
     ci: 'never asks before scanning unknown MCP packages, does not open the --report file, and does not share the summary, and does not print the hint to install hackmyagent when --auto-scan finds it missing; with --auto-scan and contributions enabled, each unknown server scan is still shared',

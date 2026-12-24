@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { getUserConfigDir } from '@opena2a/shared';
 import { bold, dim, green, yellow, red, cyan, orange } from '../util/colors.js';
+import { printable } from '../util/printable.js';
 import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment } from '../util/registry-enrichment.js';
 import { registryPackageFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
@@ -1577,7 +1578,15 @@ export async function detect(options: DetectOptions): Promise<number> {
   if (options.reportPath) {
     const { generateDetectHtml } = await import('../report/detect-html.js');
     const html = generateDetectHtml(result);
-    fs.writeFileSync(options.reportPath, html, 'utf-8');
+    // An unwritable path exits 2, as `review` does: the audit above is
+    // printed, but the report the run was asked for was not produced.
+    try {
+      fs.writeFileSync(options.reportPath, html, 'utf-8');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(red(`Report not written: ${printable(msg)}\n`));
+      return 2;
+    }
     if (!options.ci) {
       const { spawn } = await import('node:child_process');
       const openCmd = os.platform() === 'darwin' ? 'open' : os.platform() === 'win32' ? 'start' : 'xdg-open';
