@@ -1,11 +1,13 @@
 > **[OpenA2A](https://github.com/opena2a-org/opena2a)**: [CLI](https://github.com/opena2a-org/opena2a) · [HackMyAgent](https://github.com/opena2a-org/hackmyagent) · [Secretless](https://github.com/opena2a-org/secretless-ai) · [AIM](https://github.com/opena2a-org/agent-identity-management) · [Browser Guard](https://github.com/opena2a-org/AI-BrowserGuard) · [DVAA](https://github.com/opena2a-org/damn-vulnerable-ai-agent)
 # opena2a
 
-Open-source security platform for AI agents. Installed as `opena2a-cli` on npm.
+Open-source security platform for AI agents. Installed as `opena2a-cli` on npm. In the command below, `my-agent` is the path to your project; run the command from the directory that contains it.
 
 ```bash
 npx opena2a-cli review my-agent
 ```
+
+`review` exits 0 when the composite score is 50 or higher and 1 when the score is below 50. Exit code 1 is the designed result for a low score such as the 30 in the sample below, not a failure of the command. Exit code 2 is a command error: with no `my-agent` directory where you ran the command, it prints `Directory not found` and exits 2.
 
 ```
   OpenA2A Security Review  v0.8.21
