@@ -998,6 +998,31 @@ describe('review', () => {
     }
   });
 
+  it('review returns 2 for a regular file target', async () => {
+    // A regular file passed the existence check and was reviewed as if it were
+    // a project: a score and a report for a tree that was never walked.
+    const file = path.join(tempDir, 'not-a-directory.txt');
+    fs.writeFileSync(file, 'a file, not a project\n');
+    const reportPath = path.join(tempDir, 'report.html');
+
+    const result = await captureOutput(() => review({
+      targetDir: file, ci: true, skipHma: true, autoOpen: false, reportPath,
+    }));
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain(`Not a directory: ${file}`);
+    expect(result.stderr).not.toContain('Directory not found');
+    // Nothing else is printed, so no JSON reaches stdout, and no report is written.
+    expect(result.output).toBe('');
+    expect(fs.existsSync(reportPath)).toBe(false);
+
+    const json = await captureOutput(() => review({
+      targetDir: file, ci: true, skipHma: true, autoOpen: false, format: 'json',
+    }));
+    expect(json.exitCode).toBe(2);
+    expect(json.stderr).toContain('Not a directory');
+    expect(json.output).toBe('');
+  });
+
   it('report writes to custom path', async () => {
     fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'test' }));
     fs.writeFileSync(path.join(tempDir, '.gitignore'), '.env\n');

@@ -17,6 +17,19 @@
  *                                   spec; otherwise npm's E404 on stderr with
  *                                   exit 1, which is what an unpublished
  *                                   version really answers.
+ *   view <spec> <field>, with       Only when the scenario carries `packuments`,
+ *   `packuments` in the scenario    which `scripts/release-artifact-review.mjs`
+ *                                   needs: a map of package name to
+ *                                   `{ repository, versions: { <version>:
+ *                                   { deprecated?, dependencies?, ... } } }`.
+ *                                   `view <name>@<version> --json` prints that
+ *                                   version's manifest, `view <name>@<version>
+ *                                   deprecated` its notice or nothing, `view
+ *                                   <name> repository.url` and `view <name>
+ *                                   name` the packument's own. A name or a
+ *                                   version the map does not hold answers
+ *                                   E404, as the registry does for one it does
+ *                                   not serve.
  *   pack --ignore-scripts -w <ws>   Writes one `.tgz` into --pack-destination,
  *                                   named the way npm names it, with the
  *                                   version read from the REAL workspace
@@ -80,11 +93,48 @@ function registryTarball(name, version) {
 const served = new Set(scenario.served ?? []);
 const scopedDeps = scenario.scopedDeps ?? {};
 
+function notInRegistry(spec, range) {
+  process.stderr.write(
+    'npm error code E404\n' +
+      `npm error 404 No match found for version ${range}\n` +
+      'npm error 404\n' +
+      `npm error 404  '${spec}' is not in this registry.\n`
+  );
+  process.exit(1);
+}
+
+/** The reads of `scripts/release-artifact-review.mjs`, answered from `scenario.packuments`. */
+function doPackumentView(spec, field, wantsJson) {
+  const { name, range } = splitSpec(spec);
+  const packument = scenario.packuments[name];
+  const pinned = spec !== name;
+  const manifest = pinned ? packument?.versions?.[range] : null;
+
+  if (!field && wantsJson && pinned) {
+    if (!manifest) notInRegistry(spec, range);
+    process.stdout.write(JSON.stringify({ name, version: range, ...manifest }));
+    process.exit(0);
+  }
+  if (field === 'deprecated' && !wantsJson && pinned) {
+    if (!manifest) notInRegistry(spec, range);
+    process.stdout.write(manifest.deprecated ? `${manifest.deprecated}\n` : '');
+    process.exit(0);
+  }
+  if ((field === 'repository.url' || field === 'name') && !wantsJson && !pinned) {
+    if (!packument) notInRegistry(spec, 'latest');
+    process.stdout.write(`${field === 'name' ? name : packument.repository ?? ''}\n`);
+    process.exit(0);
+  }
+  // Anything else falls through to the reads modelled below.
+}
+
 function doView() {
   const spec = argv[1];
   const wantsJson = argv.includes('--json');
   const field = argv[2] && !argv[2].startsWith('--') ? argv[2] : null;
   const { name, range } = splitSpec(spec);
+
+  if (scenario.packuments) doPackumentView(spec, field, wantsJson);
 
   // The served probe: `npm view <name>@<version> version`, no --json.
   if (field === 'version' && !wantsJson) {

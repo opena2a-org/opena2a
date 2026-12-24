@@ -13,6 +13,7 @@ import { rebrandBundledCommands } from '../util/rebrand.js';
 import { redactUrlPasswords } from '../util/redact-url-password.js';
 import { ADAPTER_REGISTRY } from '../adapters/registry.js';
 import { knownCommandNames } from '../natural/known-commands.js';
+import { hmaReportsCredential } from './review.js';
 import type {
   CredentialPhaseData, DetectPhaseData, GuardPhaseData, HmaFinding, HmaPhaseData,
   InitPhaseData, RecoverySummary, ReviewFinding, ScoreDimension, ScoreResult, ScoreState,
@@ -28,6 +29,9 @@ export type FindingSource = 'hma' | 'credential-scan' | 'shield' | 'shadow-ai' |
 export interface ReportCommand {
   command: string;
   tool: 'opena2a' | 'git' | 'shell' | 'npm';
+  /** Set when the command text is POSIX shell syntax or runs a POSIX utility, so
+   *  it does not run as written in cmd.exe or PowerShell. */
+  shell?: 'posix';
   /** What running it changes; null when that has not been established. */
   changes: string | null;
 }
@@ -37,8 +41,11 @@ export interface ReportVerify extends Omit<ReportCommand, 'changes'> { expect: s
 
 export interface ReportRecovery {
   /**
-   * atLeast: the re-scored part, HMA's share shows on the next run. nextRun: not re-scorable here.
-   * floorPinned: the fix moves a score input, but `holder` keeps the composite where it is.
+   * atLeast: the re-scored part is above 0, and HMA's share shows on the next run.
+   * nextRun: not re-scorable here. An env-file finding merged with HMA results is atLeast
+   * only when the part re-scored here, its ignore-rule checks, is above 0; when that part
+   * is 0 it is nextRun, unless another analyzer holds the score (floorPinned).
+   * floorPinned: the fix moves a score input or removes a counted credential, but `holder` keeps the composite where it is.
    * none: the composite does not change and no floor holder is the reason; while a floor
    * holds, that means the fix moves no score input.
    */
@@ -189,7 +196,10 @@ function maskPart(part: string, secret: boolean): string {
   let out = redactUrlPasswords(part, MASK).replace(NAMED_VALUE, `$1${MASK}`).replace(FLAG_VALUE, `$1${MASK}`);
   if (secret) {
     const assigned = ASSIGNMENT.exec(out);
-    out = assigned ? (assigned[2].includes(MASK) ? out : assigned[1] + MASK) : out.replace(LONG_TOKEN, MASK);
+    // A value masked only in part keeps its other words; the long tokens among them are masked too.
+    out = assigned
+      ? assigned[1] + (assigned[2].includes(MASK) ? assigned[2].replace(LONG_TOKEN, MASK) : MASK)
+      : out.replace(LONG_TOKEN, MASK);
   }
   return out;
 }
@@ -207,6 +217,12 @@ function shellWord(p: string): string {
   return `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The `shell` field of a command that is not itself shell syntax but takes a
+ *  path: shellWord's quoting is POSIX, and a path it leaves bare needs no shell. */
+function quotingShell(p: string): Pick<ReportCommand, 'shell'> {
+  return SAFE_PATH.test(p) ? {} : { shell: 'posix' };
+}
+
 /** A gitignore rule for exactly this path: a leading ! or # and any of [*?\ would
  *  otherwise read as negation, comment or pattern; a trailing space would be dropped.
  *  A rule cannot hold a control character, so each one is matched by `?`. */
@@ -222,6 +238,7 @@ function ignoreRuleFix(rel: string): ReportCommand {
       ? `printf '\\n${rel}\\n' >> .gitignore`
       : `printf '\\n%s\\n' ${shellWord(ignorePattern(rel))} >> .gitignore`,
     tool: 'shell',
+    shell: 'posix',
     changes: 'Appends one ignore rule to .gitignore, creating the file if needed.',
   };
 }
@@ -336,13 +353,14 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
   const current = score(state);
   const recovery = (effect: Effect | null, uncomputed: string[]): ReportRecovery => {
     const from = current.composite;
-    const after = effect ? score(effect(state)) : current;
+    const next = effect ? effect(state) : state;
+    const after = effect ? score(next) : current;
     const points = after.composite - from;
     // A floor or cap held by an analyzer this fix cannot move pins the result exactly.
     const holder = scoreHolders(after).filter(h => !uncomputed.includes(h));
     const exact = uncomputed.length === 0 || holder.length > 0;
     if (exact && points > 0) return { kind: 'computed', points, from, to: after.composite };
-    if (exact && holder.length > 0 && (uncomputed.length > 0 || movesAnInput(after))) {
+    if (exact && holder.length > 0 && (uncomputed.length > 0 || movesAnInput(after) || removesACredential(next))) {
       return { kind: 'floorPinned', points: 0, from, to: from, holder };
     }
     if (exact) return { kind: 'none', points: 0, from, to: from };
@@ -352,6 +370,11 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
   const movesAnInput = (after: ScoreResult) => (Object.keys(current.inputs) as ScoreDimension[]).some(d => after.inputs[d] !== current.inputs[d])
     || after.participants.some((p, i) => p.score !== current.participants[i].score || p.ran !== current.participants[i].ran);
 
+  /** Whether a fix takes a credential out of the count. The credential score stops at 0,
+   *  so with enough of them removing one moves the count and not the score. */
+  const removesACredential = (next: ScoreState) => Object.entries(state.credentials.bySeverity)
+    .some(([severity, n]) => (next.credentials.bySeverity[severity] ?? 0) < n);
+
   const drafts: Draft[] = [];
   const hmaFailed = hmaData.available ? hmaData.allFailedFindings : [];
   const merged = new Set<HmaFinding>();
@@ -360,6 +383,15 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
   const ruleChecks = IGNORE_RULE_CHECKS.filter(warns);
   const ruleEffect = ruleChecks.length > 0 ? passChecks(ruleChecks) : null;
 
+  /** The ignore rule as the second step for a tracked env file. Removing the file from
+   *  the index moves no score input, so the step that earns the points says so. */
+  const ruleAsSecondStep = (rel: string, uncomputed: string[]): ReportCommand => {
+    const rule = ignoreRuleFix(rel);
+    const { points } = recovery(ruleEffect, uncomputed);
+    if (points === null || points <= 0) return rule;
+    return { ...rule, changes: `${rule.changes} The re-scored +${points} comes from this step, not from the command before it.` };
+  };
+
   // Env files `git add .` covers, merged with every check reporting the same exposure.
   for (const fact of initData.envFiles) {
     if (fact.stagedByAddAll !== true) continue;
@@ -367,6 +399,7 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
     const tracked = fact.gitTracked === true;
     const members = hmaFailed.filter(f => !merged.has(f) && f.file === p && ENV_STAGING_CHECKS.has(f.checkId));
     members.forEach(f => merged.add(f));
+    const uncomputed = members.length > 0 ? hmaShare : [];
     const values = fact.assignments ?? 0;
     const foundBy: Draft['foundBy'] = ruleChecks.map(label => ({ source: 'hygiene', checkId: label, lines: [] }));
     for (const f of members) {
@@ -383,22 +416,22 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       locations: [{ file: p, line: null }],
       evidence: [
         tracked ? { file: p, line: null, text: "in git's index" } : { file: '.gitignore', line: null, text: `no rule matches ${p}` },
-        ...(fact.assignments !== null ? [{ file: p, line: null, text: `${plural(values, 'line')} assign a value (values are not read)` }] : []),
+        ...(fact.assignments !== null ? [{ file: p, line: null, text: `${plural(values, 'line')} ${values === 1 ? 'assigns' : 'assign'} a value (values are not read)` }] : []),
         ...members.flatMap(f => hmaEvidence(f, true)),
       ].slice(0, EVIDENCE_LINES),
       reason: tracked
         ? `git tracks ${p}, so commits record its values and ignore rules do not apply to it.`
         : `No .gitignore rule matches ${p}, so \`git add .\` stages it. Once committed and pushed, its values stay in history: removing them takes a history rewrite and rotating each one.`,
       fix: tracked
-        ? { command: `git rm --cached -- ${shellWord(p)}`, tool: 'git', changes: 'Stops tracking the file and keeps it on disk; earlier commits still hold its values.' }
+        ? { command: `git rm --cached -- ${shellWord(p)}`, tool: 'git', ...quotingShell(p), changes: 'Stops tracking the file and keeps it on disk; earlier commits still hold its values.' }
         : ignoreRuleFix(p),
-      then: tracked ? ignoreRuleFix(p) : values > 0 ? PROTECT_DRY_RUN : null,
+      then: tracked ? ruleAsSecondStep(p, uncomputed) : values > 0 ? PROTECT_DRY_RUN : null,
       verify: tracked
-        ? { command: `git ls-files -- ${shellWord(p)}`, tool: 'git', expect: 'no output' }
-        : { command: `git check-ignore -v -- ${shellWord(p)}`, tool: 'git', expect: `.gitignore:<line>:${p}  ${p}` },
+        ? { command: `git ls-files -- ${shellWord(p)}`, tool: 'git', ...quotingShell(p), expect: 'no output' }
+        : { command: `git check-ignore -v -- ${shellWord(p)}`, tool: 'git', ...quotingShell(p), expect: `.gitignore:<line>:${p}  ${p}` },
       occurrences: 1 + members.length,
       effect: ruleEffect,
-      uncomputed: members.length > 0 ? hmaShare : [],
+      uncomputed,
     }));
   }
   const envGrouped = drafts.length > 0;
@@ -423,9 +456,9 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       reason: readable
         ? `${f.file} has mode ${mode}, so ${mode![7] === 'r' ? 'every user on this machine' : 'its group'} can read it.`
         : f.rationale?.plainEnglish || f.guidance || null,
-      fix: readable ? { command: `chmod 600 -- ${shellWord(f.file!)}`, tool: 'shell', changes: 'Leaves read and write access to the owner only.' } : remedy.fix,
+      fix: readable ? { command: `chmod 600 -- ${shellWord(f.file!)}`, tool: 'shell', shell: 'posix', changes: 'Leaves read and write access to the owner only.' } : remedy.fix,
       verify: readable
-        ? { command: `ls -l -- ${shellWord(f.file!)}`, tool: 'shell', expect: 'the line starts with -rw-------' }
+        ? { command: `ls -l -- ${shellWord(f.file!)}`, tool: 'shell', shell: 'posix', expect: 'the line starts with -rw-------' }
         : { command: 'opena2a secure', tool: 'opena2a', expect: `${f.checkId} is not reported${f.file ? ` for ${f.file}` : ''}` },
       advice: remedy.advice,
       uncomputed: hmaShare,
@@ -438,15 +471,32 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
   for (const m of input.credentialData.matches) {
     const rel = path.relative(path.resolve(input.targetDir), path.resolve(m.filePath));
     const reported = input.findings.some(f => f.source === 'credential-scan' && f.id === m.findingId && f.detail === `${rel}:${m.line}`);
+    const effect: Effect = s => {
+      const bySeverity = { ...s.credentials.bySeverity, [m.severity]: Math.max(0, (s.credentials.bySeverity[m.severity] ?? 0) - 1) };
+      return { ...s, credentials: { ...s.credentials, bySeverity } };
+    };
     if (!reported) {
-      const atFile = [...hmaDrafts.values()].filter(d => d.locations[0]?.file === rel);
-      const host = atFile.find(d => d.locations[0].line === m.line) ?? atFile.find(d => d.category === 'Secrets') ?? atFile[0];
+      // The finding that reports a credential is the one this match duplicates; another
+      // finding in the file is fixed without moving the credential.
+      const atFile = [...hmaDrafts].filter(([, d]) => d.locations[0]?.file === rel);
+      const duplicated = atFile.filter(([f]) => hmaReportsCredential(f));
+      const hosts = (duplicated.length > 0 ? duplicated : atFile).map(([, d]) => d);
+      const host = hosts.find(d => d.locations[0].line === m.line) ?? hosts.find(d => d.category === 'Secrets') ?? hosts[0];
       if (host) {
         host.foundBy.push({ source: 'credential-scan', checkId: m.findingId, lines: [m.line] });
         host.severity = maxSeverity(host.severity, m.severity);
+        // HMA can report one line under several checks; the fix of each clears this credential.
+        const sameLine = duplicated.map(([, d]) => d).filter(d => d.locations[0].line === m.line);
+        for (const d of sameLine.length > 0 ? sameLine : duplicated.length > 0 ? [host] : []) {
+          const before = d.effect;
+          d.effect = before ? s => effect(before(s)) : effect;
+        }
       }
       continue;
     }
+    // HMA's share can move only where HMA reported something this fix touches: a
+    // finding in the same file, or a credential it names no file for.
+    const hmaMayMove = hmaFailed.some(f => (f.file ? f.file === rel : hmaReportsCredential(f)));
     drafts.push(draft({
       title: `${m.title} in ${rel}`,
       severity: m.severity,
@@ -458,11 +508,8 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       reason: m.explanation ?? null,
       fix: { command: 'opena2a protect', tool: 'opena2a', changes: `Moves the value into the encrypted vault and replaces it in the file with a reference to ${m.envVar}.` },
       verify: { command: 'opena2a protect --dry-run', tool: 'opena2a', expect: `${rel}:${m.line} is not listed` },
-      effect: s => {
-        const bySeverity = { ...s.credentials.bySeverity, [m.severity]: Math.max(0, (s.credentials.bySeverity[m.severity] ?? 0) - 1) };
-        return { ...s, credentials: { ...s.credentials, bySeverity } };
-      },
-      uncomputed: hmaShare,
+      effect,
+      uncomputed: hmaMayMove ? hmaShare : [],
     }));
   }
 
@@ -534,7 +581,7 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       evidence: [{ file: '.gitignore', line: null, text: noGitignore ? 'not present' : 'no line mentions .env' }],
       reason: initData.envFiles.length === 0 ? 'No env file exists here yet; one added later would be committed with the rest of the tree.' : null,
       fix: ignoreRuleFix('.env'),
-      verify: { command: 'grep -nxF .env .gitignore', tool: 'shell', expect: '<line>:.env' },
+      verify: { command: 'grep -nxF .env .gitignore', tool: 'shell', shell: 'posix', expect: '<line>:.env' },
       effect: ruleEffect,
     }));
   }
@@ -552,7 +599,7 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       evidence: [{ file: null, line: null, text: 'no lock file in this directory' }],
       reason: 'Without a lock file, two installs of this project can resolve different dependency versions.',
       fix: node ? { command: 'npm install --package-lock-only', tool: 'npm', changes: 'Writes package-lock.json from package.json without installing packages.' } : null,
-      verify: node ? { command: 'ls -- package-lock.json', tool: 'shell', expect: 'package-lock.json' } : null,
+      verify: node ? { command: 'ls -- package-lock.json', tool: 'shell', shell: 'posix', expect: 'package-lock.json' } : null,
       advice: node ? null : 'Commit the lock file your package manager writes.',
       effect: passChecks(['Lock file']),
     }));
@@ -570,7 +617,7 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
       evidence: [{ file: '.opena2a/guard/signatures.json', line: null, text: `hash differs: ${guard.tamperedFiles.join(', ')}` }],
       reason: 'They no longer match the hashes recorded at signing, so they were edited after it.',
       fix: { command: 'opena2a guard diff', tool: 'opena2a', changes: 'Shows what changed in each file; changes nothing.' },
-      then: { command: 'opena2a guard resign', tool: 'opena2a', changes: 'Records the current contents as signed; run it only after reviewing the diff.' },
+      then: { command: 'opena2a guard resign', tool: 'opena2a', changes: 'Records the current contents as signed; run it only after reviewing the diff. It asks for confirmation at a terminal; without one it refuses unless --ci is passed.' },
       verify: { command: 'opena2a guard verify', tool: 'opena2a', expect: 'no file is reported as tampered' },
       occurrences: guard.tamperedFiles.length,
       effect: s => ({ ...s, guard: { ...s.guard, signatureStatus: 'valid', tamperedFiles: [] } }),
