@@ -996,6 +996,31 @@ describe('detect output formats', () => {
     expect(fs.existsSync(reportPath)).toBe(true);
   });
 
+  it('detect returns 2 and names the path when --report cannot be written', async () => {
+    const reportPath = path.join(tempDir, 'no-such-dir', 'detect.html');
+    const { exitCode, stdout, stderr } = await run({ targetDir: tempDir, format: 'json', ci: true, reportPath });
+
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain('Report not written');
+    expect(stderr).toContain(reportPath);
+    expect(stderr).not.toContain('Report: ');
+    // The JSON document still reaches stdout, and nothing follows it.
+    expect(JSON.parse(stdout).summary).toBeDefined();
+    expect(stdout).not.toContain('Report:');
+    expect(fs.existsSync(reportPath)).toBe(false);
+  });
+
+  it('strips control characters from the path a failed --report write names', async () => {
+    const reportPath = path.join(tempDir, 'no\x1b[31m-such\ndir', 'detect.html');
+    const { exitCode, stdout, stderr } = await run({ targetDir: tempDir, format: 'text', ci: true, reportPath });
+
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain('Report not written');
+    expect(stderr).not.toContain('\x1b[31m-such');
+    expect(stderr).not.toContain('-such\n');
+    expect(stdout).not.toContain('Report: ');
+  });
+
   it('--format json with --export-csv keeps stdout one JSON document and names the CSV on stderr', async () => {
     const csvPath = path.join(tempDir, 'assets.csv');
     const { exitCode, stdout, stderr } = await run({ targetDir: tempDir, format: 'json', ci: true, exportCsv: csvPath });
