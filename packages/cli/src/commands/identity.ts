@@ -14,6 +14,8 @@ import {
 import { authFor, loginServerUrl, storedServerUrl, refreshExpiredLogin } from '../util/identity-auth-lookup.js';
 import { describeProxyRoute } from '../util/env-proxy.js';
 import { displayAimCoreDir } from '../util/aim-core-dir.js';
+import { printable } from '../util/printable.js';
+import { parsePolicyFile, policyFileFormat, PolicyFileError, type Policy } from '../identity/policy-file.js';
 
 /**
  * Commands and flags this file prints for the reader to run next. Every
@@ -32,18 +34,6 @@ export const IDENTITY_NEXT_STEPS = {
     + ' --target "${AUDIT_TARGET:?set AUDIT_TARGET to what it acted on, for example customers}"',
   createAgent: 'opena2a identity create --name "${AGENT_NAME:?set AGENT_NAME to a name for the new agent}" --server cloud',
 } as const;
-
-interface PolicyRule {
-  capability: string;
-  action: 'allow' | 'deny';
-  plugins?: string[];
-}
-
-interface Policy {
-  version: string;
-  defaultAction: 'allow' | 'deny';
-  rules: PolicyRule[];
-}
 
 interface IdentityOptions {
   subcommand: string;
@@ -1227,31 +1217,38 @@ async function handlePolicyLoad(mod: typeof import('@opena2a/aim-core'), options
     return 1;
   }
 
-  try {
-    const content = fs.readFileSync(resolved, 'utf-8');
-    let parsed: Policy;
+  const format = policyFileFormat(resolved);
+  if (!format) {
+    process.stderr.write('Unsupported file format. Use .json or .yaml/.yml\n');
+    return 1;
+  }
 
-    if (resolved.endsWith('.json')) {
-      parsed = JSON.parse(content);
-    } else if (resolved.endsWith('.yaml') || resolved.endsWith('.yml')) {
-      parsed = parseSimpleYamlPolicy(content);
-    } else {
-      process.stderr.write('Unsupported file format. Use .json or .yaml/.yml\n');
+  try {
+    // The whole file is read and checked before the store is touched: a file
+    // that is refused replaces nothing, and what is saved is the policy the
+    // check returned, never the text or the object the file held.
+    let parsed: Policy;
+    try {
+      parsed = parsePolicyFile(fs.readFileSync(resolved, 'utf-8'), format);
+    } catch (err) {
+      if (!(err instanceof PolicyFileError)) throw err;
+      process.stderr.write(`Policy not loaded: ${printable(resolved)}: ${err.message}\n`);
+      process.stderr.write('The policy in use is unchanged.\n');
       return 1;
     }
 
     const aim = new mod.AIMCore({ agentName: 'default' });
-    (aim as any).savePolicy(parsed);
+    aim.savePolicy(parsed);
 
     if (isJson) {
-      process.stdout.write(JSON.stringify({ loaded: true, rules: parsed.rules?.length ?? 0, path: resolved }, null, 2) + '\n');
+      process.stdout.write(JSON.stringify({ loaded: true, rules: parsed.rules.length, path: resolved }, null, 2) + '\n');
       return 0;
     }
 
     process.stdout.write(green('Policy loaded') + '\n');
     process.stdout.write(`  File:    ${dim(resolved)}\n`);
     process.stdout.write(`  Default: ${parsed.defaultAction}\n`);
-    process.stdout.write(`  Rules:   ${parsed.rules?.length ?? 0}\n`);
+    process.stdout.write(`  Rules:   ${parsed.rules.length}\n`);
     return 0;
   } catch (err) {
     process.stderr.write(`Failed to load policy: ${err instanceof Error ? err.message : String(err)}\n`);
@@ -1801,102 +1798,6 @@ function progressBar(pct: number, width: number): string {
   const filled = Math.round((pct / 100) * width);
   const empty = width - filled;
   return green('#'.repeat(filled)) + dim('.'.repeat(empty));
-}
-
-/**
- * Parse a simple YAML capability policy file.
- *
- * Supports the format:
- *   version: "1"
- *   defaultAction: deny
- *   rules:
- *     - capability: "db:read"
- *       action: allow
- *     - capability: "net:*"
- *       action: deny
- *       plugins:
- *         - untrusted-plugin
- */
-function parseSimpleYamlPolicy(content: string): Policy {
-  const lines = content.split('\n');
-  let version = '1';
-  let defaultAction: 'allow' | 'deny' = 'deny';
-  const rules: Array<{ capability: string; action: 'allow' | 'deny'; plugins?: string[] }> = [];
-
-  let inRules = false;
-  let currentRule: { capability?: string; action?: string; plugins?: string[] } | null = null;
-  let inPlugins = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-
-    // Top-level keys
-    if (!line.startsWith(' ') && !line.startsWith('\t')) {
-      inRules = false;
-      inPlugins = false;
-      if (currentRule?.capability && currentRule?.action) {
-        rules.push(currentRule as { capability: string; action: 'allow' | 'deny'; plugins?: string[] });
-        currentRule = null;
-      }
-    }
-
-    const kvMatch = trimmed.match(/^(\w+):\s*(.*)$/);
-
-    if (kvMatch && !inRules) {
-      const [, key, val] = kvMatch;
-      const cleanVal = val.replace(/^["']|["']$/g, '');
-      if (key === 'version') version = cleanVal;
-      if (key === 'defaultAction') defaultAction = cleanVal as 'allow' | 'deny';
-      if (key === 'rules') inRules = true;
-      continue;
-    }
-
-    if (inRules) {
-      // New rule entry (starts with "- ")
-      if (trimmed.startsWith('- ')) {
-        if (currentRule?.capability && currentRule?.action) {
-          rules.push(currentRule as { capability: string; action: 'allow' | 'deny'; plugins?: string[] });
-        }
-        currentRule = {};
-        inPlugins = false;
-        const inlineKv = trimmed.slice(2).match(/^(\w+):\s*(.*)$/);
-        if (inlineKv) {
-          const cleanVal = inlineKv[2].replace(/^["']|["']$/g, '');
-          if (inlineKv[1] === 'capability') currentRule.capability = cleanVal;
-          if (inlineKv[1] === 'action' || inlineKv[1] === 'effect') currentRule.action = cleanVal;
-        }
-        continue;
-      }
-
-      // Rule properties
-      if (currentRule && kvMatch) {
-        const [, key, val] = kvMatch;
-        const cleanVal = val.replace(/^["']|["']$/g, '');
-        if (key === 'capability') currentRule.capability = cleanVal;
-        if (key === 'action' || key === 'effect') currentRule.action = cleanVal;
-        if (key === 'plugins') {
-          inPlugins = true;
-          currentRule.plugins = [];
-        }
-        continue;
-      }
-
-      // Plugin list items
-      if (inPlugins && currentRule && trimmed.startsWith('- ')) {
-        const pluginName = trimmed.slice(2).replace(/^["']|["']$/g, '');
-        if (!currentRule.plugins) currentRule.plugins = [];
-        currentRule.plugins.push(pluginName);
-      }
-    }
-  }
-
-  // Flush last rule
-  if (currentRule?.capability && currentRule?.action) {
-    rules.push(currentRule as { capability: string; action: 'allow' | 'deny'; plugins?: string[] });
-  }
-
-  return { version, defaultAction, rules };
 }
 
 // ---------------------------------------------------------------------------
