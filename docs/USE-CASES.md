@@ -1,6 +1,6 @@
 # Use cases
 
-Step-by-step workflows for common scenarios.
+Step-by-step workflows for common scenarios. If you have not used the CLI before, begin with [Getting started](getting-started.md).
 
 | Guide | Time |
 |---|---|
