@@ -496,11 +496,11 @@ export async function review(options: ReviewOptions): Promise<number> {
 
   const targetDir = path.resolve(options.targetDir ?? process.cwd());
 
-  // A missing target is a command error (exit 2), not a score below 50
-  // (exit 1): a gate that reads only the exit code must not take a run that
-  // produced no result for a reviewed project.
-  if (!fs.existsSync(targetDir)) {
-    process.stderr.write(red(`Directory not found: ${printable(targetDir)}\n`));
+  // A target that is missing, or exists and is not a directory, is a command
+  // error (exit 2), not a score below 50 (exit 1): see targetRefusal.
+  const refusal = targetRefusal(targetDir);
+  if (refusal) {
+    process.stderr.write(red(`${refusal}: ${printable(targetDir)}\n`));
     return 2;
   }
 
@@ -2629,4 +2629,22 @@ function calculateTrustScore(checks: HygieneCheck[]): { score: number; grade: st
   else grade = 'needs-attention';
 
   return { score, grade };
+}
+
+/**
+ * Why review cannot run on `targetDir`, as the words that go before the path
+ * on stderr, or null when it is a directory. A gate that reads only the exit
+ * code must not take a run that produced no result for a reviewed project: a
+ * missing target was refused, and a regular file passed the existence check
+ * and was scored as a project with no files. A link to a directory is one.
+ *
+ * Declared at the end of the file so that the child starts above keep the
+ * lines `__tests__/adapters/child-env-sites.test.ts` lists them at.
+ */
+function targetRefusal(targetDir: string): string | null {
+  if (!fs.existsSync(targetDir)) return 'Directory not found';
+  // No entry here means the target went away after the check above.
+  const stat = fs.statSync(targetDir, { throwIfNoEntry: false });
+  if (!stat) return 'Directory not found';
+  return stat.isDirectory() ? null : 'Not a directory';
 }
