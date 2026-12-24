@@ -134,6 +134,67 @@ describe('mcp-audit', () => {
       expect(servers[0].url).toBe('http://localhost:3001/sse');
     });
 
+    it('parses a server defined with transport.url', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          filesystem: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] },
+          memory: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
+          local: { command: 'node', args: ['server.js'] },
+          python: { command: 'uvx', args: ['mcp-server-git'] },
+          remote: { url: 'https://remote.example.com/sse' },
+          nested: {
+            transport: { type: 'sse', url: 'https://nested.example.com/sse' },
+            env: { API_KEY: 'test-key' },
+            tools: ['search'],
+          },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers).toHaveLength(6);
+
+      const nested = servers.find(s => s.name === 'nested');
+      expect(nested?.transport).toBe('sse');
+      expect(nested?.url).toBe('https://nested.example.com/sse');
+      expect(nested?.env).toEqual({ API_KEY: 'test-key' });
+      expect(nested?.capabilities).toEqual(['tools']);
+    });
+
+    it('prefers a top-level url over transport.url', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          both: {
+            url: 'https://top.example.com/sse',
+            transport: { type: 'sse', url: 'https://nested.example.com/sse' },
+          },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers).toHaveLength(1);
+      expect(servers[0].url).toBe('https://top.example.com/sse');
+    });
+
+    it('skips an entry whose transport holds no url string', () => {
+      const configPath = path.join(tempDir, 'mcp.json');
+      const config = {
+        mcpServers: {
+          valid: { command: 'npx', args: ['server'] },
+          named: { transport: 'sse' },
+          empty: { transport: null },
+          numeric: { transport: { type: 'sse', url: 3001 } },
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+
+      const servers = _internals.parseConfigFile(configPath, 'project-local');
+      expect(servers.map(s => s.name)).toEqual(['valid']);
+    });
+
     it('parses flat config format (no mcpServers wrapper)', () => {
       const configPath = path.join(tempDir, 'mcp.json');
       const config = {
@@ -1080,9 +1141,10 @@ describe('mcp-audit', () => {
       expect(rowFor(output, 'database-admin')).not.toContain('trust:');
       expect(rowFor(output, 'network-fetch')).toContain('lookup failed');
       expect(rowFor(output, 'external-analytics')).toContain('no package to look up');
+      expect(rowFor(output, 'wildcard-tools')).toContain('no package to look up');
       expect(output).not.toContain('no trust score');
       expect(output).toContain(
-        'Trust scores:      1 / 4 looked up; 1 listed, not scanned; 1 lookup failed; 1 server has no package name',
+        'Trust scores:      1 / 4 looked up; 1 listed, not scanned; 1 lookup failed; 2 servers have no package name',
       );
     });
 
@@ -1116,7 +1178,8 @@ describe('mcp-audit', () => {
       expect(byName['database-admin']).toMatchObject({ trustLookup: 'notScanned', trustScore: null });
       expect(byName['network-fetch']).toMatchObject({ trustLookup: 'failed', trustScore: null });
       expect(byName['external-analytics']).toMatchObject({ registryName: null, trustLookup: 'noPackage', trustScore: null });
-      expect(result.summary).toMatchObject({ total: 5, trustScores: 1, lookedUp: 4, notScanned: 1, lookupsFailed: 1, noPackage: 1 });
+      expect(byName['wildcard-tools']).toMatchObject({ transport: 'sse', url: 'http://0.0.0.0:9999/mcp', registryName: null, trustLookup: 'noPackage' });
+      expect(result.summary).toMatchObject({ total: 6, trustScores: 1, lookedUp: 4, notScanned: 1, lookupsFailed: 1, noPackage: 2 });
     });
 
     it('--ci sends no lookup and labels the rows as not looked up', async () => {
@@ -1130,7 +1193,7 @@ describe('mcp-audit', () => {
       expect(registryStub.checkTrust).not.toHaveBeenCalled();
       expect(rowFor(text.output, 'filesystem-root')).toContain('not looked up (--ci)');
       expect(rowFor(text.output, 'external-analytics')).toContain('no package to look up');
-      expect(text.output).toContain('Trust scores:      not looked up (--ci); 1 server has no package name');
+      expect(text.output).toContain('Trust scores:      not looked up (--ci); 2 servers have no package name');
       const byName = Object.fromEntries(JSON.parse(json.output).servers.map((s: any) => [s.name, s]));
       expect(byName['filesystem-root']).toMatchObject({ registryName: '@modelcontextprotocol/server-filesystem', trustLookup: 'skipped' });
       expect(byName['external-analytics']).toMatchObject({ registryName: null, trustLookup: 'noPackage' });
