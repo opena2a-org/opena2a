@@ -1,0 +1,34 @@
+{
+  "capture": "getting-started-init.txt",
+  "doc": "docs/getting-started.md",
+  "section": "2. Assess a project",
+  "command": "npx opena2a-cli init my-agent",
+  "package": "opena2a-cli",
+  "version": "0.10.13",
+  "build": "packages/cli/dist built with npm run build from commit a826efea",
+  "invocation": "the build's dist/index.js run with node as `init my-agent` from the directory that holds my-agent, through a path under an _npx directory so the CLI takes itself to be run by npx, with a new empty HOME",
+  "setup": "my-agent is a git repository in a new temporary directory holding three committed files: package.json (my-agent 1.0.0, no dependencies), .gitignore (node_modules/ and .env) and src/agent.js, whose line 1 hardcodes one made-up key in the Anthropic format with the words FAKE-NOT-A-REAL-KEY in it",
+  "environment": [
+    "CI=true",
+    "TERM=dumb",
+    "LANG=en_US.UTF-8",
+    "OPENA2A_TELEMETRY=off"
+  ],
+  "tools": {
+    "node": "v26.13.1",
+    "npm": "11.20.0",
+    "os": "macOS 27.2 arm64"
+  },
+  "capturedAt": "2026-12-24T04:37:47Z",
+  "exitCode": 1,
+  "stream": "stdout; stderr was empty on this run",
+  "outputLines": 50,
+  "outputSha256": "137743b155bf339ebf4b94dbc1a793c60cdeccd9d3789a188e5aa31c449ea6f3",
+  "directoryLine": "line 6, the Directory line, is environment-specific: init prints the absolute path of the project it scans, which on the recording machine was a mktemp directory under the system temporary directory. The capture shows it as /path/to/my-agent; that is the only line changed from the run, and outputSha256 is the digest of the capture as kept",
+  "recordedOutputSha256": "9a7f328f19e58351e74c89d5b51f918457b4fb9ceeba9e8e91f49189c9b01648",
+  "projectFilesAfter": [
+    ".gitignore",
+    "package.json",
+    "src/agent.js"
+  ]
+}
