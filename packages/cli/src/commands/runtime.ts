@@ -14,6 +14,7 @@ import { bold, green, yellow, red, dim, gray, cyan } from '../util/colors.js';
 import { severityColor } from '../util/format.js';
 import * as yaml from 'js-yaml';
 import { detectProject } from '../util/detect.js';
+import { arpDataDir, liveArpMonitor, startArpMonitorWitness } from '../shield/arp-monitor.js';
 
 // --- ARP config shape ---
 //
@@ -185,6 +186,14 @@ async function runtimeStart(targetDir: string, options: RuntimeOptions): Promise
     const instance = new ARPClass(configPath);
     await instance.start();
 
+    // The witness that this monitor is running, kept beside the events it
+    // records and removed when it stops. `status` reports "monitoring" from
+    // it, never from the events file a stopped monitor leaves behind.
+    const configuredDataDir: unknown = instance.config?.dataDir;
+    const witness = startArpMonitorWitness(
+      typeof configuredDataDir === 'string' && configuredDataDir !== '' ? configuredDataDir : arpDataDir(),
+    );
+
     const status = instance.getStatus();
     const monitorCount = status.monitors?.length ?? 0;
 
@@ -208,7 +217,11 @@ async function runtimeStart(targetDir: string, options: RuntimeOptions): Promise
         if (!isJson) {
           process.stdout.write('\n' + dim('Stopping ARP monitoring...\n'));
         }
-        await instance.stop();
+        try {
+          await instance.stop();
+        } finally {
+          witness.stop();
+        }
         if (!isJson) {
           process.stdout.write(green('ARP monitoring stopped.\n'));
         }
@@ -270,19 +283,10 @@ async function runtimeStatus(targetDir: string, options: RuntimeOptions): Promis
     }
   }
 
-  // Check if ARP is actively running by looking for recent events (within last 30s)
-  let running = false;
-  if (eventCount > 0) {
-    try {
-      const content = fs.readFileSync(eventsPath, 'utf-8');
-      const lastLine = content.trim().split('\n').pop();
-      if (lastLine) {
-        const lastEvent = JSON.parse(lastLine);
-        const lastTime = new Date(lastEvent.timestamp).getTime();
-        running = Date.now() - lastTime < 30_000;
-      }
-    } catch { /* ok */ }
-  }
+  // Running means a monitor's witness is live in this directory. Events say
+  // only that one ran: a quiet monitor records none for minutes, and a
+  // stopped one leaves its last events behind.
+  const running = liveArpMonitor(arpDataDir(targetDir)) !== null;
 
   const status: RuntimeStatus = {
     running,

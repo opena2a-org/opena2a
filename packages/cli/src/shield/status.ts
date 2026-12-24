@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { type ShieldStatus, type ToolStatus, type PolicyMode, type ShieldIntegrityStatus, SHIELD_EVENTS_FILE, SHIELD_REPORTS_DIR } from './types.js';
 import { runIntegrityChecks } from './integrity.js';
+import { ARP_EVENTS_FILE, arpDataDir, formatAge, lastArpEventTime, liveArpMonitor } from './arp-monitor.js';
 import { VERSION_PROBE_TIMEOUT_MS } from './detect.js';
 import { loadPolicy, policyModeOf } from './policy.js';
 import { CHILD_ENV_CONTRACTS } from '../adapters/registry.js';
@@ -83,14 +84,20 @@ function detectTool(name: string, workDir: EmptyWorkDir): ToolStatus {
     case 'ARP': {
       const configExists = existsSync(join(process.cwd(), '.arp.yaml')) ||
         existsSync(join(process.cwd(), 'arp.yaml'));
-      const eventsPath = join(process.cwd(), '.opena2a', 'arp', 'events.jsonl');
-      const hasEvents = existsSync(eventsPath);
+      // An events file shows a monitor ran once, not that one runs now: only
+      // the witness a running monitor keeps (see arp-monitor.ts) is "monitoring".
+      const dataDir = arpDataDir();
+      const monitoring = liveArpMonitor(dataDir) !== null;
+      const lastEvent = monitoring ? null : lastArpEventTime(join(dataDir, ARP_EVENTS_FILE));
       return {
         name: 'Runtime Guard (ARP)',
         installed: configExists,
-        active: hasEvents,
+        active: monitoring,
         version: null,
-        keyMetric: hasEvents ? 'monitoring' : configExists ? 'configured' : 'not configured',
+        keyMetric: monitoring ? 'monitoring'
+          : lastEvent !== null
+            ? `events recorded, no monitor running (last event ${formatAge(Date.now() - lastEvent)} ago)`
+          : configExists ? 'configured' : 'not configured',
       };
     }
 
@@ -321,7 +328,12 @@ export function formatStatus(status: ShieldStatus, format: 'text' | 'json'): str
       if (info) {
         const name = tool.name.padEnd(22);
         const desc = info.desc.padEnd(28);
-        toolLines.push(`    ${name}${desc}${info.setup}`);
+        // A configured guard with no monitor running needs starting, not
+        // a second `runtime init`, which leaves an existing config as it is.
+        const setup = tool.name === 'Runtime Guard (ARP)' && tool.installed
+          ? 'opena2a runtime start'
+          : info.setup;
+        toolLines.push(`    ${name}${desc}${setup}`);
       } else {
         toolLines.push(`    ${tool.name}`);
       }
