@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { bold, green, yellow, red, cyan, dim, gray } from '../util/colors.js';
 import { detectProject, formatProjectType, type ProjectType } from '../util/detect.js';
 import { scanCredentialsWithCoverage, scanTemplateEnvLeaksWithCoverage, type CredentialMatch, type TemplateEnvLeak } from '../util/credential-patterns.js';
-import { ignoreCommand, moveOutCommand, scanCryptoKeyFiles, untrackCommand } from '../util/crypto-key-files.js';
+import { embeddedKeyCommand, ignoreCommand, isEmbeddedKeySource, moveOutCommand, scanCryptoKeyFiles, untrackCommand } from '../util/crypto-key-files.js';
 import { pathFrom, shellPath, shellWord } from '../util/shell-word.js';
 import { printAdvisoryWarnings, readAdvisories } from '../util/advisories.js';
 import { printable } from '../util/printable.js';
@@ -866,8 +866,10 @@ function generateActions(
   // rules, as each finding's Fix does. Each command names every file it
   // covers, never a placeholder and never truncated; revoking the key is a
   // step in words, never part of the command.
+  // A key embedded in a source file is in neither: the file is source, so
+  // it is not untracked or ignored. It gets its own action below.
   const keyfilePaths = keyfileCreds
-    .filter(c => c.findingId === 'CRED-KEYFILE')
+    .filter(c => c.findingId === 'CRED-KEYFILE' && !isEmbeddedKeySource(c.filePath))
     .map(c => path.relative(targetDir ?? '', c.filePath));
   const keyfileUntrack = targetDir ? untrackCommand(targetDir, keyfilePaths) : null;
   const keyfileIgnore = targetDir ? ignoreCommand(targetDir, keyfilePaths) : null;
@@ -891,6 +893,26 @@ function generateActions(
       command: keyfileIgnore.command,
       why: 'A key file in the working tree is readable by anyone who can read the directory, and a commit that adds the directory includes it unless an ignore rule excludes it. If a key was ever committed or shared, only the CA or service that issued it can revoke it; no opena2a command can, and opena2a protect does not handle key files.',
       approach: 'Run the command: it appends one rule per file to the .gitignore of the scanned directory, anchored to that directory, and leaves the files on disk. Its empty first line keeps the rules on their own lines when .gitignore does not end with a newline. Moving the keys outside the repository also keeps them out of commits.',
+      detail: `Files: ${fileExamples}${n > 3 ? ` (+${n - 3} more)` : ''}`,
+    });
+  }
+
+  // Private keys embedded in source files. No command takes a key out of a
+  // file and `opena2a protect` only reports it, so the command prints every
+  // header with its line number, named from the directory `init` was run in.
+  const embeddedKeyFiles = Array.from(new Set(
+    keyfileCreds
+      .filter(c => c.findingId === 'CRED-KEYFILE' && isEmbeddedKeySource(c.filePath))
+      .map(c => c.filePath),
+  )).sort();
+  if (embeddedKeyFiles.length > 0) {
+    const n = embeddedKeyFiles.length;
+    const fileExamples = embeddedKeyFiles.slice(0, 3).map(f => path.basename(f)).join(', ');
+    actions.push({
+      description: `Take the private key out of ${n} source file${n === 1 ? '' : 's'} and revoke it with the CA or service that issued it`,
+      command: embeddedKeyCommand(embeddedKeyFiles.map(f => pathFrom(f))),
+      why: 'A private key written into a source file is readable by anyone who can read the file, and by anyone with repository access once the file is committed. Only the CA or service that issued the key can revoke it; no opena2a command can, and opena2a protect reports the key without rewriting the file.',
+      approach: 'Run the command: it changes nothing and prints each private key header with its line number. Delete each key block, load the key from outside the repository (env var, vault, KMS), and revoke or replace a key that was ever committed or shared.',
       detail: `Files: ${fileExamples}${n > 3 ? ` (+${n - 3} more)` : ''}`,
     });
   }
@@ -1055,6 +1077,12 @@ export function getVerificationCommand(
     // verification dead-end. For PEM-armored `.pem`/`.key`/`.crt`/`.cer` the
     // first line `-----BEGIN ...-----` tells the user what the file actually
     // is (private key vs public cert). For PKCS#12 we use `openssl pkcs12`.
+    // A key embedded in a source file is text, and the rest of its header
+    // line can be the key itself (a JSON value), so the Verify prints the
+    // header and its line number, not the line.
+    if (finding.findingId === 'CRED-KEYFILE' && isEmbeddedKeySource(loc.file)) {
+      return embeddedKeyCommand([pathFrom(loc.file)]);
+    }
     if (finding.findingId === 'CRED-KEYFILE' || finding.findingId === 'CRED-CERTFILE') {
       const ext = path.extname(loc.file).toLowerCase();
       if (ext === '.p12' || ext === '.pfx') {
@@ -1135,7 +1163,15 @@ export function getToolRecommendation(
   // rule per file, anchored to `reportDir`, to `reportDir`/.gitignore named
   // from the directory `init` was run in, so the next commit leaves them out.
   // init groups key files by tracked state, so one finding takes one of the two.
+  //
+  // A key embedded in a source file has no Fix: untracking, ignoring or
+  // moving the file would take source out of the repository, and `opena2a
+  // protect` reports the key without rewriting the file. Its finding says
+  // what to do, and its action prints the header lines.
   if (findingId === 'CRED-KEYFILE' || findingId === 'CRED-CERTFILE') {
+    if (findingId === 'CRED-KEYFILE' && finding.locations.length > 0 && finding.locations.every(l => isEmbeddedKeySource(l.file))) {
+      return null;
+    }
     const relativePaths = finding.locations.map(l => path.relative(reportDir, l.file));
     const untrack = untrackCommand(reportDir, relativePaths);
     if (untrack) return { command: untrack.command, label: 'git rm --cached' };

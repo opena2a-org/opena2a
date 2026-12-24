@@ -22,6 +22,14 @@
  * `.pem` files can be public certs, but in source-tree context the
  * convention is private-key material, so we keep CRITICAL with a clear
  * verify command so the user can downgrade by inspection.
+ *
+ * A private key pasted into a source file has none of those extensions, and
+ * the text pattern `pem-private-key` is kept out of the migrating scan, so
+ * files with a source or config extension (EMBEDDED_KEY_EXTENSIONS) are also
+ * read, when under 1 MB, for a private key header. The first header in a file
+ * is one CRITICAL CRED-KEYFILE finding at its line. It is reported only: the
+ * file is source, so it is never offered `git rm --cached`, a .gitignore rule
+ * or a move out of the repository.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -49,6 +57,59 @@ const TITLE_BY_EXT: Record<string, string> = {
   '.crt': 'X.509 certificate file',
   '.cer': 'X.509 certificate file',
 };
+
+/** Extensions of the files read for a private key header in their text. */
+const EMBEDDED_KEY_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.py', '.json', '.yaml', '.yml']);
+
+/** A file of this size or more is not read for a private key header. */
+const EMBEDDED_KEY_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The header line of a PEM private key (plain, RSA, EC, DSA, OPENSSH or
+ * ENCRYPTED) or of a PGP private key block. The closing dashes are a
+ * quantifier so that neither this file nor its build holds a header.
+ */
+const PRIVATE_KEY_HEADER = /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-{5}|-----BEGIN PGP PRIVATE KEY BLOCK-{5}/;
+
+const EMBEDDED_KEY_TITLE = 'Private key embedded in source';
+
+/**
+ * Is `filePath` one of the files read for an embedded private key? No key or
+ * certificate extension is among them, so a CRED-KEYFILE finding on such a
+ * file is always a key in its text, never the file as a whole.
+ */
+export function isEmbeddedKeySource(filePath: string): boolean {
+  return EMBEDDED_KEY_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+/**
+ * The 1-based line of the first private key header in `full`, or null when
+ * it has none, is 1 MB or more, or cannot be read.
+ */
+function embeddedKeyLine(full: string): number | null {
+  let lines: string[];
+  try {
+    if (fs.statSync(full).size >= EMBEDDED_KEY_MAX_BYTES) return null;
+    lines = fs.readFileSync(full, 'utf-8').split('\n');
+  } catch {
+    return null;
+  }
+  const index = lines.findIndex(line => PRIVATE_KEY_HEADER.test(line));
+  return index === -1 ? null : index + 1;
+}
+
+/** What the finding says for a key in the text of a source file, at `line`. */
+function describeEmbeddedKey(line: number, tracked: boolean): { explanation: string; businessImpact: string } {
+  return tracked
+    ? {
+      explanation: `Private key header on line ${line} of a source file tracked by git. Anyone with repository access has the key material, in every clone and in the history.`,
+      businessImpact: 'Revoke or replace the key with the CA or service that issued it, take the key block out of the file and load the key from outside the repository (env var, vault, KMS). Treat the committed history as leaked.',
+    }
+    : {
+      explanation: `Private key header on line ${line} of a source file in the working tree, not tracked by git. Anyone who can read the file has the key material, and a commit that adds the file includes it.`,
+      businessImpact: 'Take the key block out of the file and load the key from outside the repository (env var, vault, KMS). If the file was ever committed or shared, revoke or replace the key with the CA or service that issued it.',
+    };
+}
 
 /**
  * The key file of the encrypted credential store that `hackmyagent fix-all`
@@ -108,8 +169,23 @@ export function scanCryptoKeyFiles(targetDir: string): CredentialMatch[] {
   walk(targetDir, (full) => {
     const ext = path.extname(full).toLowerCase();
     const severity = KEY_FILE_SEVERITY[ext];
-    if (!severity) return;
     const relativePath = path.relative(targetDir, full);
+    if (!severity) {
+      if (!EMBEDDED_KEY_EXTENSIONS.has(ext)) return;
+      const line = embeddedKeyLine(full);
+      if (line === null) return;
+      matches.push({
+        value: path.basename(full),
+        filePath: full,
+        line,
+        findingId: 'CRED-KEYFILE',
+        envVar: '',
+        severity: 'critical',
+        title: EMBEDDED_KEY_TITLE,
+        ...describeEmbeddedKey(line, isTracked(targetDir, relativePath)),
+      });
+      return;
+    }
     const vault = severity === 'critical' && isVaultStoreKey(relativePath);
     matches.push({
       value: path.basename(full),
@@ -148,16 +224,38 @@ function walk(dir: string, callback: (filePath: string) => void): void {
 }
 
 /**
+ * One read-only command that prints every private key header in the given
+ * files with its line number, each file a single-quoted shell word. `-o`
+ * keeps it to the header: the rest of the line can be the key itself, as in
+ * a JSON value. It is what a key embedded in a source file gets in place of
+ * `git rm --cached`: the file is source and stays tracked, and no command
+ * takes the key out of it.
+ */
+export function embeddedKeyCommand(files: string[]): string {
+  return `grep -n -o -e '-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----' -- ${files.map(f => shellWord(f)).join(' ')}`;
+}
+
+/**
  * The per-file remediation for a key or certificate file: one `git rm
  * --cached` command and the sentence printed with it. Revoking the key is a
  * step at the CA or service that issued it, which no command here can take,
  * so it is stated in the note and never chained into the command; neither is
  * the `.gitignore` step, which the note names.
+ *
+ * A key embedded in a source file ({@link isEmbeddedKeySource}) gets neither
+ * step: untracking or ignoring the file would drop source from the
+ * repository. Its command only prints the header lines, and the note says so.
  */
 export function keyFileRemediation(
   findingId: string,
   relativePath: string,
 ): { remediation: string; remediationNote: string } {
+  if (findingId === 'CRED-KEYFILE' && isEmbeddedKeySource(relativePath)) {
+    return {
+      remediation: embeddedKeyCommand([relativePath]),
+      remediationNote: 'No command takes the key out of the file, and no opena2a command rewrites it: revoke or replace the key with the CA or service that issued it, delete the key block and load the key from outside the repository. The command below changes nothing; it prints each private key header with its line number.',
+    };
+  }
   return {
     remediation: `git rm --cached ${shellWord(literalPathspec(relativePath))}`,
     remediationNote: findingId === 'CRED-KEYFILE'
