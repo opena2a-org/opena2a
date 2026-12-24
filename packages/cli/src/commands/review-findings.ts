@@ -302,11 +302,13 @@ const passChecks = (labels: string[]): Effect => s => ({
 /** Signing writes .opena2a/guard/signatures.json, which also passes the "Security config" check. */
 const signGuard: Effect = s => passChecks(['Security config'])({ ...s, guard: { ...s.guard, signatureStatus: 'valid', tamperedFiles: [] } });
 
-/** Participants the composite is held at by the dominant-analyzer floor. */
+/** Participants the composite is held at by the dominant-analyzer floor, below
+ *  its weighted average; empty when the floor does not apply or the
+ *  critical-finding cap holds the composite lower. */
 export function floorHolders(result: ScoreResult): string[] {
-  const ceiling = result.criticalCap ? Math.min(result.weighted, result.criticalCap.score) : result.weighted;
-  if (result.composite >= ceiling) return [];
-  return result.participants.filter(p => p.ran && p.score === result.composite).map(p => p.name);
+  const { floor } = result;
+  if (floor === null || floor >= result.weighted || result.composite !== floor) return [];
+  return result.participants.filter(p => p.ran && p.score === floor).map(p => p.name);
 }
 
 /** Analyzers whose critical finding holds the composite at the critical-finding
@@ -318,10 +320,12 @@ export function capHolders(result: ScoreResult): string[] {
   return cap.by;
 }
 
-/** Every analyzer holding the composite: the floor's holders, else the cap's. */
+/** Every analyzer holding the composite: the floor's holders or the cap's, and
+ *  both when the two hold it at the same score (a critical credential the local
+ *  check reads beside one only HMA reports). */
 function scoreHolders(result: ScoreResult): string[] {
   const floor = floorHolders(result);
-  return floor.length > 0 ? floor : capHolders(result);
+  return [...floor, ...capHolders(result).filter(h => !floor.includes(h))];
 }
 
 export function buildReviewFindings(input: ReviewFindingsInput): {

@@ -105,8 +105,11 @@ import {
   credentialFloorScore,
   scoreReview,
   CRITICAL_BAND,
+  CRITICAL_CREDENTIAL_SCORE,
   CRITICAL_FINDING_CAP,
   criticalFindingCap,
+  hmaCriticalCredentialCount,
+  hmaReportsCredential,
   observationFindings,
   type ScoreState,
   type CredentialPhaseData,
@@ -754,18 +757,60 @@ describe('review', () => {
     expect(credentialsTab).toContain('.env.example:1');
     expect(credentialsTab).toContain('data-cmd="opena2a protect"');
     expect(credentialsTab).not.toContain('data-cmd="opena2a review ."');
-    // The unread local check carries no weight, and HMA's critical finding
-    // holds the composite at the critical-finding cap (84 weighted).
+    // The unread local check carries no weight (84 weighted). HMA's critical
+    // finding is a credential, so it holds the composite at 20, the score a
+    // critical credential the local check reads gives, not at 69 (#415).
     expect(report.scoreModel.weightedScore).toBe(84);
-    expect(report.compositeScore).toBe(69);
+    expect(report.compositeScore).toBe(CRITICAL_CREDENTIAL_SCORE);
+    expect(report.scoreModel.criticalCap).toBe(CRITICAL_CREDENTIAL_SCORE);
+    expect(report.scoreModel.floorHeldBy).toEqual([]);
     expect(report.scoreModel.capHeldBy).toEqual(['HMA Scan']);
-    expect(terminalLine('Path forward')).toContain('held at 69 by HMA Scan; address the 1 critical finding under HMA Scan');
+    expect(terminalLine('Score:')).toContain('20/100');
+    expect(terminalLine('Path forward')).toContain('held at 20 by HMA Scan; address the 1 critical finding under HMA Scan');
+    expect(terminalLine('Verdict')).toContain('Not safe to ship');
 
     expect(terminalLine('Categories')).toContain('credentials (1 critical)');
     expect(terminalLine('Checks')).toContain('0 skipped');
     expect(terminalLine('Checks')).not.toContain('no files scanned');
     expect(terminalLine('Verdict')).not.toContain('No files were scanned for credentials');
     expect(terminal).not.toContain('all clear');
+  });
+
+  // #415: HMA 0.33.0 reports an AWS key in .env.example as CONFIG-004, outside
+  // the CRED check families; the local check does not read that file.
+  it.each([
+    ['a key in .env.example, as HMA reports it', { checkId: 'CONFIG-004', name: 'Plaintext API Keys', category: 'config', file: '.env.example', message: 'AWS_ACCESS_KEY found in plaintext' }, 20, 1],
+    ['a critical finding that is not a credential', { checkId: 'GIT-003', name: 'Env file not ignored', category: 'git', file: '.gitignore', message: '.env is not ignored' }, 69, 0],
+  ] as const)('review scores %s at the cap for its kind', async (_case, finding, score, exit) => {
+    fs.writeFileSync(path.join(tempDir, '.gitignore'), 'node_modules\n');
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
+    fs.writeFileSync(path.join(tempDir, '.env.example'), 'AWS_ACCESS_KEY_ID=AKIAFAKE\n');
+    fakeHma.report = { score: 69, maxScore: 100, findings: [{ ...finding, severity: 'critical', passed: false }] };
+
+    const origStderr = process.stderr.write;
+    process.stderr.write = (() => true) as any;
+    let json: { exitCode: number; output: string };
+    let terminal: { exitCode: number; output: string };
+    try {
+      json = await captureStdout(() => review({ targetDir: tempDir, format: 'json', autoOpen: false }));
+      terminal = await captureStdout(() => review({
+        targetDir: tempDir, reportPath: path.join(tempHome, 'report.html'), autoOpen: false, ci: true,
+      }));
+    } finally {
+      process.stderr.write = origStderr;
+    }
+    const report = JSON.parse(json.output);
+    const terminalLine = (label: string) => terminal.output.split('\n').find(l => l.includes(label)) ?? '';
+
+    expect(report.credentialData.totalFindings).toBe(0);
+    expect(report.scoreModel.weightedScore).toBeGreaterThan(69);
+    expect(report.compositeScore).toBe(score);
+    expect(report.scoreModel).toMatchObject({ floorHeldBy: [], criticalCap: score, capHeldBy: ['HMA Scan'] });
+    expect(terminalLine('Score:')).toContain(`${score}/100`);
+    expect(terminalLine('Path forward')).toContain(`held at ${score} by HMA Scan; address the 1 critical finding under HMA Scan`);
+    expect(terminalLine('Verdict')).toContain('Not safe to ship');
+    // Under 50 the run exits 1, as it does for a critical credential the local check reads.
+    expect([json.exitCode, terminal.exitCode]).toEqual([exit, exit]);
   });
 
   it('a non-credential finding on a directory the local credential check read nothing from keeps credentials skipped and the verdict', async () => {
@@ -1823,7 +1868,7 @@ describe('scoreReview when the credential check read no file', () => {
         () => ({ finding: { severity: 'medium' } }),
       ) as unknown as ScoreState['shield']['classifiedFindings'],
     },
-    hma: { available: true, score: opts.hmaScore, critical: 0 },
+    hma: { available: true, score: opts.hmaScore, critical: 0, criticalCredentials: 0 },
     detect: { mcpServers: [], aiConfigs: [] },
   });
   const credentialsParticipant = (r: ReturnType<typeof scoreReview>) =>
@@ -1867,7 +1912,7 @@ describe('scoreReview: a critical finding caps the composite', () => {
   // credentials in .env.example (the local credential walk skips that file; HMA
   // rates it critical and scores 69 against the control's 93), and a malicious
   // tree carrying a critical credential the local walk reads and HMA at 0.
-  const tree = (o: { hmaScore: number; hmaCritical: number; credentials?: Record<string, number> }): ScoreState => ({
+  const tree = (o: { hmaScore: number; hmaCritical: number; hmaCriticalCredentials?: number; credentials?: Record<string, number> }): ScoreState => ({
     hygieneChecks: passing,
     credentials: {
       matches: [], totalFindings: 0, filesScanned: 1, bySeverity: o.credentials ?? {},
@@ -1875,7 +1920,7 @@ describe('scoreReview: a critical finding caps the composite', () => {
     },
     guard: { filesMonitored: 0, tamperedFiles: [], signatureStatus: 'unsigned', candidates: [] },
     shield: { classifiedFindings: [] },
-    hma: { available: true, score: o.hmaScore, critical: o.hmaCritical },
+    hma: { available: true, score: o.hmaScore, critical: o.hmaCritical, criticalCredentials: o.hmaCriticalCredentials ?? 0 },
     detect: { mcpServers: [], aiConfigs: [] },
   });
   const benign = () => scoreReview(tree({ hmaScore: 93, hmaCritical: 0 }));
@@ -1911,9 +1956,94 @@ describe('scoreReview: a critical finding caps the composite', () => {
     });
     expect(low.weighted).toBeLessThan(CRITICAL_FINDING_CAP);
     expect(low.composite).toBe(low.weighted);
-    const skipped = scoreReview({ ...tree({ hmaScore: 0, hmaCritical: 1 }), hma: { available: false, score: 0, critical: 1 } });
+    const skipped = scoreReview({ ...tree({ hmaScore: 0, hmaCritical: 1 }), hma: { available: false, score: 0, critical: 1, criticalCredentials: 1 } });
     expect(skipped.criticalCap).toBeNull();
-    expect(criticalFindingCap({ hmaAvailable: true, hmaCritical: 0 })).toBeNull();
+    expect(criticalFindingCap({ hmaAvailable: true, hmaCritical: 0, hmaCriticalCredentials: 0 })).toBeNull();
+  });
+
+  // #415: the same key scored 20 in a file the local check reads and 69 in one
+  // only HMA reads (.env.example), beside the verdict "Not safe to ship".
+  it('holds a critical credential HMA reports at the score one the local check reads gives', () => {
+    const local = scoreReview(tree({ hmaScore: 93, hmaCritical: 0, credentials: { critical: 1 } }));
+    const scanner = scoreReview(tree({ hmaScore: 69, hmaCritical: 1, hmaCriticalCredentials: 1 }));
+    expect(local.composite).toBe(CRITICAL_CREDENTIAL_SCORE);
+    expect(scanner.composite).toBe(local.composite);
+    expect(scanner.composite).toBe(20);
+    expect(scanner.criticalCap).toEqual({ score: CRITICAL_CREDENTIAL_SCORE, by: ['HMA Scan'] });
+    // The floor is the local check's; the cap is what holds the scanner's.
+    expect(local.floor).toBe(CRITICAL_CREDENTIAL_SCORE);
+    expect(scanner.floor).toBeNull();
+    expect(credentialFloorScore(100, { critical: 1 })).toBe(CRITICAL_CREDENTIAL_SCORE);
+  });
+
+  it('keeps the 69 cap for a critical HMA finding that is not a credential', () => {
+    const other = scoreReview(tree({ hmaScore: 69, hmaCritical: 2, hmaCriticalCredentials: 0 }));
+    expect(other.criticalCap).toEqual({ score: CRITICAL_FINDING_CAP, by: ['HMA Scan'] });
+    expect(other.composite).toBe(CRITICAL_FINDING_CAP);
+  });
+
+  it('the credential cap never raises a lower composite, and does not apply without HMA', () => {
+    const floored = scoreReview(tree({ hmaScore: 0, hmaCritical: 3, hmaCriticalCredentials: 1 }));
+    expect(floored.floor).toBe(0);
+    expect(floored.composite).toBe(0);
+    const skipped = scoreReview({
+      ...tree({ hmaScore: 0, hmaCritical: 0 }),
+      hma: { available: false, score: 0, critical: 1, criticalCredentials: 1 },
+    });
+    expect(skipped.criticalCap).toBeNull();
+    expect(skipped.composite).toBe(skipped.weighted);
+  });
+
+  // The critical checks of HMA 0.33.0 that report a credential, as it names
+  // them, and three that do not. CONFIG-004 is what it reports for an AWS key
+  // in .env.example.
+  const finding = (checkId: string, name: string, category: string, severity = 'critical') =>
+    ({ checkId, name, category, severity }) as HmaFinding;
+  const credentialChecks = [
+    finding('CRED-001', 'Exposed Credential', 'credentials'),
+    finding('AST-CRED-003', 'Hardcoded key', 'Credential Security'),
+    finding('WEBCRED-001', 'Credential in Web-Served File', 'web-credentials'),
+    finding('ENVLEAK-002', 'Environment variable leak', 'env'),
+    finding('CONFIG-004', 'Plaintext API Keys', 'config'),
+    finding('CLAUDE-001', 'Credential in CLAUDE.md', 'claude-code'),
+    finding('MCP-003', 'Hardcoded Secrets in MCP', 'mcp'),
+    finding('CURSOR-001', 'Cursor Rules Contain Credentials', 'cursor'),
+    finding('VSCODE-001', 'VSCode MCP Config Credentials', 'vscode'),
+    finding('SKILL-025', 'Hardcoded Credential in Skill', 'skill'),
+    finding('GATEWAY-003', 'Token Exposed in Config', 'gateway'),
+    finding('SEC-004', 'Hardcoded Connection Strings', 'secrets'),
+  ];
+  const otherChecks = [
+    finding('GIT-003', 'Env file not ignored', 'git'),
+    finding('SKILL-001', 'Unsigned Skill', 'skill'),
+    finding('MCP-001', 'Root Directory Access', 'mcp'),
+  ];
+
+  it('reads an HMA finding as a credential by its check family or by the name and category HMA gives it', () => {
+    for (const f of credentialChecks) expect(hmaReportsCredential(f), f.checkId).toBe(true);
+    for (const f of otherChecks) expect(hmaReportsCredential(f), f.checkId).toBe(false);
+    // A family prefix ends at a hyphen, in either case: CREDX-1 is not the CRED family.
+    expect(hmaReportsCredential(finding('CREDX-1', 'Unrelated', 'misc'))).toBe(false);
+    expect(hmaReportsCredential(finding('cred-9', 'Unrelated', 'misc'))).toBe(true);
+  });
+
+  it('agrees with the Categories line on which HMA findings are credentials', async () => {
+    const { classifyCategory } = await import('@opena2a/cli-ui');
+    for (const f of [...credentialChecks, ...otherChecks]) {
+      const listed = classifyCategory({ checkId: f.checkId, name: f.name, category: f.category, passed: false, severity: 'critical' }) === 'credentials';
+      expect(hmaReportsCredential(f), f.checkId).toBe(listed);
+    }
+  });
+
+  it('counts the failed critical HMA findings that report a credential, and none when HMA produced no result', () => {
+    const allFailedFindings = [
+      ...credentialChecks.slice(0, 5),
+      finding('CRED-002', 'Private Key Files', 'credentials', 'high'), // a credential, not critical
+      ...otherChecks,                                                   // critical, not a credential
+    ];
+    expect(hmaCriticalCredentialCount({ available: true, allFailedFindings })).toBe(5);
+    expect(hmaCriticalCredentialCount({ available: false, allFailedFindings })).toBe(0);
+    expect(hmaCriticalCredentialCount({ available: true, allFailedFindings: [] })).toBe(0);
   });
 });
 

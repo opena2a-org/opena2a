@@ -139,12 +139,16 @@ function scoreSentences(top) {
   var model = report.scoreModel;
   var s = (report.provisional ? 'Provisional score ' : 'Score ') + report.compositeScore + ' of 100.';
   var held = model && model.floorHeldBy && model.floorHeldBy.length > 0;
+  var capHeld = model && model.capHeldBy && model.capHeldBy.length > 0;
+  var capWho = capHeld ? joinWords(model.capHeldBy.map(function(n) { return lookup(FLOOR_LABEL, n) || n; })) : '';
+  var capClears = capHeld && model.capHeldBy.length === 1 ? 'that analyzer reports' : 'those analyzers report';
   if (held) {
     var who = joinWords(model.floorHeldBy.map(function(n) { return lookup(FLOOR_LABEL, n) || n; }));
     s += ' The score is held at ' + report.compositeScore + ' because ' + who + ' scored this tree ' + report.compositeScore + ' of 100. It rises once ' + (model.floorHeldBy.length === 1 ? 'that score reaches ' : 'those scores reach ') + model.floorBand + '; fixes in other areas do not change the score until then.';
-  } else if (model && model.capHeldBy && model.capHeldBy.length > 0) {
-    var capWho = joinWords(model.capHeldBy.map(function(n) { return lookup(FLOOR_LABEL, n) || n; }));
-    s += ' The score is held at ' + report.compositeScore + ' because ' + capWho + ' reported a critical finding on this tree. It rises once ' + (model.capHeldBy.length === 1 ? 'that analyzer reports' : 'those analyzers report') + ' none; fixes in other areas do not change the score until then.';
+    // The cap holds the score at the floor's own value: clearing the floor alone does not raise it.
+    if (capHeld) s += ' A critical finding ' + capWho + ' reported holds it at ' + report.compositeScore + ' as well, until ' + capClears + ' none.';
+  } else if (capHeld) {
+    s += ' The score is held at ' + report.compositeScore + ' because ' + capWho + ' reported a critical finding on this tree. It rises once ' + capClears + ' none; fixes in other areas do not change the score until then.';
   }
   var first = top.length > 0 ? top[0].recovery : null;
   if (first && first.kind === 'computed') s += ' +' + first.points + ' available from the first fix.';
