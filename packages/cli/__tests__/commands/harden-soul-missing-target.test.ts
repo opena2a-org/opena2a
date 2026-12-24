@@ -132,6 +132,32 @@ describe('harden-soul refuses a target it cannot write to', () => {
     },
   );
 
+  // Mode 444 lists and cannot be entered: readdir succeeds, so only the
+  // search-permission probe refuses it.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'a directory without search permission exits 2 with the could-not-be-read line, --dry-run included',
+    async () => {
+      const target = path.join(tmp, 'listed-not-entered');
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'SOUL.md'), '# Agent\n');
+      fs.chmodSync(target, 0o444);
+      try {
+        for (const options of [{ targetDir: target }, { targetDir: target, dryRun: true }, { targetDir: target, format: 'json' }]) {
+          const r = await capture(() => hardenSoul(options));
+          expect(r.exitCode).toBe(2);
+          expect(r.stderr).toBe(
+            `opena2a harden-soul: ${target} could not be read, so nothing was written.\n`
+            + `  Verify: ls -ld ${target}\n`,
+          );
+          expect(r.stdout).toBe('');
+        }
+        expect(mockHardenSoul).not.toHaveBeenCalled();
+      } finally {
+        fs.chmodSync(target, 0o700);
+      }
+    },
+  );
+
   it('quotes a target that needs it, the same on both lines', async () => {
     const target = path.join(tmp, 'my dir');
     const r = await capture(() => hardenSoul({ targetDir: target }));

@@ -6,13 +6,38 @@
  * same way by both and never reads as a run that succeeded.
  */
 
-import { readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { shellWord } from './shell-word.js';
 
 export type TargetProblem = 'does not exist' | 'is not a directory' | 'could not be read';
 
-/** Why a target directory cannot be used, or null when it can. */
+/**
+ * Why a target directory cannot be used, or null when it can.
+ *
+ * Three probes, each answering what the one before cannot:
+ *
+ * 1. `statSync`: the path exists and is a directory.
+ * 2. `readdirSync`: its entries can be listed. This is the read itself, made
+ *    with the identity the scan will read with, so it also fails for what a
+ *    mode bit does not show (an ACL, a mount that denies the read).
+ * 3. `accessSync(R_OK | X_OK)`: it can be entered. Listing needs only the
+ *    read bit; opening anything inside needs the search bit as well. A mode
+ *    444 directory lists and cannot be entered, so without this probe it was
+ *    accepted and every file in it went unread. `readdirSync` cannot see that
+ *    and `accessSync` does not perform a read, which is why both stay.
+ *
+ * A failure of probe 2 or 3 is "could not be read" whatever its error code:
+ * the path was a directory a moment ago and cannot be used now, and the
+ * Verify line (`ls -ld`) shows the reader which of the two it was.
+ *
+ * This is an early refusal with a clear message, not an access control: the
+ * commands run with the permissions of the user who started them and the
+ * check grants nothing. A target that changes after it returns null is not
+ * caught here, as it was not before the third probe was added. Write
+ * permission is not asked for: `benchmark` only reads, and `harden-soul`
+ * reports a write that fails itself.
+ */
 export function unusableTargetDir(dir: string): TargetProblem | null {
   let isDirectory: boolean;
   try {
@@ -24,6 +49,7 @@ export function unusableTargetDir(dir: string): TargetProblem | null {
   if (!isDirectory) return 'is not a directory';
   try {
     readdirSync(dir);
+    accessSync(dir, constants.R_OK | constants.X_OK);
   } catch {
     return 'could not be read';
   }
