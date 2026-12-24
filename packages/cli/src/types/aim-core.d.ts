@@ -40,6 +40,11 @@ declare module '@opena2a/aim-core' {
     getIdentity(): AIMIdentity;
     getOrCreateIdentity(): AIMIdentity;
     loadPolicy(inline?: { allow?: string[]; deny?: string[]; default?: 'allow' | 'deny' }): unknown;
+    savePolicy(policy: {
+      version: string;
+      defaultAction: 'allow' | 'deny';
+      rules: Array<{ capability: string; action: 'allow' | 'deny'; plugins?: string[] }>;
+    }): void;
     checkCapability(capability: string, plugin?: string): boolean;
     logEvent(event: Record<string, unknown>): AuditEvent;
     readAuditLog(options?: AuditReadOptions): AuditEvent[];

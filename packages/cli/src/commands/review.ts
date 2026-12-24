@@ -245,6 +245,9 @@ export interface InitPhaseData {
     total: number;
     notCheckedReason: string | null;
     turnedOff: boolean;
+    /** The configured registry.url cannot be used, so the next step is to
+     *  correct it, not to wait for the Registry. */
+    urlRefused: boolean;
   };
   /** Env files in the tree with their git state, value count and mode. */
   envFiles: EnvFileFact[];
@@ -686,7 +689,12 @@ export async function review(options: ReviewOptions): Promise<number> {
     credentials: credentialData,
     guard: guardData,
     shield: shieldData,
-    hma: { available: hmaAvailable, score: hmaData.score, critical: hmaData.bySeverity['critical'] ?? 0 },
+    hma: {
+      available: hmaAvailable,
+      score: hmaData.score,
+      critical: hmaData.bySeverity['critical'] ?? 0,
+      criticalCredentials: hmaCriticalCredentialCount(hmaData),
+    },
     detect: detectData,
   };
   const scored = scoreReview(scoreState);
@@ -1074,6 +1082,7 @@ async function runInitPhase(
       total: advisoryCheck.total,
       notCheckedReason: advisoryCheck.reason,
       turnedOff: advisoryCheck.turnedOff,
+      urlRefused: advisoryCheck.urlRefused,
     },
     envFiles: collectEnvFileFacts(targetDir),
   };
@@ -1840,7 +1849,7 @@ export function governanceCompositeScore(projectGovernance: { score: number; ran
  * The weighted-average composite keeps using the real credScore separately.
  */
 export function credentialFloorScore(credScore: number, bySeverity: Record<string, number>): number {
-  if ((bySeverity['critical'] ?? 0) > 0) return Math.min(credScore, CRITICAL_BAND - 10);
+  if ((bySeverity['critical'] ?? 0) > 0) return Math.min(credScore, CRITICAL_CREDENTIAL_SCORE);
   if ((bySeverity['high'] ?? 0) > 0) return Math.min(credScore, CRITICAL_BAND - 5);
   return credScore;
 }
@@ -1907,8 +1916,9 @@ export interface ScoreState {
   credentials: CredentialPhaseData;
   guard: GuardPhaseData;
   shield: Pick<ShieldPhaseData, 'classifiedFindings' | 'preExclusionCounts'>;
-  /** `critical`: the failed HMA findings rated critical. */
-  hma: { available: boolean; score: number; critical: number };
+  /** `critical`: the failed HMA findings rated critical. `criticalCredentials`:
+   *  those of them that report a credential (see hmaCriticalCredentialCount). */
+  hma: { available: boolean; score: number; critical: number; criticalCredentials: number };
   detect: Pick<DetectPhaseData, 'mcpServers' | 'aiConfigs'>;
 }
 
@@ -1926,6 +1936,10 @@ export interface ScoreResult {
   /** Each dimension's input to the weighted average. */
   inputs: Record<ScoreDimension, number>;
   participants: FloorParticipant[];
+  /** The score the dominant-analyzer floor holds the composite at or below
+   *  (see dominantAnalyzerFloor); null when no participant is in the critical
+   *  band. */
+  floor: number | null;
   /** The ceiling a critical finding puts on the composite (see
    *  criticalFindingCap), with the analyzers that reported one; null when no
    *  critical finding is outside the floor. */
@@ -1966,7 +1980,11 @@ export function scoreReview(state: ScoreState): ScoreResult {
     shieldRiskRan: shieldRisk.ran,
   });
   const weightSet = hmaAvailable ? 'withHma' : 'withoutHma';
-  const criticalCap = criticalFindingCap({ hmaAvailable, hmaCritical: state.hma.critical });
+  const criticalCap = criticalFindingCap({
+    hmaAvailable,
+    hmaCritical: state.hma.critical,
+    hmaCriticalCredentials: state.hma.criticalCredentials,
+  });
   return {
     composite: applyDominantAnalyzerFloor(criticalCap ? Math.min(weighted, criticalCap.score) : weighted, participants),
     weighted,
@@ -1975,6 +1993,7 @@ export function scoreReview(state: ScoreState): ScoreResult {
     credentialsRead,
     inputs,
     participants,
+    floor: dominantAnalyzerFloor(participants),
     criticalCap,
   };
 }
@@ -1996,16 +2015,35 @@ export const CRITICAL_FINDING_CAP = 69;
  * below. The other analyzers' critical findings already reach the floor
  * (credentialFloorScore, shieldRiskFloorScore, targetGovernanceFloorScore),
  * which holds the composite lower than this cap.
+ *
+ * A critical credential is the exception (#415). The local credential check
+ * floors one it reads at CRITICAL_CREDENTIAL_SCORE, but it does not read every
+ * file HMA does (.env.example is one), so the same key scored 20 in a file the
+ * local check reads and 69 in one only HMA reads. While HMA reports a critical
+ * credential finding (hmaCriticalCredentialCount) the cap is
+ * CRITICAL_CREDENTIAL_SCORE, the score the local check's floor gives.
  */
-export function criticalFindingCap(inputs: { hmaAvailable: boolean; hmaCritical: number }): { score: number; by: string[] } | null {
-  if (!inputs.hmaAvailable || !(inputs.hmaCritical > 0)) return null;
-  return { score: CRITICAL_FINDING_CAP, by: ['HMA Scan'] };
+export function criticalFindingCap(inputs: {
+  hmaAvailable: boolean;
+  hmaCritical: number;
+  hmaCriticalCredentials: number;
+}): { score: number; by: string[] } | null {
+  if (!inputs.hmaAvailable) return null;
+  if (inputs.hmaCriticalCredentials > 0) return { score: CRITICAL_CREDENTIAL_SCORE, by: ['HMA Scan'] };
+  if (inputs.hmaCritical > 0) return { score: CRITICAL_FINDING_CAP, by: ['HMA Scan'] };
+  return null;
 }
 
 /** The critical band. An analyzer scoring below this is reporting a critical
  *  problem with the *target*, and the composite must not present a verdict
  *  that disagrees in direction. See #175. */
 export const CRITICAL_BAND = 30;
+
+/** The highest composite a tree carrying a critical credential can score,
+ *  whichever analyzer reports it: the local credential check's floor
+ *  (credentialFloorScore) and the cap on one HMA reports (criticalFindingCap)
+ *  both hold the composite here. */
+export const CRITICAL_CREDENTIAL_SCORE = CRITICAL_BAND - 10;
 
 /** One analyzer's contribution to the dominant-analyzer floor. */
 export interface FloorParticipant {
@@ -2138,11 +2176,18 @@ export function applyDominantAnalyzerFloor(
   composite: number,
   participants: FloorParticipant[],
 ): number {
+  const floor = dominantAnalyzerFloor(participants);
+  return floor === null ? composite : Math.min(composite, floor);
+}
+
+/** The score the dominant-analyzer floor clamps a composite down to: the
+ *  lowest finite score of a participant that ran, when it is in the critical
+ *  band; null when no participant is. */
+export function dominantAnalyzerFloor(participants: FloorParticipant[]): number | null {
   const scores = participants.filter(p => p.ran && Number.isFinite(p.score)).map(p => p.score);
-  if (scores.length === 0) return composite;
+  if (scores.length === 0) return null;
   const minScore = Math.min(...scores);
-  if (minScore < CRITICAL_BAND) return Math.min(composite, minScore);
-  return composite;
+  return minScore < CRITICAL_BAND ? minScore : null;
 }
 
 function scoreToGrade(score: number): string {
@@ -2172,6 +2217,37 @@ function isHmaCredentialFinding(checkId: string): boolean {
     if (id === p || id.startsWith(p + '-')) return true;
   }
   return false;
+}
+
+/** Words that name a credential in an HMA check's name or category: the
+ *  keywords of cli-ui's `credentials` category (CATEGORY_MAP in
+ *  cli-ui/src/observations.ts), which the terminal's Categories line files a
+ *  finding under. */
+const HMA_CREDENTIAL_WORDS = ['credential', 'api key', 'token', 'password', 'secret'];
+
+/**
+ * True for an HMA finding that reports a credential: its check ID is in a
+ * credential family (isHmaCredentialFinding), or HMA's own name or category
+ * for the check names one. The check families alone miss some of them: HMA
+ * 0.33.0 reports an AWS key in .env.example as CONFIG-004 "Plaintext API
+ * Keys" in category `config`, and a key in CLAUDE.md, an MCP config, a skill
+ * or a gateway config under that file's family. The terminal lists each of
+ * those as `credentials (1 critical)`, so the score reads them the same way.
+ */
+export function hmaReportsCredential(finding: Pick<HmaFinding, 'checkId' | 'name' | 'category'>): boolean {
+  if (isHmaCredentialFinding(finding.checkId)) return true;
+  const name = (finding.name || '').toLowerCase();
+  const category = (finding.category || '').toLowerCase();
+  return HMA_CREDENTIAL_WORDS.some(word => name.includes(word) || category.includes(word));
+}
+
+/** The failed HMA findings rated critical that report a credential
+ *  (hmaReportsCredential); none when HMA produced no result. Any of them caps
+ *  the composite as a critical credential the local check reads does
+ *  (criticalFindingCap). */
+export function hmaCriticalCredentialCount(hmaData: Pick<HmaPhaseData, 'available' | 'allFailedFindings'>): number {
+  if (!hmaData.available) return 0;
+  return hmaData.allFailedFindings.filter(f => f.severity === 'critical' && hmaReportsCredential(f)).length;
 }
 
 const SEV_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };

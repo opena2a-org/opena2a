@@ -502,6 +502,7 @@ describe('advisories', () => {
         checked: true,
         reason: null,
         turnedOff: false,
+        urlRefused: false,
       });
     } finally {
       process.stdout.write = origWrite;
@@ -615,6 +616,50 @@ describe('advisories', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  // Regression (#552): nothing told a registry.url that has to be corrected
+  // from a Registry that did not answer, so the report said to wait for the
+  // Registry in both cases.
+  it('marks a registry.url that cannot be used, and not one whose Registry did not answer', async () => {
+    const viaResolver = (url: string) => readAdvisories(tempDir, async () => {
+      validateRegistryUrl(url);
+      return url;
+    });
+    // The validator refuses these, in the check and in the resolver.
+    for (const url of ['http://registry.internal.example', 'http://FAKE-user:FAKE-pw@registry.internal.example', 'not a url']) {
+      expect((await checkAdvisories(tempDir, url)).urlRefused, url).toBe(true);
+      expect((await viaResolver(url)).urlRefused, url).toBe(true);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // The validator accepts an https URL with a user name and password; fetch
+    // refuses it, as the Request constructor does here.
+    mockFetch.mockImplementation(async (input: string) => new Request(input));
+    for (const url of ['https://FAKE-user:FAKE-pw@registry.internal.example', 'https://FAKE-user@registry.internal.example']) {
+      const result = await viaResolver(url);
+      expect(result.checked, url).toBe(false);
+      expect(result.urlRefused, url).toBe(true);
+      expect(result.reason, url).not.toMatch(/fake/i);
+    }
+
+    // Accepted URLs: https, and http on a loopback address.
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValue(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') }));
+    for (const url of ['https://registry.test', 'http://localhost:8080', 'http://127.0.0.1:8080', 'http://[::1]:8080']) {
+      const result = await viaResolver(url);
+      expect(result.checked, url).toBe(false);
+      expect(result.urlRefused, url).toBe(false);
+    }
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ ok: false, status: 503 });
+    expect((await viaResolver('https://registry.test')).urlRefused).toBe(false);
+
+    // A list that was read, and a request that was turned off.
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ advisories: [], total: 0, format: 'osv' }) });
+    expect(await viaResolver('https://registry.test')).toEqual(expect.objectContaining({ checked: true, urlRefused: false }));
+    expect(await readAdvisories(tempDir, async () => 'https://registry.test', true)).toEqual(expect.objectContaining({ turnedOff: true, urlRefused: false }));
+  });
+
   it('names an error from the Registry URL resolver that is not the validator refusal without its message', async () => {
     const result = await readAdvisories(tempDir, async () => {
       throw new Error('Invalid registry URL: http://FAKE-user:FAKE pw@registry.internal.example');
@@ -622,6 +667,7 @@ describe('advisories', () => {
 
     expect(result.checked).toBe(false);
     expect(result.reason).toBe('the configured registry.url was refused');
+    expect(result.urlRefused).toBe(true);
   });
 
   // fetch refuses a URL that carries a user name and password, and its

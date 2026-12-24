@@ -434,4 +434,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited to exit before the next, asynchronous so the in-process registry stub ' +
       'keeps answering while it runs',
   },
+  'repo/readme-walk-commands.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js review <dir> | find hardcoded credentials | secrets scan) in a ' +
+      'scratch HOME, TMPDIR and cwd, with stand-ins for npx, open and xdg-open first on the PATH ' +
+      'and a preload that refuses connections to other hosts; plus spawnSync(node -e <one refused ' +
+      'connection>) and spawnSync(<the npx stand-in>), one at a time',
+  },
 };
