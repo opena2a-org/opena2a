@@ -196,6 +196,8 @@ interface TrustResult {
   registryName: string | null;
   trustLookup: TrustLookup;
   trustScore: number | null;
+  /** The registry's verdict string when it answered with a record (scored, notScanned), else null. */
+  verdict: string | null;
 }
 
 interface TrustClient {
@@ -226,20 +228,20 @@ async function lookupTrust(
   getClient: (() => Promise<TrustClient>) | null,
 ): Promise<TrustResult> {
   const registryName = server ? registryNameFor(server) : null;
-  if (!registryName) return { registryName: null, trustLookup: 'noPackage', trustScore: null };
-  if (!getClient) return { registryName, trustLookup: 'skipped', trustScore: null };
+  if (!registryName) return { registryName: null, trustLookup: 'noPackage', trustScore: null, verdict: null };
+  if (!getClient) return { registryName, trustLookup: 'skipped', trustScore: null, verdict: null };
   try {
     const client = await getClient();
     const data = await client.checkTrust(registryName, 'mcp_server');
-    if (!data.found) return { registryName, trustLookup: 'notInRegistry', trustScore: null };
-    if (data.verdict === 'listed') return { registryName, trustLookup: 'notScanned', trustScore: null };
+    if (!data.found) return { registryName, trustLookup: 'notInRegistry', trustScore: null, verdict: null };
+    if (data.verdict === 'listed') return { registryName, trustLookup: 'notScanned', trustScore: null, verdict: data.verdict };
     // trustScore is 0-1 from the registry, convert to 0-100
-    if (typeof data.trustScore !== 'number') return { registryName, trustLookup: 'failed', trustScore: null };
-    return { registryName, trustLookup: 'scored', trustScore: Math.round(data.trustScore * 100) };
+    if (typeof data.trustScore !== 'number') return { registryName, trustLookup: 'failed', trustScore: null, verdict: null };
+    return { registryName, trustLookup: 'scored', trustScore: Math.round(data.trustScore * 100), verdict: data.verdict };
   } catch (err) {
     // A 404 is an answer: the registry holds no record of the package.
     const notFound = (err as { code?: unknown } | null)?.code === 'not_found';
-    return { registryName, trustLookup: notFound ? 'notInRegistry' : 'failed', trustScore: null };
+    return { registryName, trustLookup: notFound ? 'notInRegistry' : 'failed', trustScore: null, verdict: null };
   }
 }
 
@@ -323,6 +325,7 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
         registryName: trustResults.get(s)?.registryName ?? null,
         trustLookup: trustResults.get(s)?.trustLookup ?? 'failed',
         trustScore: trustResults.get(s)?.trustScore ?? null,
+        verdict: trustResults.get(s)?.verdict ?? null,
       })),
       summary: {
         total,

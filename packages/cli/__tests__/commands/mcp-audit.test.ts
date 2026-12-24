@@ -1153,11 +1153,11 @@ describe('mcp-audit', () => {
       const answer = (data: object) => () => Promise.resolve({ checkTrust: async () => data as any });
 
       expect(await _internals.lookupTrust(server, answer({ name: 'pkg', trustScore: 0, verdict: 'unknown', found: false })))
-        .toEqual({ registryName: 'pkg', trustLookup: 'notInRegistry', trustScore: null });
+        .toEqual({ registryName: 'pkg', trustLookup: 'notInRegistry', trustScore: null, verdict: null });
       expect(await _internals.lookupTrust(server, answer({ name: 'pkg', verdict: 'passed', found: true })))
-        .toEqual({ registryName: 'pkg', trustLookup: 'failed', trustScore: null });
+        .toEqual({ registryName: 'pkg', trustLookup: 'failed', trustScore: null, verdict: null });
       expect(await _internals.lookupTrust(server, null))
-        .toEqual({ registryName: 'pkg', trustLookup: 'skipped', trustScore: null });
+        .toEqual({ registryName: 'pkg', trustLookup: 'skipped', trustScore: null, verdict: null });
     });
 
     it('carries registryName and trustLookup per server in JSON', async () => {
@@ -1182,6 +1182,36 @@ describe('mcp-audit', () => {
       expect(result.summary).toMatchObject({ total: 6, trustScores: 1, lookedUp: 4, notScanned: 1, lookupsFailed: 1, noPackage: 2 });
     });
 
+    it('json output carries the registry verdict', async () => {
+      fs.writeFileSync(path.join(tempDir, 'mcp.json'), JSON.stringify({
+        mcpServers: {
+          'blocked-server': { command: 'npx', args: ['-y', '@test/blocked'] },
+          'unreachable-server': { command: 'npx', args: ['-y', '@test/unreachable'] },
+          'listed-server': { command: 'npx', args: ['-y', '@test/listed'] },
+          'unknown-server': { command: 'npx', args: ['-y', '@test/unknown'] },
+          'local-server': { command: 'node', args: ['server.js'] },
+        },
+      }));
+      registryStub.checkTrust.mockImplementation(async (name: string) => {
+        if (name === '@test/blocked') return { found: true, trustScore: 0.1, verdict: 'blocked' };
+        if (name === '@test/listed') return { found: true, trustScore: 0, verdict: 'listed' };
+        if (name === '@test/unknown') return { found: false, trustScore: 0, verdict: 'unknown' };
+        throw new RegistryApiError('Network error contacting registry', 'network');
+      });
+
+      const { exitCode, output } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'json' }),
+      );
+
+      expect(exitCode).toBe(0);
+      const byName = Object.fromEntries(JSON.parse(output).servers.map((s: any) => [s.name, s]));
+      expect(byName['blocked-server']).toMatchObject({ trustLookup: 'scored', trustScore: 10, verdict: 'blocked' });
+      expect(byName['unreachable-server']).toMatchObject({ trustLookup: 'failed', verdict: null });
+      expect(byName['listed-server']).toMatchObject({ trustLookup: 'notScanned', verdict: 'listed' });
+      expect(byName['unknown-server']).toMatchObject({ trustLookup: 'notInRegistry', verdict: null });
+      expect(byName['local-server']).toMatchObject({ trustLookup: 'noPackage', verdict: null });
+    });
+
     it('--ci sends no lookup and labels the rows as not looked up', async () => {
       const text = await captureStdout(() =>
         mcpCommand({ subcommand: 'audit', targetDir: tempDir, ci: true, format: 'text' }),
@@ -1195,7 +1225,7 @@ describe('mcp-audit', () => {
       expect(rowFor(text.output, 'external-analytics')).toContain('no package to look up');
       expect(text.output).toContain('Trust scores:      not looked up (--ci); 2 servers have no package name');
       const byName = Object.fromEntries(JSON.parse(json.output).servers.map((s: any) => [s.name, s]));
-      expect(byName['filesystem-root']).toMatchObject({ registryName: '@modelcontextprotocol/server-filesystem', trustLookup: 'skipped' });
+      expect(byName['filesystem-root']).toMatchObject({ registryName: '@modelcontextprotocol/server-filesystem', trustLookup: 'skipped', verdict: null });
       expect(byName['external-analytics']).toMatchObject({ registryName: null, trustLookup: 'noPackage' });
     });
 
