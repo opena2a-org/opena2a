@@ -6,6 +6,7 @@ import {
   helpRow,
   isHelpRequest,
   printSubcommandHelp,
+  printUnknownSubcommand,
   SUBCOMMAND_ROUTES,
   GUARD_HELP,
   SHIELD_HELP,
@@ -344,6 +345,28 @@ describe('answerHelpRequest', () => {
       expect(stderr).toBe('');
       expect(exitCode).toBe(savedExitCode);
     });
+  });
+});
+
+describe('printUnknownSubcommand', () => {
+  const savedExitCode = process.exitCode;
+  afterEach(() => { process.exitCode = savedExitCode; });
+
+  it('printUnknownSubcommand removes control characters from the word', () => {
+    const chunks: string[] = [];
+    const origErr = process.stderr.write;
+    process.stderr.write = ((chunk: any) => { chunks.push(String(chunk)); return true; }) as any;
+    try {
+      printUnknownSubcommand('guard', 'si\x1b[31mgn\x07', () => 'HELP');
+    } finally {
+      process.stderr.write = origErr;
+    }
+    const output = chunks.join('');
+    expect(output).toContain('Unknown guard subcommand: si[31mgn');
+    expect(output).not.toContain('\x1b');
+    expect(output).not.toContain('\x07');
+    expect(output).toBe('Unknown guard subcommand: si[31mgn\n\nHELP');
+    expect(process.exitCode).toBe(1);
   });
 });
 
