@@ -407,3 +407,40 @@ test('a workspace link whose build is more than a compile is not run by the revi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a scanner that cannot start, or whose report cannot be parsed, is a failed review', { timeout: TIMEOUT_MS }, () => {
+  const tarball = getSharedTarball();
+  const root = makeUnbuiltTree();
+  try {
+    // An entry file is there, so the review compiles nothing for this link and
+    // starts the scanner, which loads the file. First it throws: the scanner
+    // stops before it writes a report.
+    const dist = path.join(root, 'packages', 'registry-client', 'dist');
+    const entry = path.join(dist, 'index.js');
+    mkdirSync(dist);
+    writeFileSync(entry, "throw new Error('stand-in: this link cannot be loaded');\n");
+
+    const stopped = runReview(root, tarball);
+    assert.ok(!stopped.out.includes('compiled @opena2a/registry-client@'), stopped.out);
+    assert.equal(stopped.census['credential-scan'], 'precondition', stopped.out);
+    assert.ok(stopped.out.includes('produced no parseable JSON report (exit 1,'), stopped.out);
+    assert.ok(stopped.out.includes('stand-in: this link cannot be loaded'), stopped.out);
+    assert.ok(stopped.out.includes('the tarball was not scanned'), stopped.out);
+    assert.ok(stopped.out.includes('release-artifact-review: PRECONDITION (credential-scan)'), stopped.out);
+    assert.notEqual(stopped.status, 0, stopped.out);
+
+    // Then it ends the scanner with exit 0 and words that are no report: a
+    // scanner that says nothing readable has not scanned, whatever its exit.
+    writeFileSync(entry, "process.stdout.write('stand-in: no report here\\n');\nprocess.exit(0);\n");
+
+    const silent = runReview(root, tarball);
+    assert.equal(silent.census['credential-scan'], 'precondition', silent.out);
+    assert.ok(silent.out.includes('produced no parseable JSON report (exit 0,'), silent.out);
+    assert.ok(silent.out.includes('stand-in: no report here'), silent.out);
+    assert.ok(silent.out.includes('the tarball was not scanned'), silent.out);
+    assert.ok(silent.out.includes('release-artifact-review: PRECONDITION (credential-scan)'), silent.out);
+    assert.notEqual(silent.status, 0, silent.out);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
