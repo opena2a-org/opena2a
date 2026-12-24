@@ -154,6 +154,19 @@ export async function dispatchCommand(
     });
   }
 
+  // Handle 'shield' directly: a confirmed natural-language match such as
+  // `opena2a shield init` arrives here without passing through Commander.
+  if (command === 'shield') {
+    const { shield } = await import('./commands/shield.js');
+    return shield({
+      subcommand: args[0] ?? 'status',
+      args: args.slice(1),
+      ci: globalOptions.ci,
+      format: globalOptions.format,
+      verbose: globalOptions.verbose,
+    });
+  }
+
   // Handle 'identity' directly (aim-core native)
   if (command === 'identity') {
     const { identity } = await import('./commands/identity.js');
