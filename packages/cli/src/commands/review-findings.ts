@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { rebrandBundledCommands } from '../util/rebrand.js';
 import { redactUrlPasswords } from '../util/redact-url-password.js';
+import { olderVersion } from '../util/advisories.js';
 import { ADAPTER_REGISTRY } from '../adapters/registry.js';
 import { knownCommandNames } from '../natural/known-commands.js';
 import { hmaReportsCredential } from './review.js';
@@ -625,17 +626,28 @@ export function buildReviewFindings(input: ReviewFindingsInput): {
   }
 
   for (const a of initData.advisories) {
-    const packages = a.packages.filter(p => initData.matchedPackages.includes(p));
+    // Every dependency the advisory affects is named, each once.
+    const matched = a.matched ?? [];
+    const packages = [...new Set(matched.map(d => d.package))];
     const named = (packages.length > 0 ? packages : a.packages).join(', ');
-    const fixed = a.fixed ?? [];
-    // One npm package with one fixed version gets the install command; the
-    // name must have npm's form, since it becomes part of a shell command.
-    const npmFix = packages.length === 1 && fixed.length === 1 && fixed[0].package === packages[0]
-      && fixed[0].ecosystem.toLowerCase() === 'npm' && fixed[0].versions.length === 1
-      && NPM_NAME_FORM.test(packages[0])
-      ? { pkg: packages[0], version: fixed[0].versions[0].replace(/^v/, '') }
+    // The install command is for an advisory that affects one dependency,
+    // declared in package.json, and names one fixed version for it; the name
+    // must have npm's form, since it becomes part of a shell command. The
+    // command installs exactly the fixed version, so it is offered only when
+    // that is no older than the version declared and the version installed,
+    // and one of the two is known: otherwise it could replace a newer version
+    // with an older one.
+    const only = matched.length === 1 ? matched[0] : null;
+    const present = only ? [only.declared, only.installed].filter((v): v is string => v !== null) : [];
+    const npmFix = only && only.ecosystem === 'npm' && only.fixed.length === 1
+      && NPM_NAME_FORM.test(only.package)
+      && present.length > 0 && present.every(v => olderVersion(only.fixed[0], v) === false)
+      ? { pkg: only.package, version: only.fixed[0].replace(/^v/, '') }
       : null;
-    const fixedText = fixed.map(f => `${f.package} ${f.versions.join(' or ')}`).join(', ');
+    // A name declared in more than one manifest is told apart by ecosystem.
+    const ecosystems = new Set(matched.map(d => d.ecosystem));
+    const fixedText = matched.filter(d => d.fixed.length > 0)
+      .map(d => `${d.package}${ecosystems.size > 1 ? ` (${d.ecosystem})` : ''} ${d.fixed.join(' or ')}`).join(', ');
     drafts.push(draft({
       title: `${named}: ${a.summary}`,
       severity: (ADVISORY_SEVERITY.get(a.severity ?? '') ?? 'medium'),

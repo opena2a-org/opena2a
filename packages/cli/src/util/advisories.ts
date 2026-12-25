@@ -47,8 +47,28 @@ interface AdvisoryResponse {
   format: string;
 }
 
+/** A dependency of the project that an advisory affects. */
+export interface AffectedDependency {
+  /** The advisory's name for the package. */
+  package: string;
+  /** The OSV ecosystem of the manifest that declares the dependency. */
+  ecosystem: 'npm' | 'Go' | 'PyPI';
+  /** The lowest version the manifest's spec allows: the version itself when
+   *  it pins one, the lower bound of a range; null when it cannot be read. */
+  declared: string | null;
+  /** The version installed in node_modules; null when none is, or for a
+   *  dependency that is not npm's. */
+  installed: string | null;
+  /** The fixed versions the advisory names for the package in the
+   *  dependency's ecosystem. */
+  fixed: string[];
+}
+
 export interface AdvisoryCheck {
   advisories: Advisory[];
+  /** The project's dependencies each advisory affects, in the order of
+   *  `advisories`: every one of them, not the first alone. */
+  affectedDependencies: AffectedDependency[][];
   matchedPackages: string[];
   /** The number of advisories the Registry reported for the request. */
   total: number;
@@ -86,7 +106,7 @@ export const NO_ADVISORIES_FLAG = '--no-advisories';
 
 /** The result when no advisory list was read. */
 export function advisoriesNotChecked(reason: string | null = null, turnedOff = false, urlRefused = false): AdvisoryCheck {
-  return { advisories: [], matchedPackages: [], total: 0, listed: 0, fromCache: false, checked: false, reason, turnedOff, urlRefused };
+  return { advisories: [], affectedDependencies: [], matchedPackages: [], total: 0, listed: 0, fromCache: false, checked: false, reason, turnedOff, urlRefused };
 }
 
 function advisoriesTurnedOff(): boolean {
@@ -349,17 +369,118 @@ async function fetchAdvisories(registryUrl: string): Promise<{ data: AdvisoryRes
 
 // --- Package detection ---
 
+/** The versions a declared range allows: `min` and above and, when the range
+ *  has an upper bound, below `below`. */
+interface DeclaredSpan {
+  min: string;
+  below: string | null;
+}
+
 /** A dependency the project declares: its name, the OSV ecosystem of the
- *  manifest that declares it, and its version when the manifest pins one
- *  exact version (null when it names a range or no version). */
+ *  manifest that declares it, its version when the manifest pins one exact
+ *  version (null when it names a range or no version), the span of a declared
+ *  npm or requirements.txt range when its bounds can be read, and the version
+ *  installed in node_modules when one is. */
 interface ProjectDependency {
   name: string;
   ecosystem: 'npm' | 'Go' | 'PyPI';
   version: string | null;
+  span: DeclaredSpan | null;
+  installed: string | null;
 }
 
 /** An npm version spec that names one exact version. */
 const NPM_EXACT_VERSION = /^=?\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/;
+
+/** One comparator of an npm range: an operator and a version that may leave
+ *  out its minor or patch, or name them `x` or `*`. */
+const NPM_COMPARATOR = /^(\^|~|>=|<=|>|<|=)?\s*v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * The span of a declared npm range, or null when its bounds cannot be read
+ * (`||`, a hyphen range, a tag, a URL, `*`). Read are one comparator (`^2.5.0`,
+ * `~2.5`, `>=2.5.0`, `2.x`, `2.5`) and a lower comparator followed by an upper
+ * one (`>=2.5.0 <3.0.0`). The span never leaves out a version the range
+ * allows: `>2.5.0` is read from 2.5.0, `<=3.0.0` as having no upper bound.
+ */
+function npmSpan(spec: string): DeclaredSpan | null {
+  const parts = spec.trim().replace(/(\^|~|>=|<=|>|<|=)\s+/g, '$1').split(/\s+/);
+  if (parts.length < 1 || parts.length > 2) return null;
+  let min: string | null = null;
+  let below: string | null = null;
+  for (const part of parts) {
+    const m = NPM_COMPARATOR.exec(part);
+    if (!m) return null;
+    const op = m[1] ?? '';
+    const given = [m[2], m[3], m[4]].map(n => (n !== undefined && /^\d+$/.test(n) ? Number(n) : null));
+    const major = given[0] as number;
+    const minor = given[1];
+    // A patch after a minor that is left out or `x` does not count.
+    const patch = minor === null ? null : given[2];
+    const pre = minor !== null && patch !== null ? (m[5] ?? '') : '';
+    const lowest = `${major}.${minor ?? 0}.${patch ?? 0}${pre}`;
+    if (op === '<') {
+      if (below !== null) return null;
+      below = lowest;
+    } else if (op === '<=') {
+      if (below !== null) return null;
+    } else {
+      if (min !== null) return null;
+      min = lowest;
+      let upper: string | null = null;
+      if (op === '>=' || op === '>') upper = null;
+      else if (minor === null) upper = `${major + 1}.0.0`;
+      else if (op === '^' && major > 0) upper = `${major + 1}.0.0`;
+      else if (patch === null || op === '~' || (op === '^' && minor > 0)) upper = `${major}.${minor + 1}.0`;
+      else if (op === '^') upper = `${major}.${minor}.${patch + 1}`;
+      // A bare or `=` full version is one exact version, which is not a span.
+      else return null;
+      if (upper !== null) {
+        if (parts.length > 1) return null;
+        below = upper;
+      }
+    }
+  }
+  return min === null ? null : { min, below };
+}
+
+/**
+ * The span of a requirements.txt version specifier (`>=2.0`, `>=1.0,<2.0`,
+ * `~=2.5`), or null when it gives no lower bound or holds a clause that is
+ * not read (`==2.*`, a URL). As for npm, the span never leaves out a version
+ * the specifier allows: `~=2.5` and `>2.5` are read from 2.5 with no upper
+ * bound of their own, and `<=` and `!=` clauses bound nothing.
+ */
+function pypiSpan(specifier: string): DeclaredSpan | null {
+  let min: string | null = null;
+  let below: string | null = null;
+  for (const clause of specifier.split(',')) {
+    const m = /^\s*(>=|<=|~=|!=|>|<)\s*(\d+(?:\.\d+)*(?:[-_.]?[A-Za-z]+\d*)?)\s*$/.exec(clause);
+    if (!m) return null;
+    if (m[1] === '>=' || m[1] === '>' || m[1] === '~=') {
+      if (min !== null) return null;
+      min = m[2];
+    } else if (m[1] === '<') {
+      if (below !== null) return null;
+      below = m[2];
+    }
+  }
+  return min === null ? null : { min, below };
+}
+
+/** The version of the package installed in `dir`/node_modules, or null when
+ *  none is installed or its package.json names no plain version. */
+function installedNpmVersion(dir: string, name: string): string | null {
+  // The name becomes part of a path, so it must have npm's form.
+  if (!/^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*\/)?[A-Za-z0-9][A-Za-z0-9._~-]*$/.test(name)) return null;
+  try {
+    const manifest: unknown = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...name.split('/'), 'package.json'), 'utf-8'));
+    const version = isFields(manifest) && typeof manifest.version === 'string' ? manifest.version.trim() : '';
+    return /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version) ? version.replace(/^v/, '') : null;
+  } catch {
+    return null;
+  }
+}
 
 function detectProjectPackages(dir: string): ProjectDependency[] {
   const packages: ProjectDependency[] = [];
@@ -376,7 +497,13 @@ function detectProjectPackages(dir: string): ProjectDependency[] {
       };
       for (const [name, spec] of Object.entries(deps ?? {})) {
         const exact = typeof spec === 'string' ? NPM_EXACT_VERSION.exec(spec.trim()) : null;
-        packages.push({ name, ecosystem: 'npm', version: exact ? exact[1] : null });
+        packages.push({
+          name,
+          ecosystem: 'npm',
+          version: exact ? exact[1] : null,
+          span: exact || typeof spec !== 'string' ? null : npmSpan(spec),
+          installed: installedNpmVersion(dir, name),
+        });
       }
     } catch {
       // Invalid package.json
@@ -393,7 +520,7 @@ function detectProjectPackages(dir: string): ProjectDependency[] {
         const lines = requireBlock[1].split('\n');
         for (const line of lines) {
           const match = line.trim().match(/^(\S+)\s+(\S+)?/);
-          if (match) packages.push({ name: match[1], ecosystem: 'Go', version: match[2] ?? null });
+          if (match) packages.push({ name: match[1], ecosystem: 'Go', version: match[2] ?? null, span: null, installed: null });
         }
       }
     } catch {
@@ -413,7 +540,9 @@ function detectProjectPackages(dir: string): ProjectDependency[] {
         if (trimmed && !trimmed.startsWith('#') && !trimmed.startsWith('-')) {
           const name = trimmed.split(/[=<>!~[\s]/)[0].trim();
           const exact = /^[^=<>!~]*===?\s*([^\s,*]+)$/.exec(trimmed);
-          if (name) packages.push({ name, ecosystem: 'PyPI', version: exact ? exact[1] : null });
+          // What follows the name and its extras is the version specifier.
+          const specifier = trimmed.slice(name.length).replace(/^\s*\[[^\]]*\]/, '');
+          if (name) packages.push({ name, ecosystem: 'PyPI', version: exact ? exact[1] : null, span: exact ? null : pypiSpan(specifier), installed: null });
         }
       }
     } catch {
@@ -511,37 +640,144 @@ function inRange(version: ParsedVersion, events: { introduced?: string; fixed?: 
   return affected;
 }
 
+type OSVEvents = { introduced?: string; fixed?: string; last_affected?: string }[];
+
 /**
- * Whether an affected entry's ranges include the dependency's version. When
- * the version is not one exact version, or no range can be evaluated (none
- * given, only GIT ranges, a version that cannot be read), the entry is taken
- * to include it: the check cannot rule the dependency out.
+ * Whether one OSV range affects a version the declared span allows. null when
+ * an event's version cannot be read, so the range cannot say.
  */
-function versionAffected(version: string | null, ranges: OSVAffected['ranges']): boolean {
-  if (version === null) return true;
-  const v = parseVersion(version);
-  if (!v) return true;
-  const usable = (ranges ?? []).filter(r => r.type.toUpperCase() !== 'GIT');
-  if (usable.length === 0) return true;
-  return usable.some(r => inRange(v, r.events ?? []) !== false);
+function spanInRange(span: DeclaredSpan, events: OSVEvents): boolean | null {
+  const min = parseVersion(span.min);
+  const below = span.below === null ? null : parseVersion(span.below);
+  if (!min || (span.below !== null && !below)) return null;
+  const parsed: { kind: 'introduced' | 'fixed' | 'last_affected'; at: ParsedVersion }[] = [];
+  for (const event of events) {
+    for (const kind of ['introduced', 'fixed', 'last_affected'] as const) {
+      const v = event[kind];
+      if (v === undefined) continue;
+      const at = parseVersion(v);
+      if (!at) return null;
+      parsed.push({ kind, at });
+    }
+  }
+  if (parsed.length === 0) return null;
+  if (!parsed.some(e => e.kind === 'introduced')) parsed.push({ kind: 'introduced', at: { release: [0], rank: 0, suffix: '' } });
+  parsed.sort((x, y) => compareVersions(x.at, y.at));
+  // The affected stretches of the range, each from an `introduced` to the
+  // event that closes it, and whether one holds a version of the span.
+  const holds = (from: ParsedVersion, to: ParsedVersion | null, toIncluded: boolean): boolean => {
+    if (below && compareVersions(from, below) >= 0) return false;
+    if (to === null) return true;
+    const cmp = compareVersions(to, min);
+    return toIncluded ? cmp >= 0 : cmp > 0;
+  };
+  let from: ParsedVersion | null = null;
+  for (const e of parsed) {
+    if (e.kind === 'introduced') {
+      from ??= e.at;
+    } else if (from) {
+      if (holds(from, e.at, e.kind === 'last_affected')) return true;
+      from = null;
+    }
+  }
+  return from !== null && holds(from, null, false);
 }
 
 /**
- * The dependency an affected entry names, or null. The names must match and,
- * when the entry names an ecosystem, so must the ecosystem, so an npm
- * advisory does not flag a PyPI requirement of the same name; the
- * dependency's version must then fall in the entry's ranges.
+ * Whether an affected entry's ranges include the dependency's version: the
+ * one the manifest pins or the one installed, when either is known; otherwise
+ * any version the declared range allows. When none of these is known, or no
+ * range can be evaluated (none given, only GIT ranges, a version that cannot
+ * be read), the entry is taken to include it: the check cannot rule the
+ * dependency out.
  */
-function affectedDependency(affected: OSVAffected, dependencies: ProjectDependency[]): ProjectDependency | null {
-  const name = affected.package?.name;
-  if (!name) return null;
-  const ecosystem = (affected.package?.ecosystem ?? '').trim().toLowerCase();
-  for (const dep of dependencies) {
-    if (ecosystem && ecosystem !== dep.ecosystem.toLowerCase()) continue;
-    if (comparableName(name, dep.ecosystem) !== comparableName(dep.name, dep.ecosystem)) continue;
-    if (versionAffected(dep.version, affected.ranges)) return dep;
+function versionAffected(dep: ProjectDependency, ranges: OSVAffected['ranges']): boolean {
+  const usable = (ranges ?? []).filter(r => r.type.toUpperCase() !== 'GIT');
+  if (usable.length === 0) return true;
+  const known = [dep.version, dep.installed].filter((v): v is string => v !== null);
+  if (known.length > 0) {
+    return known.some(version => {
+      const v = parseVersion(version);
+      return !v || usable.some(r => inRange(v, r.events ?? []) !== false);
+    });
   }
-  return null;
+  const span = dep.span;
+  if (span === null) return true;
+  return usable.some(r => spanInRange(span, r.events ?? []) !== false);
+}
+
+/**
+ * The dependencies an affected entry names: every one, since a name can be
+ * declared in more than one manifest. The names must match and, when the
+ * entry names an ecosystem, so must the ecosystem, so an npm advisory does
+ * not flag a PyPI requirement of the same name; the dependency's version
+ * must then fall in the entry's ranges.
+ */
+function affectedDependencies(affected: OSVAffected, dependencies: ProjectDependency[]): ProjectDependency[] {
+  const name = affected.package?.name;
+  if (!name) return [];
+  const ecosystem = (affected.package?.ecosystem ?? '').trim().toLowerCase();
+  return dependencies.filter(dep =>
+    (!ecosystem || ecosystem === dep.ecosystem.toLowerCase())
+    && comparableName(name, dep.ecosystem) === comparableName(dep.name, dep.ecosystem)
+    && versionAffected(dep, affected.ranges));
+}
+
+/** The plain fixed versions an affected entry names, in the order given.
+ *  Only plain version strings are kept: the value is shown in the report and
+ *  can become part of an install command. */
+function entryFixedVersions(affected: OSVAffected): string[] {
+  const versions: string[] = [];
+  for (const range of affected.ranges ?? []) {
+    for (const event of range.events ?? []) {
+      const v = event?.fixed;
+      if (typeof v === 'string' && /^v?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?$/.test(v) && !versions.includes(v)) {
+        versions.push(v);
+      }
+    }
+  }
+  return versions;
+}
+
+/**
+ * Every dependency of the project an advisory affects, one entry for each
+ * dependency of each ecosystem, so a name declared in package.json and in
+ * requirements.txt gives two. Each holds the fixed versions of the affected
+ * entries that matched it.
+ */
+function dependenciesAffectedBy(advisory: Advisory, dependencies: ProjectDependency[]): AffectedDependency[] {
+  const found = new Map<ProjectDependency, AffectedDependency>();
+  for (const affected of advisory.affected ?? []) {
+    for (const dep of affectedDependencies(affected, dependencies)) {
+      // Two lines of one manifest that declare one package are one dependency.
+      const first = dependencies.find(d => d.ecosystem === dep.ecosystem
+        && comparableName(d.name, d.ecosystem) === comparableName(dep.name, dep.ecosystem)) ?? dep;
+      let entry = found.get(first);
+      if (!entry) {
+        entry = {
+          // The advisory's name for the package, which the report compares.
+          package: affected.package.name,
+          ecosystem: dep.ecosystem,
+          declared: dep.version ?? dep.span?.min ?? null,
+          installed: dep.installed,
+          fixed: [],
+        };
+        found.set(first, entry);
+      }
+      for (const v of entryFixedVersions(affected)) {
+        if (!entry.fixed.includes(v)) entry.fixed.push(v);
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+/** Whether version `a` is older than version `b`; null when either cannot be
+ *  read as a version. */
+export function olderVersion(a: string, b: string): boolean | null {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  return x && y ? compareVersions(x, y) < 0 : null;
 }
 
 // --- Main check ---
@@ -584,30 +820,29 @@ export async function checkAdvisories(
   const total = typeof data.total === 'number' && Number.isFinite(data.total) ? Math.max(data.total, received) : received;
 
   if (listed === 0) {
-    return { advisories: [], matchedPackages: [], total, listed, fromCache, checked: true, reason: null, turnedOff: false, urlRefused: false };
+    return { advisories: [], affectedDependencies: [], matchedPackages: [], total, listed, fromCache, checked: true, reason: null, turnedOff: false, urlRefused: false };
   }
 
   // Match advisories against project packages
   const projectPackages = detectProjectPackages(dir);
   const matched: Advisory[] = [];
+  const matchedDependencies: AffectedDependency[][] = [];
   const matchedNames: string[] = [];
 
   for (const advisory of advisories) {
-    for (const affected of advisory.affected ?? []) {
-      // The advisory's name for the package, which the report compares.
-      const pkgName = affected.package.name;
-      if (affectedDependency(affected, projectPackages)) {
-        matched.push(advisory);
-        if (!matchedNames.includes(pkgName)) {
-          matchedNames.push(pkgName);
-        }
-        break;
-      }
+    // Every dependency the advisory affects is kept, not the first alone.
+    const dependencies = dependenciesAffectedBy(advisory, projectPackages);
+    if (dependencies.length === 0) continue;
+    matched.push(advisory);
+    matchedDependencies.push(dependencies);
+    for (const dependency of dependencies) {
+      if (!matchedNames.includes(dependency.package)) matchedNames.push(dependency.package);
     }
   }
 
   return {
     advisories: matched,
+    affectedDependencies: matchedDependencies,
     matchedPackages: matchedNames,
     total,
     listed,
@@ -662,13 +897,8 @@ export function fixedVersions(advisory: Advisory, pkg: string): string[] {
   const versions: string[] = [];
   for (const affected of advisory.affected ?? []) {
     if (affected.package?.name !== pkg) continue;
-    for (const range of affected.ranges ?? []) {
-      for (const event of range.events ?? []) {
-        const v = event?.fixed;
-        if (typeof v === 'string' && /^v?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?$/.test(v) && !versions.includes(v)) {
-          versions.push(v);
-        }
-      }
+    for (const v of entryFixedVersions(affected)) {
+      if (!versions.includes(v)) versions.push(v);
     }
   }
   return versions;

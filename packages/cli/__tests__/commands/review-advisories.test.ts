@@ -327,6 +327,135 @@ describe('advisory findings, scope and reasons in review and init (#464)', () =>
     expect(f.evidence[0].text).toContain('fixed in vulnerable-package 1.3.0');
   });
 
+  // Regression (#553): the findings below were built from the package name
+  // alone and from the first affected package.
+  const FIXED_IN_1_3_0 = [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.3.0' }] }];
+  const fixedAdvisory = { ...ADVISORY, affected: [{ package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: FIXED_IN_1_3_0 }] };
+  const declare = (dependencies: Record<string, string>) => fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+    name: 'revfix', version: '1.0.0', dependencies,
+  }));
+  const install = (name: string, version: string) => {
+    fs.mkdirSync(path.join(tempDir, 'node_modules', name), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+  };
+
+  it('a range installed at a version the advisory does not affect gives no finding', async () => {
+    declare({ 'vulnerable-package': '^2.5.0' });
+    install('vulnerable-package', '2.5.0');
+    mockFetch.mockResolvedValue(listResponse([fixedAdvisory]));
+
+    const { report } = await runReview();
+
+    expect(report.initData.advisoriesChecked).toBe(true);
+    expect(report.initData.advisoryCount).toBe(0);
+    expect(report.initData.matchedPackages).toEqual([]);
+    expect(advisoryFinding(report)).toBeUndefined();
+  });
+
+  it('a range installed at an affected version gets the install command for the fixed version', async () => {
+    declare({ 'vulnerable-package': '^1.0.0' });
+    install('vulnerable-package', '1.2.0');
+    mockFetch.mockResolvedValue(listResponse([fixedAdvisory]));
+
+    const { report } = await runReview();
+    const f = advisoryFinding(report);
+
+    expect(report.initData.advisories[0].matched).toEqual([
+      { package: 'vulnerable-package', ecosystem: 'npm', declared: '1.0.0', installed: '1.2.0', fixed: ['1.3.0'] },
+    ]);
+    expect(f.fix).toEqual(expect.objectContaining({ command: 'npm install vulnerable-package@1.3.0', tool: 'npm' }));
+  });
+
+  // The installed copy is older than the declared range allows: 1.2.0 is
+  // affected, and installing 1.3.0 would go below the ^2.5.0 declared.
+  it('no install command names a version older than the one declared', async () => {
+    declare({ 'vulnerable-package': '^2.5.0' });
+    install('vulnerable-package', '1.2.0');
+    mockFetch.mockResolvedValue(listResponse([fixedAdvisory]));
+
+    const f = advisoryFinding((await runReview()).report);
+
+    expect(f.title).toBe('vulnerable-package: Advisory in vulnerable-package');
+    expect(f.fix).toBeNull();
+    expect(f.verify).toBeNull();
+    expect(f.advice).toBe('Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package 1.3.0, or later.');
+  });
+
+  it('no install command names a version older than the one installed', async () => {
+    declare({ 'vulnerable-package': '1.0.0' });
+    install('vulnerable-package', '2.5.0');
+    mockFetch.mockResolvedValue(listResponse([fixedAdvisory]));
+
+    const f = advisoryFinding((await runReview()).report);
+
+    expect(f.fix).toBeNull();
+    expect(f.advice).toBe('Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package 1.3.0, or later.');
+  });
+
+  it('no install command is offered when neither a declared nor an installed version is known', async () => {
+    declare({ 'vulnerable-package': 'latest' });
+    mockFetch.mockResolvedValue(listResponse([fixedAdvisory]));
+
+    const f = advisoryFinding((await runReview()).report);
+
+    expect(f.fix).toBeNull();
+    expect(f.advice).toBe('Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package 1.3.0, or later.');
+  });
+
+  it('an advisory that affects two dependencies names both and offers no install command', async () => {
+    declare({ 'vulnerable-package': '1.0.0', 'other-pkg': '1.0.0' });
+    mockFetch.mockResolvedValue(listResponse([{
+      ...ADVISORY,
+      affected: [
+        { package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: FIXED_IN_1_3_0 },
+        { package: { name: 'other-pkg', ecosystem: 'npm' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '9.9.9' }] }] },
+      ],
+    }]));
+
+    const { report } = await runReview();
+    const f = advisoryFinding(report);
+
+    expect(report.initData.matchedPackages).toEqual(['vulnerable-package', 'other-pkg']);
+    expect(f.title).toBe('vulnerable-package, other-pkg: Advisory in vulnerable-package');
+    expect(f.evidence[0].text).toContain('fixed in vulnerable-package 1.3.0, other-pkg 9.9.9');
+    expect(f.fix).toBeNull();
+    expect(f.verify).toBeNull();
+    expect(f.advice).toBe('Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package 1.3.0, other-pkg 9.9.9, or later.');
+    expect(hygieneText(report)).toContain('other-pkg');
+  });
+
+  it('an advisory that affects the npm and the PyPI dependency of one name names both and offers no install command', async () => {
+    fs.writeFileSync(path.join(tempDir, 'requirements.txt'), 'vulnerable-package==1.0.0\n');
+    mockFetch.mockResolvedValue(listResponse([{
+      ...ADVISORY,
+      affected: [
+        { package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: FIXED_IN_1_3_0 },
+        { package: { name: 'vulnerable-package', ecosystem: 'PyPI' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '1.3.0' }] }] },
+      ],
+    }, {
+      ...ADVISORY,
+      id: 'OA2A-2026-0002',
+      affected: [
+        { package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: FIXED_IN_1_3_0 },
+        { package: { name: 'vulnerable-package', ecosystem: 'PyPI' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '2.0.0' }] }] },
+      ],
+    }]));
+
+    const { report } = await runReview();
+    const findings = report.reportFindings.filter((f: any) => f.foundBy.some((b: any) => b.source === 'advisories'));
+    const byId = (id: string) => findings.find((f: any) => f.foundBy[0].checkId === id);
+
+    expect(findings).toHaveLength(2);
+    for (const f of findings) {
+      expect(f.title).toBe('vulnerable-package: Advisory in vulnerable-package');
+      expect(f.fix).toBeNull();
+      expect(f.verify).toBeNull();
+    }
+    expect(byId('OA2A-2026-0001').evidence[0].text).toContain('fixed in vulnerable-package (npm) 1.3.0, vulnerable-package (PyPI) 1.3.0');
+    expect(byId('OA2A-2026-0002').evidence[0].text).toContain('fixed in vulnerable-package (npm) 1.3.0, vulnerable-package (PyPI) 2.0.0');
+    expect(report.initData.advisories[1].matched.map((d: any) => [d.ecosystem, d.fixed])).toEqual([['npm', ['1.3.0']], ['PyPI', ['2.0.0']]]);
+  });
+
   it('a matched advisory without a fixed version keeps the advice and no command', async () => {
     mockFetch.mockResolvedValue(listResponse([ADVISORY]));
 
