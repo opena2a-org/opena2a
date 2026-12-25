@@ -12,12 +12,15 @@
  * an `mkdtemp` directory that uses only shell builtins, and PATH holds only
  * scratch directories, so no model CLI installed on the test machine can be
  * found or started. ANTHROPIC_API_KEY is unset, so the API backend is never
- * chosen either. No network.
+ * chosen either. No network. LLM consent is mocked as on, since
+ * without it no backend is looked for.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, sep } from 'node:path';
+
+vi.mock('@opena2a/shared', () => ({ isLlmEnabled: () => true }));
 
 let root: string;
 let originalCwd: string;
