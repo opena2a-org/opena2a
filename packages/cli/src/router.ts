@@ -5,7 +5,7 @@ import { createAdapter } from './adapters/index.js';
 import { childEnv } from './adapters/registry.js';
 import type { AdapterConfig, RunOptions } from './adapters/types.js';
 import { protect } from './commands/protect.js';
-import { isContributeEnabled, getRegistryUrl, submitScanReport, normalizeGovernanceReport, recordScanAndMaybePrompt } from './util/report-submission.js';
+import { isContributeEnabled, getRegistryUrl, submitScanReport, isGovernanceReport, recordScanAndMaybePrompt } from './util/report-submission.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { isPhraseArgument } from './natural/known-commands.js';
 import { backupDirs, laterEdits, renderRollbackConflict, scopeBackupToFix } from './util/rollback-scope.js';
@@ -545,15 +545,14 @@ export async function dispatchCommand(
   if ((globalOptions.contribute || await isContributeEnabled()) && !globalOptions.noContribute) {
     try {
       const registryUrl = await getRegistryUrl();
-      // Parse stdout for scan report JSON (adapters that produce scan results)
-      if (result.stdout && (adapterName === 'scan' || adapterName === 'benchmark' || adapterName === 'scan-soul')) {
+      // Parse stdout for scan report JSON (adapters that produce scan results).
+      // A governance scan is never among them: scan-soul reads the user's own
+      // governance file, which is not a package another user can look up, so
+      // neither that adapter's output nor a report of that shape is sent.
+      if (result.stdout && (adapterName === 'scan' || adapterName === 'benchmark')) {
         try {
           const report = JSON.parse(result.stdout);
-          // Governance scans (scan-soul) need normalization to ScanReport format
-          const normalized = normalizeGovernanceReport(report);
-          if (normalized) {
-            await submitScanReport(registryUrl, normalized, globalOptions.verbose);
-          } else if (report.overallScore !== undefined || report.findings) {
+          if (!isGovernanceReport(report) && (report.overallScore !== undefined || report.findings)) {
             await submitScanReport(registryUrl, report, globalOptions.verbose);
           }
         } catch {

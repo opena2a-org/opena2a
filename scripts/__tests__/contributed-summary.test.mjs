@@ -1,8 +1,10 @@
 /**
- * What `review` and `identity trust` send to the Registry when contribution
- * is on (issue #410): the version of the CLI that ran, not the 0.6.3 written
- * into the source once, and for each finding a category, not the name of the
- * analyzer that found it ("credential-scan", "hma", "shield").
+ * What `review` and `identity trust` send to the Registry when sharing is on:
+ * nothing. `review` sent the user's own project under its package.json name,
+ * with each finding's title and detail text; `identity trust` sent every
+ * user's trust factors under the one name `agent-trust`. Neither name is a
+ * package another user can look up, so neither command builds a report now.
+ * Both still count the run toward the prompt that offers sharing.
  *
  * Loads the built CLI modules (`packages/cli/dist`), so `npm run build` comes
  * first. The submission module's functions are replaced with a recorder, so
@@ -12,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,13 +23,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI_DIR = path.resolve(HERE, '..', '..', 'packages', 'cli');
 const DIST = path.join(CLI_DIR, 'dist');
 const require = createRequire(import.meta.url);
-const CLI_VERSION = JSON.parse(readFileSync(path.join(CLI_DIR, 'package.json'), 'utf-8')).version;
-const ANALYZERS = ['credential-scan', 'hma', 'shield', 'hygiene', 'guard', 'shadow-ai', 'advisories'];
 
 const sent = [];
+const counted = [];
 const submission = require(path.join(DIST, 'util', 'report-submission.js'));
 Object.assign(submission, {
-  recordScanAndMaybePrompt: async () => undefined,
+  recordScanAndMaybePrompt: async (opts) => { counted.push(opts); },
   isContributeEnabled: async () => true,
   getRegistryUrl: async () => 'https://registry.example.test',
   submitScanReport: async (_url, report) => { sent.push(report); return true; },
@@ -47,6 +48,7 @@ async function isolated(t, fn) {
   process.stdout.write = () => true;
   process.stderr.write = () => true;
   sent.length = 0;
+  counted.length = 0;
   try {
     return await fn(root);
   } finally {
@@ -60,7 +62,8 @@ async function isolated(t, fn) {
   }
 }
 
-test('review sends the CLI version, and a hardcoded key under the Secrets category', async (t) => {
+test('review sends no report about a named project with a hardcoded key, and counts the scan', async (t) => {
+  let reportWritten = false;
   await isolated(t, async (root) => {
     const dir = path.join(root, 'project');
     mkdirSync(dir);
@@ -72,29 +75,21 @@ test('review sends the CLI version, and a hardcoded key under the Secrets catego
       targetDir: dir, format: 'text', reportPath: path.join(root, 'review.html'),
       autoOpen: false, skipHma: true, ci: true,
     });
+    reportWritten = existsSync(path.join(root, 'review.html'));
   });
 
-  assert.equal(sent.length, 1);
-  const [report] = sent;
-  assert.equal(report.scannerVersion, CLI_VERSION);
-  const key = report.findings.find(f => f.description === 'config.ts:1');
-  assert.ok(key, 'the hardcoded key is among the findings sent');
-  assert.equal(key.category, 'Secrets');
-  for (const f of report.findings) {
-    assert.ok(!ANALYZERS.includes(f.category), `${f.findingId} is sent under the analyzer name ${f.category}`);
-  }
+  assert.ok(reportWritten, 'the review ran to its end and wrote its report');
+  assert.deepEqual(sent, []);
+  assert.equal(counted.length, 1);
 });
 
-test('identity trust sends the version of the CLI that ran it', async (t) => {
+test('identity trust sends no report, and counts the run', async (t) => {
   let code;
   await isolated(t, async (root) => {
     code = await identity({ subcommand: 'trust', dir: root });
   });
 
   assert.equal(code, 0);
-  assert.equal(sent.length, 1);
-  const [report] = sent;
-  assert.equal(report.scannerName, 'opena2a-identity');
-  assert.equal(report.scannerVersion, CLI_VERSION);
-  assert.notEqual(report.scannerVersion, '0.6.3');
+  assert.deepEqual(sent, []);
+  assert.equal(counted.length, 1);
 });

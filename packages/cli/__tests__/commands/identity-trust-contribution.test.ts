@@ -3,18 +3,24 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// Regression (#410): `identity trust` contributed its summary with scanner
-// version 0.6.3, the CLI's version when the value was written, whatever
-// version of the CLI ran it; the Registry publishes it as the tool version.
+// `identity trust` sent every user's trust factors to the Registry under the
+// one package name `agent-trust`, each factor that was not active as a
+// finding numbered by its position. That name is no package another user can
+// look up, so with sharing turned on the command now builds no report and
+// sends nothing. The run is still counted toward the prompt that offers
+// sharing.
 
 const submission = vi.hoisted(() => ({
+  recordScanAndMaybePrompt: vi.fn(async () => undefined),
+  isContributeEnabled: vi.fn(async () => true),
+  getRegistryUrl: vi.fn(async () => 'https://api.oa2a.org'),
   submitScanReport: vi.fn(async () => true),
 }));
 
 vi.mock('../../src/util/report-submission.js', () => ({
-  recordScanAndMaybePrompt: async () => undefined,
-  isContributeEnabled: async () => true,
-  getRegistryUrl: async () => 'https://api.oa2a.org',
+  recordScanAndMaybePrompt: submission.recordScanAndMaybePrompt,
+  isContributeEnabled: submission.isContributeEnabled,
+  getRegistryUrl: submission.getRegistryUrl,
   submitScanReport: submission.submitScanReport,
 }));
 
@@ -38,7 +44,7 @@ let dir: string;
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-identity-trust-'));
-  submission.submitScanReport.mockClear();
+  for (const fn of Object.values(submission)) fn.mockClear();
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
   vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 });
@@ -48,19 +54,17 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe('identity trust contribution', () => {
-  it('is sent with the version of the CLI that ran it', async () => {
-    const cliVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf-8')).version;
-
+describe('identity trust with sharing turned on', () => {
+  it('sends no report, though a trust factor is not active', async () => {
     const code = await identity({ subcommand: 'trust', dir });
 
     expect(code).toBe(0);
-    expect(submission.submitScanReport).toHaveBeenCalledTimes(1);
-    const [, report] = submission.submitScanReport.mock.calls[0] as unknown as [string, Record<string, unknown>];
-    expect(report.scannerName).toBe('opena2a-identity');
-    expect(report.scannerVersion).toBe(cliVersion);
-    expect(report.findings).toEqual([
-      expect.objectContaining({ category: 'trust', title: 'secrets Managed not active' }),
-    ]);
+    expect(submission.submitScanReport).not.toHaveBeenCalled();
+  });
+
+  it('counts the run toward the prompt that offers sharing', async () => {
+    await identity({ subcommand: 'trust', dir });
+
+    expect(submission.recordScanAndMaybePrompt).toHaveBeenCalledTimes(1);
   });
 });

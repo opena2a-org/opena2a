@@ -35,7 +35,7 @@ interface LocalVerdictFinding {
   file?: string;
   line?: number;
 }
-import { detectProject, formatProjectType, GENERIC_PROJECT_LABEL, type ProjectType } from '../util/detect.js';
+import { detectProject, formatProjectType, GENERIC_PROJECT_LABEL } from '../util/detect.js';
 import { CREDENTIAL_PATTERNS, scanCredentialsWithCoverage, type CredentialMatch, type CredentialScanResult } from '../util/credential-patterns.js';
 import { maskValue } from '../util/mask-value.js';
 import { redactUrlPasswords } from '../util/redact-url-password.js';
@@ -742,13 +742,11 @@ export async function review(options: ReviewOptions): Promise<number> {
   // Severity counts. The terminal's finding line, its Categories line and its
   // Verdict count `reportFindings`, the list the JSON gives and the report's
   // Summary renders, so they never disagree on how many findings there are.
-  // The counts sent to the Registry (`analyzerCounts`) stay those of the
-  // analyzers' own findings.
   const countBySeverity = (list: ReadonlyArray<{ severity: string }>) => list.reduce((counts, f) => {
     if (Object.prototype.hasOwnProperty.call(counts, f.severity)) counts[f.severity as keyof typeof counts]++;
     return counts;
   }, { critical: 0, high: 0, medium: 0, low: 0 });
-  const [analyzerCounts, sevCounts] = [countBySeverity(findings), countBySeverity(reportFindings)];
+  const sevCounts = countBySeverity(reportFindings);
   const findingCountLine = formatFindingCounts(reportFindings);
 
   // Why the advisories were not checked (a refused registry.url, no answer,
@@ -965,42 +963,14 @@ export async function review(options: ReviewOptions): Promise<number> {
   }
   process.stdout.write(quiet ? '\n' : '\n\n');
 
-  // Community contribution
+  // The review is counted toward the prompt that offers sharing, and nothing
+  // about it is sent to the Registry: a review reads the user's own project,
+  // which is not a package another user can look up.
   try {
-    const { recordScanAndMaybePrompt, isContributeEnabled, submitScanReport } = await import('../util/report-submission.js');
-    const { getVersion } = await import('../util/version.js');
-    // The contribute prompt is guidance, so --quiet suppresses it the same way
+    const { recordScanAndMaybePrompt } = await import('../util/report-submission.js');
+    // The prompt is guidance, so --quiet suppresses it the same way
     // machine-readable mode does; the scan is still counted.
     await recordScanAndMaybePrompt({ machineReadable: quiet });
-
-    if (await isContributeEnabled()) {
-      const registryUrl = await getRegistryUrl();
-      const contribution = contributionPackage(detectProject(targetDir));
-      if (registryUrl && contribution) {
-        await submitScanReport(registryUrl, {
-          packageName: contribution.name,
-          ...(contribution.version ? { packageVersion: contribution.version } : {}),
-          packageType: contribution.type,
-          scannerName: 'opena2a-review',
-          scannerVersion: getVersion(),
-          overallScore: compositeScore,
-          scanDurationMs: phases.reduce((sum, p) => sum + p.durationMs, 0),
-          criticalCount: analyzerCounts.critical,
-          highCount: analyzerCounts.high,
-          mediumCount: analyzerCounts.medium,
-          lowCount: analyzerCounts.low,
-          infoCount: 0,
-          verdict: compositeScore >= 80 ? 'pass' : compositeScore >= 50 ? 'warnings' : 'fail',
-          findings: findings.map((f, i) => ({
-            findingId: f.id || `REVIEW-${String(i + 1).padStart(3, '0')}`,
-            severity: f.severity,
-            category: contributionCategory(f, reportFindings),
-            title: f.title,
-            description: f.detail,
-          })),
-        }, options.verbose);
-      }
-    }
   } catch {
     // Non-critical
   }
@@ -2453,80 +2423,6 @@ function openInBrowser(filePath: string): void {
     : platform() === 'win32' ? 'start'
     : 'xdg-open';
   spawn(cmd, [filePath], { detached: true, stdio: 'ignore' }).unref();
-}
-
-/** Categories by source, for a finding no report finding lists. */
-const SOURCE_CATEGORY: Record<string, FindingCategory> = {
-  'credential-scan': 'Secrets', shield: 'Runtime', advisories: 'Dependencies',
-};
-
-/**
- * The category a review contributes for a finding: the one the report gives
- * the finding that lists it (same source and check, at the same place when
- * the finding names one), not the name of the analyzer that found it.
- */
-export function contributionCategory(finding: ReviewFinding, reportFindings: ReportFinding[]): FindingCategory {
-  const listing = reportFindings.filter(r => r.foundBy.some(b => b.source === finding.source && b.checkId === finding.id));
-  const atPlace = listing.find(r => r.locations.some(l =>
-    finding.detail === (l.line != null ? `${l.file}:${l.line}` : l.file) || finding.detail.startsWith(`${l.file}:`)));
-  return (atPlace ?? listing[0])?.category ?? SOURCE_CATEGORY[finding.source] ?? 'Configuration';
-}
-
-/**
- * The form of an npm package name: lowercase letters, digits, "-", "." and
- * "_", the first character a letter or digit, optionally scoped as
- * "@scope/name" with both parts in that form. The length limit of 214
- * characters is checked beside it.
- */
-const NPM_NAME_FORM = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
-const NPM_NAME_MAX_LENGTH = 214;
-/** Names of that form which npm refuses for any package. */
-const NPM_RESERVED_NAMES = new Set(['node_modules', 'favicon.ico']);
-/**
- * The form of an npm package version: a semantic version, with an optional
- * pre-release and build part. The length limit of 256 characters is checked
- * beside it.
- */
-const NPM_VERSION_FORM = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const NPM_VERSION_MAX_LENGTH = 256;
-
-/**
- * The package a review contributes to the Registry, or null when there is
- * none to contribute. Only a Node.js project whose package.json name has the
- * form of an npm package name, and is not a name npm reserves, is
- * contributed, as an npm package. Every other
- * tree sends nothing, so that no project label and no placeholder name
- * reaches the Registry as a package.
- *
- * A Python tree sends nothing although the Registry keeps PyPI packages: its
- * name is the first `name = "..."` line anywhere in pyproject.toml, which can
- * belong to a package index or a tool setting instead of the project, and a
- * package.json beside a Python marker can leave its npm name on a tree typed
- * as Python. The name is typed unknown because package.json is JSON and
- * `name` can hold any value.
- *
- * The package.json `version` goes with the name when it has the form of a
- * semantic version; any other value is left out, and the package is
- * contributed without a version.
- */
-export function contributionPackage(
-  project: { type: ProjectType; name: unknown; version?: unknown },
-): { name: string; type: 'npm'; version?: string } | null {
-  if (project.type !== 'node') return null;
-  const { name } = project;
-  if (
-    typeof name !== 'string'
-    || name.length > NPM_NAME_MAX_LENGTH
-    || !NPM_NAME_FORM.test(name)
-    || NPM_RESERVED_NAMES.has(name)
-  ) {
-    return null;
-  }
-  const { version } = project;
-  if (typeof version === 'string' && version.length <= NPM_VERSION_MAX_LENGTH && NPM_VERSION_FORM.test(version)) {
-    return { name, type: 'npm', version };
-  }
-  return { name, type: 'npm' };
 }
 
 // --- Hygiene (reused from init logic) ---

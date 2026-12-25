@@ -7,8 +7,7 @@
 // ecosystems, so a report typed `mcp_server` was skipped there. The Registry
 // reads the package type from `projectType` and the ecosystem from
 // `ecosystem`, and that is where each value now goes. A report carrying a
-// value that is neither a Registry package type, an ecosystem nor a scan kind
-// the CLI publishes is not sent.
+// value that is neither a Registry package type nor an ecosystem is not sent.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -45,7 +44,7 @@ vi.mock('@opena2a/contribute', () => ({
   contribute: { scanResult: queue.scanResult },
 }));
 
-import { submitScanReport, type ScanReport } from '../../src/util/report-submission.js';
+import { submitScanReport, isGovernanceReport, type ScanReport } from '../../src/util/report-submission.js';
 
 const REGISTRY_URL = 'https://api.oa2a.org';
 
@@ -109,9 +108,9 @@ describe('submitScanReport identity fields', () => {
     expect(event.ecosystem).toBe('npm');
   });
 
-  // review sends the ecosystem in packageType, with no package type: the
-  // Registry resolves the package by name, and that stays so.
-  it('a review report typed npm publishes npm as the ecosystem and no projectType', async () => {
+  // A report may carry the ecosystem in packageType, with no package type:
+  // the Registry resolves the package by name, and that stays so.
+  it('a report typed npm publishes npm as the ecosystem and no projectType', async () => {
     await submitScanReport(REGISTRY_URL, report({ packageName: 'revfix', packageType: 'npm' }));
 
     const body = published();
@@ -146,16 +145,16 @@ describe('submitScanReport identity fields', () => {
     expect(body).not.toHaveProperty('ecosystem');
   });
 
-  // scan-soul and identity publish a kind of scan that is not a Registry
-  // package type, and keep sending it as projectType.
-  it('a scan-soul or identity report publishes its scan kind as projectType and no ecosystem', async () => {
+  // scan-soul and identity sent a kind of scan that names no package, as
+  // projectType `governance` and `trust`. Neither command builds a report
+  // now, and a report that arrives typed that way is not sent either.
+  it('a report typed governance or trust is neither queued nor published', async () => {
     for (const kind of ['governance', 'trust']) {
-      registry.publishScan.mockClear();
-      await submitScanReport(REGISTRY_URL, report({ packageName: 'SOUL.md', packageType: kind }));
+      const sent = await submitScanReport(REGISTRY_URL, report({ packageName: 'SOUL.md', packageType: kind }));
 
-      const body = published();
-      expect(body.projectType).toBe(kind);
-      expect(body).not.toHaveProperty('ecosystem');
+      expect(sent, kind).toBe(false);
+      expect(registry.publishScan, kind).not.toHaveBeenCalled();
+      expect(queue.scanResult, kind).not.toHaveBeenCalled();
     }
   });
 
@@ -267,5 +266,22 @@ describe('submitScanReport contributor salt', () => {
 
     expect(existsSync(saltPath())).toBe(true);
     expect(readFileSync(saltPath(), 'utf-8')).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+// The router asks this before it sends a delegated scanner's JSON: a
+// scan-soul result describes the user's own governance file, and is not sent.
+describe('isGovernanceReport', () => {
+  it('is true of a scan-soul result, which carries domains and a grade', () => {
+    expect(isGovernanceReport({ file: 'SOUL.md', score: 40, grade: 'needs-attention', domains: [] })).toBe(true);
+  });
+
+  it('is false of a scan report, and of output that is not an object', () => {
+    expect(isGovernanceReport({ overallScore: 90, findings: [] })).toBe(false);
+    expect(isGovernanceReport({ grade: 'A' })).toBe(false);
+    expect(isGovernanceReport({ domains: [] })).toBe(false);
+    for (const value of [null, undefined, 'SOUL.md', 42, []]) {
+      expect(isGovernanceReport(value), JSON.stringify(value)).toBe(false);
+    }
   });
 });
