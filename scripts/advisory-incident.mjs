@@ -164,6 +164,8 @@ function clean(capture) {
  * they stay in the excerpt and are never dropped without being counted.
  * `auditPassed` is true when the output reports a pass and no failure: the
  * audit was not what failed the run, and the record has to say so.
+ * `excerptCut` is true when the excerpt is not the whole of what it quotes: an
+ * id counted here may then be in the run's log and nowhere in the record.
  */
 export function parseAuditCapture(capture) {
   const text = clean(capture);
@@ -177,6 +179,8 @@ export function parseAuditCapture(capture) {
     else withheldAdvisoryLines++;
   }
 
+  const { excerpt, cut } = excerptOf(text);
+
   return {
     mode: banner ? banner[1] : null,
     name: resolved ? resolved[1] : null,
@@ -185,7 +189,8 @@ export function parseAuditCapture(capture) {
     advisoryIds: [...advisoryIds],
     withheldAdvisoryLines,
     auditPassed: PASSED.test(text) && !FAILED_BANNER.test(text),
-    excerpt: excerptOf(text),
+    excerpt,
+    excerptCut: cut,
   };
 }
 
@@ -198,12 +203,18 @@ function excerptOf(text) {
   const banner = FAILED_BANNER.exec(text);
   if (banner) {
     const findings = text.slice(banner.index).trimEnd();
-    if (findings.length <= EXCERPT_LIMIT) return findings;
-    return `${findings.slice(0, EXCERPT_LIMIT)}\n[cut here; the full output is in the run]`;
+    if (findings.length <= EXCERPT_LIMIT) return { excerpt: findings, cut: false };
+    return {
+      excerpt: `${findings.slice(0, EXCERPT_LIMIT)}\n[cut here; the full output is in the run]`,
+      cut: true,
+    };
   }
   const all = text.trim();
-  if (all.length <= EXCERPT_LIMIT) return all;
-  return `[the start is cut; the full output is in the run]\n${all.slice(-EXCERPT_LIMIT)}`;
+  if (all.length <= EXCERPT_LIMIT) return { excerpt: all, cut: false };
+  return {
+    excerpt: `[the start is cut; the full output is in the run]\n${all.slice(-EXCERPT_LIMIT)}`,
+    cut: true,
+  };
 }
 
 export function incidentTitle(parsed) {
@@ -233,10 +244,13 @@ function facts(parsed, runUrl) {
   const listed = parsed.advisoryIds.slice(0, MAX_LISTED_ADVISORIES);
   const more = parsed.advisoryIds.length - listed.length;
   const withheld = parsed.withheldAdvisoryLines;
+  // The ids are counted over the whole capture and the quoted output may stop
+  // short of them: a reader is sent to where every one of them is.
+  const where = parsed.excerptCut ? "the run's log (the output below is cut)" : 'the output below';
   if (listed.length > 0) {
     lines.push(
       `- Advisories not on the audit's allowlist: ${listed.join(', ')}` +
-        (more > 0 ? ` and ${more} more in the output below` : '')
+        (more > 0 ? ` and ${more} more in ${where}` : '')
     );
   } else if (withheld === 0) {
     lines.push("- Advisories not on the audit's allowlist: none named in the output");
@@ -244,7 +258,7 @@ function facts(parsed, runUrl) {
   if (withheld > 0) {
     lines.push(
       `- ${withheld} advisory ${withheld === 1 ? 'line carries' : 'lines carry'} an id that is not a ` +
-        'plain token; see the output below'
+        `plain token; see ${where}`
     );
   }
   return lines.join('\n');
