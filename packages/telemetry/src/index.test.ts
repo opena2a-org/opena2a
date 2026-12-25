@@ -341,6 +341,109 @@ describe("track", () => {
   });
 });
 
+/** The command names each tool passes to `track()` and `error()` today. */
+const NAMES_SENT_TODAY: Record<string, readonly string[]> = {
+  "opena2a-cli": [
+    "scan", "rollback", "fix-all", "nanomind", "secrets", "registry", "train", "crypto",
+    "broker", "init", "protect", "comply", "guard", "runtime", "shield", "review",
+    "identity", "config", "self-register", "verify", "baselines", "benchmark", "check",
+    "status", "publish", "detect", "mcp", "demo", "setup", "watch", "trust", "claim",
+    "create", "login", "logout", "whoami", "admin", "skill", "harden-skill", "harden-soul",
+    "scan-soul",
+  ],
+  "hackmyagent": [
+    "attack", "check", "check-metadata", "create-skill", "detect", "eval", "explain",
+    "fix-all", "harden-soul", "init-mcp", "mark-stub", "nanomind", "pull-stubs", "red-team",
+    "rollback", "scan", "scan-soul", "secure", "secure-nemoclaw", "secure-openclaw",
+    "setup", "status", "trust", "wild",
+  ],
+  "secretless-ai": [
+    "init", "scan", "status", "verify", "doctor", "clean", "watch", "rules", "protect-mcp",
+    "mcp-status", "mcp-unprotect", "backend", "migrate", "secret", "run", "env", "import",
+    "setup", "hook", "scan-staged", "cache", "broker", "vault", "scope", "scan-history",
+    "clean-history", "warm", "install", "feedback", "ignore", "diff",
+  ],
+  "ai-trust": [
+    "audit", "batch", "check",
+  ],
+  "dvaa": [
+    "agents", "health", "attack", "logs", "scan", "benchmark", "hma", "demo", "chat",
+  ],
+};
+
+describe("the form of a command name and an error code", () => {
+  /** The one event a fresh SDK sends for `call`. */
+  async function sentBy(
+    call: (tele: Awaited<ReturnType<typeof freshSdk>>) => unknown,
+    tool = "hackmyagent",
+  ): Promise<{ event: string; name: string }> {
+    fetchMock.mockClear();
+    const tele = await freshSdk();
+    await tele.init({ tool, version: "0.0.0-test" });
+    await call(tele);
+    await tele.flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    return JSON.parse(fetchMock.mock.calls[0][1].body);
+  }
+
+  it.each(Object.entries(NAMES_SENT_TODAY))("sends every command name of %s as it is", async (tool, names) => {
+    const sent: string[] = [];
+    for (const name of names) sent.push((await sentBy((t) => t.track(name), tool)).name);
+    expect(sent).toEqual(names);
+  });
+
+  it.each([
+    ["a path", "/Users/x/project"],
+    ["words with spaces", "a b c"],
+    ["an upper-case letter", "Scan"],
+    ["a leading digit", "1scan"],
+    ["a leading hyphen", "--force"],
+    ["an underscore", "scan_soul"],
+    ["a dot", "notes.txt"],
+    ["a trailing newline", "scan\n"],
+    ["a second line", "scan\n/Users/x/project"],
+    ["33 characters", "a".repeat(33)],
+    ["an empty string", ""],
+    ["undefined", undefined],
+    ["null", null],
+    ["an array", ["scan"]],
+  ])("sends unknown for a name that is or has %s, on both events", async (_label, value) => {
+    const name = value as string;
+    expect((await sentBy((t) => t.track(name))).name).toBe("unknown");
+    expect((await sentBy((t) => t.error(name, "ENOENT"))).name).toBe("unknown:ENOENT");
+  });
+
+  it.each([
+    ["a message with a path", "ENOENT: no such file /a/b"],
+    ["a dot", "commander.unknownOption"],
+    ["a hyphen", "E-FAIL"],
+    ["a leading digit", "2FA"],
+    ["a trailing newline", "ENOENT\n"],
+    ["33 characters", "E".repeat(33)],
+    ["an empty string", ""],
+    ["a number", 1],
+    ["undefined", undefined],
+    ["null", null],
+  ])("sends UNKNOWN for a code that is or has %s", async (_label, value) => {
+    expect((await sentBy((t) => t.error("scan", value as string))).name).toBe("scan:UNKNOWN");
+  });
+
+  it.each([
+    ["startup", "INTEGRITY_FAIL"],
+    ["scan", "ENOENT"],
+    ["scan-soul", "TypeError"],
+    ["scan", "ERR_MODULE_NOT_FOUND"],
+    ["scan", "unknown"],
+  ])("sends error(%s, %s) as it is", async (name, code) => {
+    expect((await sentBy((t) => t.error(name, code))).name).toBe(`${name}:${code}`);
+  });
+
+  it("sends a name of 32 characters as it is", async () => {
+    const name = "a".repeat(32);
+    expect((await sentBy((t) => t.track(name))).name).toBe(name);
+  });
+});
+
 describe("error", () => {
   it("encodes failure code as name suffix and sets success=false", async () => {
     const tele = await freshSdk();
@@ -358,10 +461,11 @@ describe("error", () => {
   it("truncates name+code to 64 chars (Registry name_len constraint)", async () => {
     const tele = await freshSdk();
     await tele.init({ tool: "dvaa", version: "0.8.1" });
-    tele.error("a".repeat(40), "B".repeat(40));
+    // The longest of each that is sent: 32 + ":" + 32 is one over the cap.
+    tele.error("a".repeat(32), "B".repeat(32));
     await new Promise((r) => setTimeout(r, 10));
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.name.length).toBe(64);
+    expect(body.name).toBe(`${"a".repeat(32)}:${"B".repeat(31)}`);
   });
 });
 
