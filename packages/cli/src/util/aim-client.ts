@@ -133,13 +133,24 @@ export class AimClient {
   private readonly timeoutMs: number;
   private readonly apiKey?: string;
   private readonly accessToken?: string;
+  private readonly requestKey?: string;
 
-  constructor(serverUrl: string, options?: { timeoutMs?: number; apiKey?: string; accessToken?: string }) {
+  /**
+   * `requestKey` is an API key every request of this client carries in
+   * X-API-Key, the header the AIM server reads an API key from. It is sent
+   * beside the bearer token, when there is one, and it replaces the key of a
+   * per-call `{ apiKey }` credential, which goes in the same header.
+   */
+  constructor(
+    serverUrl: string,
+    options?: { timeoutMs?: number; apiKey?: string; accessToken?: string; requestKey?: string },
+  ) {
     // Normalize: strip trailing slash
     this.baseUrl = serverUrl.replace(/\/+$/, '');
     this.timeoutMs = options?.timeoutMs ?? 10_000;
     this.apiKey = options?.apiKey;
     this.accessToken = options?.accessToken;
+    this.requestKey = options?.requestKey;
   }
 
   /** The AIM server URL requests go to, without a trailing slash. */
@@ -183,12 +194,12 @@ export class AimClient {
     return this.post('/api/v1/agents', serverBody);
   }
 
-  async listAgents(token: string, params?: { page?: number; pageSize?: number }): Promise<AgentListResponse> {
+  async listAgents(credential: AimCredential, params?: { page?: number; pageSize?: number }): Promise<AgentListResponse> {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     const query = qs.toString();
-    return this.get(`/api/v1/agents${query ? '?' + query : ''}`, token);
+    return this.get(`/api/v1/agents${query ? '?' + query : ''}`, credential);
   }
 
   async getAgent(credential: AimCredential, agentId: string): Promise<ServerAgent> {
@@ -372,6 +383,7 @@ export class AimClient {
     if (typeof credential === 'object') headers['X-API-Key'] = credential.apiKey;
     else if (credential) headers['Authorization'] = `Bearer ${credential}`;
     else if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
+    if (this.requestKey) headers['X-API-Key'] = this.requestKey;
     if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
 
     const response = await this.fetch(path, { method: 'GET', headers }, signal);
@@ -384,6 +396,7 @@ export class AimClient {
       'Content-Type': 'application/json',
     };
     if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
+    if (this.requestKey) headers['X-API-Key'] = this.requestKey;
     if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
     Object.assign(headers, extraHeaders);
 
@@ -401,6 +414,7 @@ export class AimClient {
       'Content-Type': 'application/json',
     };
     if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
+    if (this.requestKey) headers['X-API-Key'] = this.requestKey;
     if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
 
     const response = await this.fetch(path, {
@@ -414,6 +428,7 @@ export class AimClient {
   private async del<T>(path: string): Promise<T> {
     const headers: Record<string, string> = { 'Accept': 'application/json' };
     if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
+    if (this.requestKey) headers['X-API-Key'] = this.requestKey;
     if (this.apiKey) headers['X-AIM-API-Key'] = this.apiKey;
 
     const response = await this.fetch(path, { method: 'DELETE', headers });

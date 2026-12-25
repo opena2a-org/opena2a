@@ -11,7 +11,15 @@ import {
   type AimCredential,
   type ServerConfig,
 } from '../util/aim-client.js';
-import { authFor, loginServerUrl, storedServerUrl, refreshExpiredLogin } from '../util/identity-auth-lookup.js';
+import {
+  authFor,
+  loginServerUrl,
+  storedServerUrl,
+  refreshExpiredLogin,
+  envApiKey,
+  AIM_API_KEY_ENV,
+  UnusableEnvApiKeyError,
+} from '../util/identity-auth-lookup.js';
 import { describeProxyRoute } from '../util/env-proxy.js';
 import { displayAimCoreDir } from '../util/aim-core-dir.js';
 import { printable } from '../util/printable.js';
@@ -126,9 +134,25 @@ const USAGE = [
   'tag, mcp, activity, suspend, reactivate and revoke act on the agent',
   'connected to the AIM server. Log in first with opena2a login.',
   '',
+  'With OPENA2A_INTERNAL_API_KEY set, every request these commands send to',
+  'the AIM server carries that key in the X-API-Key header, beside the login.',
+  '',
 ].join('\n');
 
 export async function identity(options: IdentityOptions): Promise<number> {
+  try {
+    return await runIdentity(options);
+  } catch (err) {
+    // A subcommand that sends to an AIM server reads OPENA2A_INTERNAL_API_KEY
+    // before its first request. A value that cannot be a header is refused
+    // there: nothing is sent, and the message names the variable only.
+    if (!(err instanceof UnusableEnvApiKeyError)) throw err;
+    process.stderr.write(`${err.message}\n`);
+    return 1;
+  }
+}
+
+async function runIdentity(options: IdentityOptions): Promise<number> {
   // Normalize --json flag to format
   if (options.json) {
     options.format = 'json';
@@ -235,27 +259,30 @@ function targetServerUrl(options: IdentityOptions): string | undefined {
 
 /**
  * Build an AimClient for the server a command sends to, signed in with what
- * is stored for that server. Returns null if no server is specified and none
- * is stored.
+ * is stored for that server. With OPENA2A_INTERNAL_API_KEY set, every request
+ * of the client also carries that key in X-API-Key. Returns null if no server
+ * is specified and none is stored.
  */
 function getServerClient(options: IdentityOptions): AimClient | null {
   const serverUrl = targetServerUrl(options);
   if (!serverUrl) return null;
-  const { apiKey, token } = authFor(serverUrl, options);
-  return new AimClient(serverUrl, apiKey ? { apiKey } : { accessToken: token });
+  const { apiKey, token, envKey } = authFor(serverUrl, options);
+  return new AimClient(serverUrl, apiKey ? { apiKey, requestKey: envKey } : { accessToken: token, requestKey: envKey });
 }
 
 /**
  * The client a tag, mcp, activity, suspend, reactivate or revoke command
  * sends with: signed in with the token stored for the server the command acts
- * on, and the agent connected to that server. No client when no token is
- * stored for it.
+ * on, and the agent connected to that server. With OPENA2A_INTERNAL_API_KEY
+ * set, every request also carries that key in X-API-Key, beside the token
+ * when one is stored. No client when there is neither a token nor that key.
  */
 function signedInToServer(options: IdentityOptions): { serverUrl?: string; client?: AimClient; agentId?: string } {
   const serverUrl = targetServerUrl(options);
   if (!serverUrl) return {};
-  const { token, agentId } = authFor(serverUrl, options);
-  return { serverUrl, client: token ? new AimClient(serverUrl, { accessToken: token }) : undefined, agentId };
+  const { token, agentId, envKey } = authFor(serverUrl, options);
+  const client = token || envKey ? new AimClient(serverUrl, { accessToken: token, requestKey: envKey }) : undefined;
+  return { serverUrl, client, agentId };
 }
 
 /**
@@ -266,8 +293,10 @@ function signedInToServer(options: IdentityOptions): { serverUrl?: string; clien
 function auditServer(options: IdentityOptions): { client: AimClient; agentId: string; credential: AimCredential } | undefined {
   const client = getServerClient(options);
   if (!client) return undefined;
-  const { token, apiKey, agentId } = authFor(client.serverUrl, options);
-  const credential = token ?? (apiKey ? { apiKey } : undefined);
+  const { token, apiKey, agentId, envKey } = authFor(client.serverUrl, options);
+  // The key in the environment comes before a stored or typed one.
+  const key = envKey ?? apiKey;
+  const credential = token ?? (key ? { apiKey: key } : undefined);
   return agentId && credential ? { client, agentId, credential } : undefined;
 }
 
@@ -310,7 +339,9 @@ async function checkServerHealth(client: AimClient, serverUrl: string): Promise<
 function formatServerError(err: unknown): string {
   if (err instanceof AimServerError) {
     if (err.statusCode === 401) {
-      return `Authentication failed. Check your --api-key, or reconnect: ${IDENTITY_NEXT_STEPS.connect}`;
+      // With OPENA2A_INTERNAL_API_KEY set, the refused request carried its key: name it first.
+      const check = envApiKey() ? `the key in ${AIM_API_KEY_ENV}, or your --api-key` : 'your --api-key';
+      return `Authentication failed. Check ${check}, or reconnect: ${IDENTITY_NEXT_STEPS.connect}`;
     }
     if (err.statusCode === 403) {
       return 'Access denied. Your API key may lack required permissions.';
@@ -354,20 +385,25 @@ async function handleList(options: IdentityOptions): Promise<number> {
     const client = getServerClient(options);
     // A stored token, API key or agent ID goes only to the server it was
     // stored for, and the agent connection is shown only for that server.
-    const { token, apiKey, agentId } = client ? authFor(client.serverUrl, options) : {};
+    const { token, apiKey: storedOrTypedKey, agentId, envKey } = client ? authFor(client.serverUrl, options) : {};
+    // The key in the environment comes before a stored or typed one.
+    const apiKey = envKey ?? storedOrTypedKey;
+    // A token or the environment key lists the server's agents when no agent
+    // is connected to it; the client sends the environment key beside a token.
+    const listCredential: AimCredential | undefined = token ?? (envKey ? { apiKey: envKey } : undefined);
     let serverAgent = null;
     let serverAgentList = null;
     const effectiveServerUrl = client?.serverUrl;
 
     // If we have a server client with auth, try to fetch server data
-    if (client && token) {
+    if (client && listCredential && (token || !agentId)) {
       try {
         if (agentId) {
           // Fetch specific agent if we have a registered agent ID
-          serverAgent = await client.getAgent(token, agentId);
+          serverAgent = await client.getAgent(listCredential, agentId);
         } else {
           // No agent registered on this server — list all agents from server
-          serverAgentList = await client.listAgents(token);
+          serverAgentList = await client.listAgents(listCredential);
         }
       } catch (err) {
         if (!isJson) {
@@ -531,8 +567,9 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   // Sign in with what is stored for this server, or the key typed with --api-key
-  const { token, apiKey } = authFor(serverUrl, options);
-  if (!token && !apiKey) {
+  // or the key in OPENA2A_INTERNAL_API_KEY, which every request carries in X-API-Key
+  const { token, apiKey, envKey } = authFor(serverUrl, options);
+  if (!token && !apiKey && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
     process.stderr.write(`Run "opena2a login --server ${serverUrl}" first, or use ${IDENTITY_NEXT_STEPS.apiKeyFlag}\n`);
     return 1;
@@ -540,8 +577,8 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
 
   // Build client with OAuth token or API key
   const client = token
-    ? new AimClient(serverUrl, { accessToken: token })
-    : new AimClient(serverUrl, { apiKey });
+    ? new AimClient(serverUrl, { accessToken: token, requestKey: envKey })
+    : new AimClient(serverUrl, { apiKey, requestKey: envKey });
 
   // 1. Health check
   if (!(await checkServerHealth(client, serverUrl))) {
@@ -549,12 +586,13 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   try {
-    // 2. Register on server (use authenticated endpoint if OAuth, public endpoint if API key)
+    // 2. Register on server (use authenticated endpoint if OAuth, public endpoint if API key).
+    // With the environment key alone, the authenticated endpoint is the one that reads X-API-Key.
     let resp: any;
-    if (token) {
+    if (token || !apiKey) {
       resp = await client.createAgent({ name, displayName: name, description: `Agent ${name} registered via OpenA2A CLI` });
     } else {
-      resp = await client.register({ name, displayName: name, description: `Agent ${name} registered via OpenA2A CLI` }, apiKey!);
+      resp = await client.register({ name, displayName: name, description: `Agent ${name} registered via OpenA2A CLI` }, apiKey);
     }
 
     // Normalize response - server may return different shapes
@@ -638,7 +676,9 @@ async function handleTrust(options: IdentityOptions): Promise<number> {
     const client = getServerClient(options);
     // The agent connection is read only from the server it was made to: its
     // agent ID is never sent to a server --server names.
-    const { token, apiKey, agentId } = client ? authFor(client.serverUrl, options) : {};
+    const { token, apiKey: storedOrTypedKey, agentId, envKey } = client ? authFor(client.serverUrl, options) : {};
+    // The key in the environment comes before a stored or typed one.
+    const apiKey = envKey ?? storedOrTypedKey;
     let serverAgent = null;
 
     if (client && agentId) {
@@ -937,7 +977,10 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
   }
 
   const serverUrl = resolveServerUrl(rawUrl);
-  const client = new AimClient(serverUrl);
+  // With OPENA2A_INTERNAL_API_KEY set, every request carries that key in
+  // X-API-Key. The key typed with --api-key is still the one registered with
+  // and stored.
+  const client = new AimClient(serverUrl, { requestKey: envApiKey() });
   const isJson = options.format === 'json';
 
   // 1. Health check
@@ -1118,18 +1161,19 @@ async function handleServerPolicies(options: IdentityOptions): Promise<number> {
   const isJson = options.format === 'json';
 
   // Query the server --server names, with --api-key or a token stored for it.
+  // With OPENA2A_INTERNAL_API_KEY set, the request carries that key in
+  // X-API-Key, and the stored token stays beside it, typed --api-key or not.
   const serverUrl = resolveServerUrl(options.server!);
-  const accessToken = options.apiKey ? undefined : authFor(serverUrl).token;
-  if (!options.apiKey && !accessToken) {
+  const { token, envKey } = authFor(serverUrl);
+  const accessToken = options.apiKey && !envKey ? undefined : token;
+  if (!options.apiKey && !accessToken && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
     process.stderr.write(`Run: opena2a login --server ${serverUrl}\n`);
     process.stderr.write(`  or: opena2a identity policy --server ${serverUrl} ${IDENTITY_NEXT_STEPS.apiKeyFlag}\n`);
     return 1;
   }
 
-  const authedClient = options.apiKey
-    ? new AimClient(serverUrl, { apiKey: options.apiKey })
-    : new AimClient(serverUrl, { accessToken });
+  const authedClient = new AimClient(serverUrl, { apiKey: options.apiKey, accessToken, requestKey: envKey });
 
   try {
     const resp = await authedClient.listPolicies();
