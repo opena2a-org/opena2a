@@ -304,6 +304,81 @@ describe('init commands name files from the directory init runs in', () => {
     }
   });
 
+  // The Recommendations block and the Tip print the same commands as the Fix
+  // lines, to be pasted in the same shell, so they name the same directory.
+  const DIRECTORY_COMMAND = /^opena2a (protect|shield init|guard sign|secure)( |$)/;
+  const pastedCommands = async (format?: 'json'): Promise<{ recommendations: string[]; tips: string[] }> => {
+    const out = await captureStdout(() => init({ targetDir: scanned, format }));
+    if (format === 'json') {
+      const actions: { command: string }[] = JSON.parse(out).actions;
+      return { recommendations: actions.map(a => a.command).filter(c => DIRECTORY_COMMAND.test(c)), tips: [] };
+    }
+    const lines = out.replace(ANSI, '').split('\n').map(l => l.trim());
+    return {
+      recommendations: lines.filter(l => l.startsWith('$ ')).map(l => l.slice(2)).filter(c => DIRECTORY_COMMAND.test(c)),
+      tips: lines.filter(l => l.startsWith('Tip: ')).map(l => l.slice(5)),
+    };
+  };
+
+  it('init <dir> prints Recommendations and a Tip that name the directory, and init inside it prints them without', async () => {
+    fs.writeFileSync(path.join(scanned, 'src', 'config.ts'), `const k = "${'sk-' + 'ant-api03-' + 'P'.repeat(85)}";\n`);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network disabled in this test'); }));
+    try {
+      const fromParent = await pastedCommands();
+      expect(fromParent.recommendations).toContain(`opena2a protect 'project'`);
+      for (const command of fromParent.recommendations) expect(command).toMatch(/ 'project'$/);
+      expect(fromParent.tips).toEqual([`opena2a protect 'project'`]);
+
+      const asJson = await pastedCommands('json');
+      expect(asJson.recommendations).toContain(`opena2a protect 'project'`);
+      for (const command of asJson.recommendations) expect(command).toMatch(/ 'project'$/);
+
+      vi.spyOn(process, 'cwd').mockReturnValue(scanned);
+      const inside = await pastedCommands();
+      expect(inside.recommendations).toContain('opena2a protect');
+      for (const command of inside.recommendations) expect(command).not.toContain('project');
+      expect(inside.tips).toEqual(['opena2a protect']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the Recommendations and the Tip name the directory absolutely when init is run from outside it', async () => {
+    fs.writeFileSync(path.join(scanned, 'src', 'config.ts'), `const k = "${'sk-' + 'ant-api03-' + 'P'.repeat(85)}";\n`);
+    const elsewhere = path.join(shellDir, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    vi.spyOn(process, 'cwd').mockReturnValue(elsewhere);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network disabled in this test'); }));
+    try {
+      const { recommendations, tips } = await pastedCommands();
+      expect(recommendations).toContain(`opena2a protect '${scanned}'`);
+      for (const command of recommendations) expect(command.endsWith(` '${scanned}'`), command).toBe(true);
+      expect(tips).toEqual([`opena2a protect '${scanned}'`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the Tip of a project with no credential names the directory too', async () => {
+    fs.rmSync(path.join(scanned, 'server.key'));
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network disabled in this test'); }));
+    try {
+      const fromParent = await pastedCommands();
+      expect(fromParent.tips).toHaveLength(1);
+      expect(fromParent.tips[0]).toMatch(DIRECTORY_COMMAND);
+      expect(fromParent.tips[0]).toMatch(/ 'project'$/);
+      for (const command of fromParent.recommendations) expect(command).toMatch(/ 'project'$/);
+
+      vi.spyOn(process, 'cwd').mockReturnValue(scanned);
+      const inside = await pastedCommands();
+      expect(inside.tips).toHaveLength(1);
+      expect(inside.tips[0]).toMatch(DIRECTORY_COMMAND);
+      expect(inside.tips[0]).not.toContain('project');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('the template-leak action greps the template from the shell directory', async () => {
     fs.writeFileSync(path.join(scanned, '.env.example'), `ANTHROPIC_API_KEY=${'sk-' + 'ant-api03-' + 'Q'.repeat(85)}\n`);
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network disabled in this test'); }));
