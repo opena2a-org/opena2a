@@ -483,8 +483,75 @@ test('control characters and colour codes never reach the record, and a long cap
   // an incident that was never filed.
   const body = buildIncidentRecord({ capture: flood, runUrl: RUN_URL }).body;
   assert.ok(body.length < 65536, `body is ${body.length} characters`);
-  assert.match(body, /and \d+ more in the output below/);
   assert.ok(body.startsWith('The scheduled'));
+});
+
+test('ids the quoted output was cut before are pointed to in the run log, not "the output below"', async () => {
+  const { buildIncidentRecord, buildFollowUpComment, parseAuditCapture, EXCERPT_LIMIT } = await incident();
+  const id = (i) => `GHSA-${String(i).padStart(4, '0')}-aaaa-bbbb`;
+  const factsOf = (text) => text.slice(0, text.indexOf('\n```\n'));
+  const CUT = "the run's log (the output below is cut)";
+
+  // 300 advisories: 50 are listed, and the block stops long before the 300th.
+  const many = [];
+  for (let i = 0; i < 300; i++) many.push(...unlisted('high', id(i), 'adm-zip'));
+  const flood = publishedCaptureWith(many);
+  const parsed = parseAuditCapture(flood);
+  assert.equal(parsed.advisoryIds.length, 300);
+  assert.equal(parsed.excerptCut, true);
+  assert.ok(parsed.excerpt.length <= EXCERPT_LIMIT + 200);
+
+  for (const text of [
+    buildIncidentRecord({ capture: flood, runUrl: RUN_URL }).body,
+    buildFollowUpComment({ capture: flood, runUrl: RUN_URL }),
+  ]) {
+    // The control: the fault this guards against is real for this capture.
+    assert.ok(!text.includes(id(299)), 'the last id is expected to fall after the cut');
+    assert.ok(factsOf(text).includes(`and 250 more in ${CUT}`), factsOf(text));
+    assert.doesNotMatch(factsOf(text), /more in the output below/);
+    assert.ok(factsOf(text).includes(`- Run: ${RUN_URL}`), 'the run the sentence points to is named');
+  }
+
+  // A line whose id is not repeated, placed after the cut: the block does not
+  // hold it either, so "see the output below" would send a reader to nothing.
+  const hostile = 'www.example.invalid';
+  const late = publishedCaptureWith([...many, ...unlisted('high', hostile, 'adm-zip')]);
+  const lateBody = buildIncidentRecord({ capture: late, runUrl: RUN_URL }).body;
+  assert.ok(!lateBody.includes(hostile), 'the withheld line is expected to fall after the cut');
+  assert.ok(
+    factsOf(lateBody).includes(`- 1 advisory line carries an id that is not a plain token; see ${CUT}`),
+    factsOf(lateBody)
+  );
+  assert.doesNotMatch(factsOf(lateBody), /see the output below/);
+
+  // A run that died with no FAILED banner keeps its end, so it is the start
+  // that is cut, and an advisory line there is equally absent from the block.
+  const tail =
+    late.replace(FAILED_BANNER, '') + 'npm warn deprecated something@1.0.0: no longer supported\n'.repeat(400);
+  const tailParsed = parseAuditCapture(tail);
+  assert.equal(tailParsed.excerptCut, true);
+  assert.ok(tailParsed.excerpt.startsWith('[the start is cut;'));
+  const tailBody = buildIncidentRecord({ capture: tail, runUrl: RUN_URL }).body;
+  assert.ok(!tailBody.includes(hostile));
+  assert.ok(factsOf(tailBody).includes(`and 250 more in ${CUT}`), factsOf(tailBody));
+  assert.ok(factsOf(tailBody).includes(`plain token; see ${CUT}`), factsOf(tailBody));
+});
+
+test('a quoted output that holds every line still says "the output below"', async () => {
+  const { buildIncidentRecord, parseAuditCapture } = await incident();
+  // 55 advisories fit inside the bound: every id past the 50 listed is in the block.
+  const some = [];
+  for (let i = 0; i < 55; i++) some.push(...unlisted('high', `GHSA-${String(i).padStart(4, '0')}-aaaa-bbbb`, 'adm-zip'));
+  const capture = publishedCaptureWith([...some, ...unlisted('high', 'www.example.invalid', 'adm-zip')]);
+  assert.equal(parseAuditCapture(capture).excerptCut, false);
+
+  const body = buildIncidentRecord({ capture, runUrl: RUN_URL }).body;
+  const beforeBlock = body.slice(0, body.indexOf('\n```\n'));
+  assert.ok(body.includes('GHSA-0054-aaaa-bbbb'), 'the last id is inside the quoted block');
+  assert.ok(body.includes('www.example.invalid'), 'the withheld line is inside the quoted block');
+  assert.ok(beforeBlock.includes('and 5 more in the output below'), beforeBlock);
+  assert.ok(beforeBlock.includes('- 1 advisory line carries an id that is not a plain token; see the output below'), beforeBlock);
+  assert.doesNotMatch(beforeBlock, /run's log/);
 });
 
 test('the fixed text of the record carries no role tag, ticket id or link other than the run', async () => {
