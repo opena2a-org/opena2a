@@ -1061,6 +1061,9 @@ async function storeInVault(credential: CredentialMatch): Promise<{ stored: bool
  * inside quotes: `apiKey: "sk-ant-..."`. We must strip those quotes so the result
  * is `apiKey: process.env.ANTHROPIC_API_KEY` (code expression) rather than
  * `apiKey: "process.env.ANTHROPIC_API_KEY"` (string literal, broken at runtime).
+ *
+ * In the JavaScript family a string that holds more than the credential, such as
+ * `"Bearer sk-ant-..."`, keeps its other text: see {@link rewriteJavaScriptString}.
  */
 function replaceInSource(credential: CredentialMatch): boolean {
   const content = fs.readFileSync(credential.filePath, 'utf-8');
@@ -1073,8 +1076,18 @@ function replaceInSource(credential: CredentialMatch): boolean {
 
   let newContent: string;
 
-  if (shouldStripQuotes(ext)) {
-    // For programming languages, replace the entire quoted expression
+  const inJavaScript = isJavaScriptFamily(ext)
+    ? rewriteJavaScriptString(content, credential.value, replacement)
+    : null;
+
+  if (inJavaScript !== null) {
+    // The credential sits in a quoted JavaScript string. A string this cannot
+    // rewrite without changing its other text is left as it is.
+    if (inJavaScript.content === null) return false;
+    newContent = inJavaScript.content;
+  } else if (shouldStripQuotes(ext)) {
+    // For the other programming languages, and for JavaScript where no quoted
+    // string holds the credential, replace the entire quoted expression
     // (including surrounding quotes) with the bare env var reference.
     // Use regex to find the enclosing quoted string so we handle cases
     // where the matched credential is a substring of the quoted content
@@ -1103,6 +1116,163 @@ function replaceInSource(credential: CredentialMatch): boolean {
 
   fs.writeFileSync(credential.filePath, newContent, 'utf-8');
   return true;
+}
+
+/**
+ * The JavaScript family: the languages whose quoted strings {@link rewriteJavaScriptString} reads.
+ */
+function isJavaScriptFamily(ext: string): boolean {
+  return ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext);
+}
+
+/**
+ * Rewrite the first quoted JavaScript string (`"..."` or `'...'`) that holds the
+ * credential, so that it reads the credential from `reference` instead.
+ *
+ * - The string is exactly the credential: the whole string, quotes included,
+ *   becomes the bare reference (`process.env.NAME`).
+ * - The string holds other text too (`"Bearer <key>"`): it becomes a template
+ *   literal that keeps that text byte for byte (`Bearer ${process.env.NAME}`
+ *   inside backticks).
+ * - That other text holds a backtick, a backslash or `${`, which would mean
+ *   something else inside a template literal: nothing is rewritten.
+ *
+ * Returns null when no quoted string holds the credential (it is in a template
+ * literal, a comment, or unquoted), and `{ content: null }` for the third case.
+ */
+function rewriteJavaScriptString(
+  source: string,
+  value: string,
+  reference: string,
+): { content: string | null } | null {
+  if (value === '') return null;
+
+  for (const { open, close } of javaScriptQuotedStrings(source)) {
+    const inner = source.slice(open + 1, close);
+    if (!inner.includes(value)) continue;
+
+    // The text around the credential. A string that repeats the credential has
+    // more than two pieces, and every copy is replaced.
+    const around = inner.split(value);
+    const before = source.slice(0, open);
+    const after = source.slice(close + 1);
+
+    if (around.every(piece => piece === '') && around.length === 2) {
+      return { content: before + reference + after };
+    }
+    if (around.some(piece => piece.includes('`') || piece.includes('\\') || piece.includes('${'))) {
+      return { content: null };
+    }
+    return { content: before + '`' + around.join('${' + reference + '}') + '`' + after };
+  }
+
+  return null;
+}
+
+/**
+ * The quoted strings of a JavaScript source, in order: the offsets of the
+ * opening and of the closing quote of each `"..."` and `'...'`.
+ *
+ * A quote inside a comment, a template literal's text or a regular expression
+ * opens no string, so a string is never read across one of them. Strings inside
+ * the `${ }` of a template literal are listed. A string with no closing quote on
+ * its line is not listed.
+ */
+function javaScriptQuotedStrings(source: string): Array<{ open: number; close: number }> {
+  const strings: Array<{ open: number; close: number }> = [];
+  // One entry for each template literal being read, innermost last: -1 while
+  // in its text, otherwise the count of `{` open inside its current `${ }`.
+  const templates: number[] = [];
+  const n = source.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = source[i];
+    const top = templates.length - 1;
+
+    if (top >= 0 && templates[top] === -1) {
+      // Template text: ends at a backtick, leaves for code at `${`.
+      if (ch === '\\') {
+        i += 2;
+      } else if (ch === '`') {
+        templates.pop();
+        i++;
+      } else if (ch === '$' && source[i + 1] === '{') {
+        templates[top] = 0;
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < n && source[j] !== ch && source[j] !== '\n') {
+        j += source[j] === '\\' ? 2 : 1;
+      }
+      if (j < n && source[j] === ch) {
+        strings.push({ open: i, close: j });
+        i = j + 1;
+      } else {
+        i = Math.min(j, n);
+      }
+    } else if (ch === '`') {
+      templates.push(-1);
+      i++;
+    } else if (ch === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i);
+      i = end === -1 ? n : end;
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end === -1 ? n : end + 2;
+    } else if (ch === '/' && regexMayStartAt(source, i)) {
+      const end = regexLiteralEnd(source, i);
+      i = end === -1 ? i + 1 : end;
+    } else {
+      if (top >= 0) {
+        // Code inside `${ }`: the brace that closes it returns to the text.
+        if (ch === '{') templates[top]++;
+        else if (ch === '}') templates[top]--;
+      }
+      i++;
+    }
+  }
+
+  return strings;
+}
+
+/**
+ * Whether a `/` at this offset can open a regular expression rather than divide:
+ * it follows nothing, an operator or opening punctuation, or a keyword that an
+ * expression follows.
+ */
+function regexMayStartAt(source: string, at: number): boolean {
+  let k = at - 1;
+  while (k >= 0 && /\s/.test(source[k])) k--;
+  if (k < 0) return true;
+  if ('(,=:[!&|?{;+-*%>~^'.includes(source[k])) return true;
+  const word = /[A-Za-z_$][\w$]*$/.exec(source.slice(Math.max(0, k - 16), k + 1));
+  return word !== null && [
+    'return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'throw', 'new',
+    'do', 'else', 'yield', 'await', 'instanceof',
+  ].includes(word[0]);
+}
+
+/**
+ * The offset just past the `/` that closes the regular expression opened at
+ * `at`, or -1 when its line holds no closing `/` (so it was a division).
+ */
+function regexLiteralEnd(source: string, at: number): number {
+  let inClass = false;
+  for (let j = at + 1; j < source.length && source[j] !== '\n'; j++) {
+    const ch = source[j];
+    if (ch === '\\') j++;
+    else if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return j + 1;
+  }
+  return -1;
 }
 
 /**
