@@ -31,6 +31,7 @@
   },
   "files": [
     "dist",
+    "schemas",
     "README.md"
   ],
   "repository": {

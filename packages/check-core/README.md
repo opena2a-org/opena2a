@@ -13,6 +13,8 @@ One implementation of:
 - `PackageNarrative` wire types for the skill + mcp rich-context view
 - secret-rotation lookup (drives the rotate-this-key guidance)
 - deterministic rule engine for verdict reasoning + action gradient
+- one finding shape, `FindingV1`, with its JSON Schema and mappings to it
+  from three existing finding shapes
 
 Rendering stays in [`@opena2a/cli-ui`](https://www.npmjs.com/package/@opena2a/cli-ui). This package is data only:
 it prints nothing, reads no files, makes no network request of its own and
@@ -127,6 +129,16 @@ gives an answer:
   signals, findings and detected secrets it produces the "why this tier"
   statements and the ordered next steps of the rich-context view. Same
   input, same output; no I/O.
+- `findingFromScanner(finding: ScannerFindingInput, producer: FindingProducer): FindingV1 | undefined`
+  — maps a scanner finding (`hackmyagent`'s `SecurityFinding`) to the
+  shared shape. See [the finding schema](#finding-schema-version-1).
+- `findingFromRuleEngine(finding: RuleFinding, producer: FindingProducer): FindingV1 | undefined`
+  — maps a rule engine finding: `ruleId` becomes `checkId`, `description`
+  becomes `message`, and a `locator` that ends in `:<number>` is split into
+  `file` and `line`.
+- `findingFromRegistry(finding: RegistryFindingInput, producer: FindingProducer): FindingV1 | undefined`
+  — maps a Registry client finding (`ScanFinding`), taking one of the five
+  severities in any letter case.
 
 ### Constants
 
@@ -137,6 +149,8 @@ gives an answer:
   from `CHECK_FIELD_GUIDE`, for consumers that validate payloads.
 - `SECRET_ROTATION_TABLE` — the static credential-type → `SecretRotationGuide`
   table behind `lookupSecretRotation`, with an `unknown` fallback row.
+- `findingV1Schema` — the draft 2020-12 JSON Schema of `FindingV1`. The
+  package ships the same object as `schemas/finding-v1.schema.json`.
 
 ### Types
 
@@ -227,6 +241,27 @@ Secret rotation and the rule engine:
   `hasMaintainerHistory`.
 - `AttestationSummary` — the attestation the package carries, if any
   (`predicateType`).
+
+The shared finding shape:
+
+- `FindingV1` — one finding in the shape the tools share: `tool`,
+  `toolVersion`, `checkId` and `severity`, and optionally `passed`, `name`,
+  `category`, `family`, `canonicalClass`, `techniqueIds`, `file`, `line`
+  and `message`.
+- `FindingSeverity` — `"critical" | "high" | "medium" | "low" | "info"`.
+- `FindingCanonicalClass` — the ten classes a finding can be filed under:
+  `"exfiltration"`, `"injection"`, `"privilege_escalation"`,
+  `"persistence"`, `"credential_abuse"`, `"lateral_movement"`,
+  `"social_engineering"`, `"policy_violation"`, `"benign"` and
+  `"steganography"`.
+- `FindingProducer` — the `tool` and `toolVersion` a mapping writes into
+  the finding. No source shape carries them, so the caller passes them.
+- `ScannerFindingInput` — the fields `findingFromScanner` reads of a
+  scanner finding: `checkId`, and optionally `name`, `category`,
+  `severity`, `passed`, `message`, `file`, `line` and `attackClass`.
+- `RegistryFindingInput` — the fields `findingFromRegistry` reads of a
+  Registry client finding: `checkId`, `severity`, and optionally `name`,
+  `passed`, `message`, `category` and `attackClass`.
 
 ### Helpers for CLIs that keep their own flow
 
@@ -324,6 +359,100 @@ registry: { trustScore, trustLevel, verdict, scanStatus } }`. Whether to keep
 both `verdict` and `trustLevel` is a separate 1.0.0 decision. Until then the
 wire shape is frozen for the parity contract and `CHECK_FIELD_GUIDE` is the
 contract.
+
+### Finding schema, version 1
+
+Each tool has its own finding shape, and `CheckOutput.findings` is typed
+`unknown[]`. `FindingV1` is the one shape they share once mapped, and
+`findingV1Schema` is its JSON Schema (draft 2020-12, `$id`
+`https://opena2a.org/schemas/finding-v1.schema.json`). The same schema is
+in the package as the file `schemas/finding-v1.schema.json`, for a consumer
+that does not run JavaScript.
+
+| Key | Required | Value |
+| --- | --- | --- |
+| `tool` | yes | The tool that made the finding, e.g. `hackmyagent`. |
+| `toolVersion` | yes | The version of that tool. |
+| `checkId` | yes | The id of the check within `tool`. |
+| `severity` | yes | `critical`, `high`, `medium`, `low` or `info`. |
+| `passed` | no | `true`: measured and clean. `false`: a defect. Absent: the source does not say. |
+| `name` | no | The check's short name. |
+| `category` | no | The tool's own grouping of the check. |
+| `family` | no | The part of `checkId` before its closing number: `CRED` for `CRED-001`. |
+| `canonicalClass` | no | One of the ten classes of `FindingCanonicalClass`. |
+| `techniqueIds` | no | A list of ids, each matching `^T-[0-9]{4}(\.[0-9]{3})?$`: `T-3002`, `T-3002.001`. |
+| `file` | no | The file the finding is in, as the tool reported it. |
+| `line` | no | The line in `file`, counted from 1. |
+| `message` | no | What the check found. |
+
+The schema names every key: a finding with any other key does not validate.
+
+**Read `checkId` together with `tool`.** Check ids are not unique across
+tools: some ids of the runtime patterns are also ids of scanner checks, with
+a different meaning in each. The pair (`tool`, `checkId`) names a check;
+`checkId` alone does not.
+
+A mapping copies what the source finding carries and adds nothing it cannot
+read from it:
+
+```ts
+import {
+  findingFromRegistry,
+  findingFromRuleEngine,
+  findingFromScanner,
+  type FindingV1,
+  type RuleFinding,
+} from "@opena2a/check-core";
+import type { ScanFinding } from "@opena2a/registry-client";
+
+const fromScanner = findingFromScanner(
+  {
+    checkId: "CRED-001",
+    name: "Hardcoded API key",
+    category: "credentials",
+    severity: "critical",
+    passed: false,
+    message: "An API key is written in config/settings.json.",
+    file: "config/settings.json",
+    line: 14,
+  },
+  { tool: "hackmyagent", toolVersion: "0.33.0" },
+);
+// {
+//   tool: "hackmyagent", toolVersion: "0.33.0", checkId: "CRED-001",
+//   severity: "critical", passed: false, name: "Hardcoded API key",
+//   category: "credentials", family: "CRED",
+//   file: "config/settings.json", line: 14,
+//   message: "An API key is written in config/settings.json.",
+// }
+
+const ruleFinding: RuleFinding = {
+  ruleId: "NEMO-009",
+  severity: "high",
+  locator: "policies/sandbox.yaml:7",
+};
+const fromRuleEngine = findingFromRuleEngine(ruleFinding, { tool: "ai-trust", toolVersion: "0.2.23" });
+// { ..., checkId: "NEMO-009", severity: "high", family: "NEMO",
+//   file: "policies/sandbox.yaml", line: 7 }
+
+declare const submitted: ScanFinding;
+const fromRegistry = findingFromRegistry(submitted, { tool: "hackmyagent", toolVersion: "0.33.0" });
+
+const findings: FindingV1[] = [fromScanner, fromRuleEngine, fromRegistry].filter(
+  (finding) => finding !== undefined,
+);
+```
+
+A mapping returns `undefined`, and makes up no value, when the source has no
+check id or no severity among the five. A scanner record of a check that
+measured nothing carries no severity, so it maps to `undefined`.
+`canonicalClass` is set only when the source's `attackClass` is, as written,
+one of the ten classes; the scanner's other class names are a different
+vocabulary and are not translated. No mapping sets `techniqueIds`: none of
+the three source shapes carries them.
+
+Nothing in the `check` flow uses the schema yet: `buildCheckOutput`,
+`checkJsonSchema` and every tool's output are as they were.
 
 ## License
 
