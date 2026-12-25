@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { protect, type ProtectOptions } from '../../src/commands/protect.js';
+import { protect, leftInSource, type MigrationResult, type ProtectOptions } from '../../src/commands/protect.js';
 
 /**
  * `protect --format json` wrote each credential it found into the report with
@@ -64,7 +64,12 @@ vi.mock('@inquirer/prompts', () => ({
 // the way a backend whose command line tool is missing does. The real store
 // has no backend that works here: the keychain tools on PATH exit 1.
 type Refusal = false | 'write' | 'not-installed' | 'no-cli';
-const store = vi.hoisted(() => ({ refuse: false as Refusal, held: new Map<string, string>() }));
+// `store.refuseName` fails the write of that one name and accepts the others.
+const store = vi.hoisted(() => ({
+  refuse: false as Refusal,
+  refuseName: null as string | null,
+  held: new Map<string, string>(),
+}));
 vi.mock('secretless-ai', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const real = ('default' in actual ? actual.default : actual) as Record<string, unknown>;
@@ -74,7 +79,7 @@ vi.mock('secretless-ai', async (importOriginal) => {
       if (store.refuse === 'no-cli') throw new Error('spawnSync op ENOENT');
     }
     async setSecret(name: string, value: string): Promise<void> {
-      if (store.refuse) throw new Error(`backend refused the write: put ${name} ${value}`);
+      if (store.refuse || store.refuseName === name) throw new Error(`backend refused the write: put ${name} ${value}`);
       store.held.set(name, value);
     }
   }
@@ -164,6 +169,7 @@ describe('protect writes no credential value to a stream or a report', () => {
 
   afterEach(() => {
     store.refuse = false;
+    store.refuseName = null;
     store.held.clear();
     if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
     else delete (process.stdin as { isTTY?: boolean }).isTTY;
@@ -354,6 +360,7 @@ describe('protect writes a credential nowhere when no store accepts it (#427)', 
 
   afterEach(() => {
     store.refuse = false;
+    store.refuseName = null;
     store.held.clear();
     if (savedShell === undefined) delete process.env.SHELL;
     else process.env.SHELL = savedShell;
@@ -436,6 +443,11 @@ describe('protect writes a credential nowhere when no store accepts it (#427)', 
         for (const result of report.results) {
           expect(result).toMatchObject({ stored: false, storageLocation: 'none', replaced: false, policyCreated: false });
         }
+        // Nothing left the source, so the report claims no gain: the score is
+        // the one from before the run, and verification did not pass.
+        expect(report.verificationPassed).toBe(false);
+        expect(typeof report.scoreBefore).toBe('number');
+        expect(report.scoreAfter).toBe(report.scoreBefore);
       });
     }
   }
@@ -455,6 +467,73 @@ describe('protect writes a credential nowhere when no store accepts it (#427)', 
     expect(stdout).toContain('2 skipped');
     expect(stdout).not.toMatch(/shell profile/i);
     expect(stdout).not.toMatch(/\d+ migrated/);
+    // The score is printed as it stands, with no gain beside it.
+    expect(stdout).toMatch(/Security Score: .*\d+.* \/ 100/);
+    expect(stdout).not.toMatch(/\(\+-?\d+\)/);
+    expect(stdout).not.toMatch(/credentials? (removed|migrated)/i);
+  });
+
+  for (const skipVerify of [false, true]) {
+    it(`no store accepts a credential${skipVerify ? ' under --skip-verify' : ''}: verification fails and the score stays where it was`, async () => {
+      store.refuse = 'write';
+
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ migrated: 0, skipped: 2, verificationPassed: false });
+      expect(report.scoreAfter).toBe(report.scoreBefore);
+    });
+
+    it(`the store accepts one credential of two${skipVerify ? ' under --skip-verify' : ''}: the score counts the one left, and verification fails`, async () => {
+      store.refuseName = 'ANTHROPIC_API_KEY';
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ totalFound: 2, migrated: 1, failed: 0, skipped: 1, verificationPassed: false });
+      expect(sources()[0]).toContain(KEY_VALUE);
+      expect(sources()[1]).not.toContain(DRIFT_VALUE);
+      // One of two is out of the source: the score is better than before, and
+      // it is the score the next run starts from, with the one that is left.
+      expect(report.scoreAfter).toBeGreaterThan(report.scoreBefore);
+      store.refuseName = null;
+      const next = JSON.parse((await run({ ci: true, format: 'json', skipVerify, ...QUIET })).stdout);
+      expect(next).toMatchObject({ totalFound: 1, migrated: 1, skipped: 0, verificationPassed: true });
+      expect(report.scoreAfter).toBe(next.scoreBefore);
+      expect(next.scoreAfter).toBeGreaterThan(report.scoreAfter);
+    });
+  }
+
+  it('a store that accepts every credential passes verification and raises the score', async () => {
+    for (const skipVerify of [false, true]) {
+      fs.writeFileSync(path.join(projectDir, SOURCES[0]), `export const client = { apiKey: "${KEY_VALUE}" };\n`);
+      fs.writeFileSync(path.join(projectDir, SOURCES[1]), `export const mapsKey = "${DRIFT_VALUE}";\n`);
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(0);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ migrated: 2, skipped: 0, verificationPassed: true });
+      expect(report.scoreAfter).toBeGreaterThan(report.scoreBefore);
+    }
+  });
+
+  it('leftInSource counts every result whose value protect did not take out of the source', () => {
+    const credential = {
+      findingId: 'CRED-001', title: 'Anthropic API Key', severity: 'critical',
+      filePath: path.join(projectDir, SOURCES[0]), line: 1, envVar: 'ANTHROPIC_API_KEY',
+    };
+    const result = (fields: Partial<MigrationResult>): MigrationResult =>
+      ({ credential, stored: false, replaced: false, policyCreated: false, ...fields });
+
+    const migrated = result({ stored: true, storageLocation: 'vault', replaced: true, policyCreated: true });
+    const notStored = result({ storageLocation: 'none' });
+    const failed = result({ error: 'EACCES: permission denied' });
+    // In the store, and still in the file: the replacement found nothing to change.
+    const storedOnly = result({ stored: true, storageLocation: 'vault' });
+
+    expect(leftInSource([migrated])).toEqual([]);
+    expect(leftInSource([migrated, notStored, failed, storedOnly])).toEqual([notStored, failed, storedOnly]);
   });
 
   it('a store that accepts the value still migrates it, and exits 0', async () => {

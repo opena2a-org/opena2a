@@ -27,7 +27,7 @@ import { severityLabel, formatDuration, table } from '../util/format.js';
  */
 type ReportedCredential = Omit<CredentialMatch, 'value'>;
 
-interface MigrationResult {
+export interface MigrationResult {
   /** Credential that was migrated, without its value */
   credential: ReportedCredential;
   /** Whether the value was stored in Secretless vault */
@@ -74,7 +74,10 @@ interface ProtectReport {
   skipped: number;
   /** Individual results */
   results: MigrationResult[];
-  /** Whether verification scan passed */
+  /**
+   * True only when no credential protect found is left in the source, the
+   * re-scan (unless skipped) finds none, and there is no key or cert file.
+   */
   verificationPassed: boolean;
   /** Duration in milliseconds */
   durationMs: number;
@@ -86,7 +89,7 @@ interface ProtectReport {
   additionalFixes?: AdditionalFixes;
   /** Security score before fixes */
   scoreBefore?: number;
-  /** Security score after fixes */
+  /** Security score after fixes; a credential left in the source still counts */
   scoreAfter?: number;
   /**
    * Cryptographic key / cert files in source (CRED-KEYFILE / CRED-CERTFILE).
@@ -630,26 +633,30 @@ export async function protect(options: ProtectOptions): Promise<number> {
     }
   }
 
+  // What the run left in the source. The after score and the verification
+  // result are both read from this list and from nothing else, so neither can
+  // report a credential as gone that protect did not take out (#427).
+  const left = leftInSource(results);
+
   // Phase 7: After security score (before score was captured pre-migration)
   let scoreAfter: number | undefined;
   try {
-    // After: credentials migrated (count = failed only), re-check hygiene
-    const afterCredCount = failed;
+    // After: every credential still in the source counts, re-check hygiene
     const afterCredsBySeverity: Record<string, number> = {};
-    for (const r of results) {
-      if (r.error) {
-        const sev = r.credential.severity;
-        afterCredsBySeverity[sev] = (afterCredsBySeverity[sev] || 0) + 1;
-      }
+    for (const r of left) {
+      const sev = r.credential.severity;
+      afterCredsBySeverity[sev] = (afterCredsBySeverity[sev] || 0) + 1;
     }
-    const checksAfter = runScoringChecks(targetDir, afterCredCount);
+    const checksAfter = runScoringChecks(targetDir, left.length);
     scoreAfter = calculateSecurityScore(afterCredsBySeverity, checksAfter).score;
   } catch {
     // Score calculation is best-effort
   }
 
-  // Verification re-scan
-  let verificationPassed = true;
+  // Verification: nothing protect found is left in the source, and the
+  // re-scan, when it runs, finds nothing either. The re-scan is skipped when
+  // nothing was migrated: every credential is then in `left` already.
+  let verificationPassed = left.length === 0;
   if (!options.skipVerify && migrated > 0) {
     if (!isJson) {
       spinner.update('Verifying migration...');
@@ -662,7 +669,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
         const basename = path.basename(m.filePath);
         return !basename.startsWith('.env');
       });
-    verificationPassed = remainingMatches.length === 0;
+    verificationPassed = verificationPassed && remainingMatches.length === 0;
 
     if (!isJson) {
       spinner.stop();
@@ -670,7 +677,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
         process.stdout.write(green(describeMigrationOutcome(migrated, matches.length, credentialTypeCount(await loadCanonicalPatterns())) + '\n\n'));
       } else {
         process.stdout.write(yellow(
-          `Verification: ${remainingMatches.length} credential(s) still detected.\n` +
+          `Verification: ${Math.max(remainingMatches.length, left.length)} credential(s) still detected.\n` +
           'Some credentials may require manual migration.\n\n'
         ));
       }
@@ -802,6 +809,17 @@ export async function protect(options: ProtectOptions): Promise<number> {
   // A credential no store accepted is still in the source: the run did not do
   // what it was asked, with or without --ci (#427).
   return failed > 0 || skipped > 0 ? 1 : 0;
+}
+
+/**
+ * The results whose credential is still in the source after the run: every one
+ * protect did not replace there. That is a store error, a credential no store
+ * accepted, and one that was stored while its value stayed in the file. Only a
+ * replaced credential is out of the source, and a credential is replaced only
+ * after a store accepted it.
+ */
+export function leftInSource(results: MigrationResult[]): MigrationResult[] {
+  return results.filter(r => !r.replaced);
 }
 
 // --- Scanning ---
