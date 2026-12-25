@@ -35,7 +35,7 @@ vi.mock('../../src/util/report-submission.js', () => ({
   isContributeEnabled: vi.fn(async () => false),
   getRegistryUrl: vi.fn(async () => ''),
   submitScanReport: vi.fn(async () => undefined),
-  normalizeGovernanceReport: vi.fn(() => null),
+  isGovernanceReport: vi.fn(() => false),
   recordScanAndMaybePrompt: vi.fn(async () => undefined),
 }));
 

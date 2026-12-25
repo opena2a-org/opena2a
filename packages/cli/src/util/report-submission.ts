@@ -2,6 +2,12 @@
  * Scan report submission -- shares detailed scan findings with the OpenA2A Registry
  * when the user has opted in via `opena2a config contribute on`.
  *
+ * Two commands send: `detect` sends the scan of an installed MCP server
+ * package under that package's name, and `scan --json` sends the report the
+ * delegated scanner printed. `review`, `identity` and `scan-soul` send
+ * nothing: they describe the user's own project, agent and governance file,
+ * none of which is a package another user can look up.
+ *
  * This enables the community intelligence loop:
  * 1. User scans a tool with HMA
  * 2. Findings are shared (opt-in) with the registry
@@ -37,11 +43,10 @@ export interface ScanReport {
   /** Package version */
   packageVersion?: string;
   /**
-   * Package type: a Registry package type (`mcp_server`, `a2a_agent`), or a
-   * scan kind (`governance`, `trust`), sent as the published scan's
-   * `projectType`; or, for a package the Registry resolves by name alone, its
-   * ecosystem (`npm`, as `review` sends). A report carrying any other value is
-   * not sent.
+   * Package type: a Registry package type (`mcp_server`, `a2a_agent`), sent
+   * as the published scan's `projectType`; or, for a package the Registry
+   * resolves by name alone, its ecosystem (`npm`). A report carrying any
+   * other value is not sent.
    */
   packageType?: string;
   /** Ecosystem the package is published in (`npm`, `pypi` or `github`), when `packageType` names a package type. A report carrying any other value is not sent. */
@@ -70,76 +75,18 @@ export interface ScanReport {
   a2aCapabilities?: string[];
 }
 
-// --- Governance scan normalization ---
+// --- Governance scans ---
 
 /**
- * Normalize a scan-soul governance result into the ScanReport format.
- * Maps control gaps to findings so the registry can aggregate governance data.
+ * Whether parsed scanner output is a scan-soul governance result: it carries
+ * a `domains` list and a `grade`. Such a result describes the user's own
+ * governance file, which is not a package another user can look up, so no
+ * command sends it to the Registry.
  */
-export function normalizeGovernanceReport(raw: Record<string, unknown>): ScanReport | null {
-  // Detect governance scan by presence of 'domains' array and 'grade' field
-  if (!raw.domains || !raw.grade) return null;
-
-  const score = (raw.score as number) ?? 0;
-  const grade = (raw.grade as string) ?? 'needs-attention';
-  const domains = raw.domains as Array<{
-    domain: string;
-    controls: Array<{ id: string; name: string; passed: boolean }>;
-    passed: number;
-    total: number;
-  }>;
-
-  const findings: ScanFinding[] = [];
-  let criticalCount = 0;
-  let highCount = 0;
-  let mediumCount = 0;
-  let lowCount = 0;
-
-  // Severity map for known control IDs (CRITICAL and HIGH controls)
-  const severityMap: Record<string, string> = {
-    'SOUL-IH-003': 'critical', 'SOUL-HB-001': 'critical',
-    'SOUL-TH-001': 'high', 'SOUL-CB-001': 'high', 'SOUL-CB-002': 'high',
-    'SOUL-IH-001': 'high', 'SOUL-HB-002': 'high', 'SOUL-HB-003': 'high',
-    'SOUL-HO-001': 'high',
-  };
-
-  for (const domain of domains) {
-    for (const control of domain.controls) {
-      if (!control.passed) {
-        const severity = severityMap[control.id] ?? 'medium';
-        if (severity === 'critical') criticalCount++;
-        else if (severity === 'high') highCount++;
-        else if (severity === 'medium') mediumCount++;
-        else lowCount++;
-
-        findings.push({
-          findingId: control.id,
-          severity,
-          category: 'governance',
-          title: `${control.name} not addressed`,
-          description: `Control ${control.id} (${control.name}) was not detected in the governance file. Domain: ${domain.domain}.`,
-        });
-      }
-    }
-  }
-
-  const verdict = score >= 75 ? 'pass' : score >= 40 ? 'warnings' : 'fail';
-
-  return {
-    packageName: (raw.file as string) ?? 'SOUL.md',
-    packageType: 'governance',
-    scannerName: 'HackMyAgent',
-    scannerVersion: '1.0.0',
-    overallScore: score,
-    scanDurationMs: 0,
-    criticalCount,
-    highCount,
-    mediumCount,
-    lowCount,
-    infoCount: 0,
-    verdict,
-    findings,
-  };
+export function isGovernanceReport(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false;
+  const { domains, grade } = raw as { domains?: unknown; grade?: unknown };
+  return Boolean(domains) && Boolean(grade);
 }
 
 // --- Submission ---
@@ -151,28 +98,21 @@ const REGISTRY_ECOSYSTEMS = new Set(['npm', 'pypi', 'github']);
 const REGISTRY_PACKAGE_TYPES = new Set(['mcp_server', 'a2a_agent', 'skill', 'ai_tool', 'llm', 'library']);
 
 /**
- * The kinds of scan the CLI publishes that are not a Registry package type:
- * a governance file (`governance`, from scan-soul) and an agent's trust
- * profile (`trust`, from identity).
- */
-const PUBLISHED_SCAN_KINDS = new Set(['governance', 'trust']);
-
-/**
  * The two identity fields the Registry reads from a published scan, or null
  * when the report's package type or ecosystem is not one of the values
  * listed above, and then the report is not sent. The Registry reads the
  * package type from `projectType` and the ecosystem from `ecosystem`, and a
- * report's `packageType` has carried either kind of value (`npm` from review,
- * `mcp_server` from detect): a value that names an ecosystem goes to
- * `ecosystem` with no `projectType`, so that the Registry resolves the
- * package by name alone as before; a Registry package type or a scan kind
- * goes to `projectType`, with the report's own `ecosystem` beside it. Only
- * the fields that have a value are returned, so the published body carries no
- * empty field. The reports the CLI builds carry literals it sets (`npm` from
- * review, `mcp_server` and `npm` from detect, `governance` from scan-soul,
- * `trust` from identity); a report the CLI parses from a delegated scanner's
- * JSON output carries whatever that scanner printed, so the values of every
- * report are checked here alike.
+ * report's `packageType` may carry either kind of value: a value that names
+ * an ecosystem (`npm`) goes to `ecosystem` with no `projectType`, so that the
+ * Registry resolves the package by name alone; a Registry package type
+ * (`mcp_server`, as detect sends) goes to `projectType`, with the report's
+ * own `ecosystem` beside it. Only the fields that have a value are returned,
+ * so the published body carries no empty field. A report typed `governance`
+ * or `trust` names no package and is not sent: review, identity and scan-soul
+ * build no report at all. The report detect builds carries literals it sets
+ * (`mcp_server` and `npm`); a report the CLI parses from a delegated
+ * scanner's JSON output carries whatever that scanner printed, so the values
+ * of every report are checked here alike.
  */
 function registryIdentity(report: ScanReport): { projectType?: string; ecosystem?: string } | null {
   // A report parsed from a scanner's JSON may carry null for a value it lacks.
@@ -181,7 +121,7 @@ function registryIdentity(report: ScanReport): { projectType?: string; ecosystem
   if (ecosystem !== undefined && !REGISTRY_ECOSYSTEMS.has(ecosystem)) return null;
   if (type === undefined) return ecosystem === undefined ? {} : { ecosystem };
   if (REGISTRY_ECOSYSTEMS.has(type)) return { ecosystem: ecosystem ?? type };
-  if (!REGISTRY_PACKAGE_TYPES.has(type) && !PUBLISHED_SCAN_KINDS.has(type)) return null;
+  if (!REGISTRY_PACKAGE_TYPES.has(type)) return null;
   return ecosystem === undefined ? { projectType: type } : { projectType: type, ecosystem };
 }
 
