@@ -18,7 +18,7 @@ When users opt in, OpenA2A tools (HackMyAgent, opena2a-cli, Browser Guard) can c
 - **Opt-in only** -- no data is sent unless the user explicitly enables contribution
 - **Summaries only** -- aggregate scan summaries are submitted, never source code or secrets
 - **Batched** -- events are queued locally and flushed in batches to reduce network calls
-- **Consistent** -- all OpenA2A tools use this same client, ensuring uniform data format
+- **One format** -- a batch is sent with the keys in the [contribution format](#contribution-format) table and no others; `submitBatch` copies those keys at the moment of sending and leaves the rest behind
 
 ## Usage
 
@@ -40,7 +40,7 @@ await contribute.scanResult({
   medium: 2,
   low: 1,
   score: 85,
-  verdict: 'WARN',
+  verdict: 'warn',
   durationMs: 1200,
 });
 
@@ -70,9 +70,76 @@ await contribute.flush();
 | `clearQueue(registryUrl?)` | Low-level: clear the local queue; only the events for `registryUrl` when given |
 | `shouldFlush(registryUrl?)` | Check if the events queued for `registryUrl` have reached the flush threshold |
 | `buildBatch(registryUrl?)` | Build a submission batch from the events queued for `registryUrl`; returns `null` when none are queued for it |
-| `submitBatch(batch, registryUrl?, verbose?)` | Submit a batch to the Registry API. Resolves `true` only when the Registry accepted it; a `null` or empty batch makes no request and resolves `false` |
+| `submitBatch(batch, registryUrl?, verbose?)` | Submit a batch to the Registry API; the body is `toWire(batch)`. Resolves `true` only when the Registry accepted it; a `null` or empty batch, or one whose every event `toWire` drops, makes no request and resolves `false` |
+| `toWire(batch)` | The request body for a batch: `{ batch, dropped }`, where `batch` holds only the keys of the [contribution format](#contribution-format) and `dropped` lists the events left out, by index and reason |
+| `CONTRIBUTION_WIRE_KEYS` | Frozen list of every key a batch can hold, by path (`events[].package.name`) |
 | `getContributorToken()` | Get or create the contributor token |
 | `peekContributorToken()` | Get the contributor token without creating it; null if there is none yet |
+
+## Contribution format
+
+A batch is one JSON object sent with `POST` to `/api/v1/contribute` on the Registry. The table lists every key it can hold; `[]` marks a list. A key that is not in the table is not sent: `submitBatch` builds the request body with `toWire(batch)`, which copies only these keys. The same list is exported as `CONTRIBUTION_WIRE_KEYS`, and a test fails when it and this table differ.
+
+| Key | Type | Meaning | Who fills it |
+|-----|------|---------|--------------|
+| `contributorToken` | string | SHA-256 of the hostname, the user name and a random salt kept in `~/.opena2a/contributor-salt`; the same value for every batch from this machine and user | `buildBatch()` |
+| `events` | list of objects | The queued events for one Registry | `buildBatch()` |
+| `submittedAt` | string | ISO 8601 time the batch was built | `buildBatch()` |
+| `events[].type` | string | Kind of event: one of `scan_result`, `scan_ping`, `detection`, `behavior`, `interaction`, `adoption` | The `contribute` helper, or the tool when it builds the event |
+| `events[].tool` | string | Name of the tool that made the event, e.g. `hackmyagent`. Letters, digits and `.` `_` `-` `@` `/` only | The tool |
+| `events[].toolVersion` | string | Version of that tool | The tool |
+| `events[].timestamp` | string | ISO 8601 time the event was made | The `contribute` helper, or the tool when it builds the event |
+| `events[].package` | object | What was scanned | The tool |
+| `events[].package.name` | string | Name of what was scanned, as the tool names it: today a published package name, the name of the scanned folder, the scanned file as given, `_ping`, or `agent-trust`. Letters, digits and `.` `_` `-` `@` `/` only | The tool |
+| `events[].package.version` | string | Version of what was scanned, when the tool found one | The tool |
+| `events[].package.ecosystem` | string | One of `npm`, `pypi`, `github`, `mcp_server`, `a2a_agent`, `skill`, `ai_tool`, `llm`, `library`, `governance`, `trust`. The Registry keeps an event for `npm`, `pypi` or `github` | The tool |
+| `events[].scanSummary` | object | Counts and outcome of one scan; no finding text | The tool |
+| `events[].scanSummary.totalChecks` | number | Number of checks the scan ran, from a measured record; left out when the tool has none | The tool |
+| `events[].scanSummary.passed` | number | Number of checks that passed | The tool |
+| `events[].scanSummary.critical` | number | Number of failed checks of critical severity | The tool |
+| `events[].scanSummary.high` | number | Number of failed checks of high severity | The tool |
+| `events[].scanSummary.medium` | number | Number of failed checks of medium severity | The tool |
+| `events[].scanSummary.low` | number | Number of failed checks of low severity | The tool |
+| `events[].scanSummary.score` | number | Score the scan reported | The tool |
+| `events[].scanSummary.verdict` | string | Outcome the scan reported: one of `pass`, `warn`, `warnings`, `warning`, `fail`, `safe`, `blocked` | The tool |
+| `events[].scanSummary.durationMs` | number | How long the scan took, in milliseconds | The tool |
+| `events[].scanSummary.exitCode` | number | Exit code the run returned | The tool |
+| `events[].scanSummary.rawScore` | number | Score before it was clamped | The tool |
+| `events[].scanSummary.scoreClamped` | boolean | Whether the clamp changed the score | The tool |
+| `events[].scanSummary.suppressed` | list of objects | Checks the scan suppressed, one row per check | The tool |
+| `events[].scanSummary.suppressed[].checkId` | string | Id of the check, e.g. `CONFIG-004`. Letters, digits and `.` `_` `-` `@` `/` only | The tool |
+| `events[].scanSummary.suppressed[].name` | string | Name of the check | The tool |
+| `events[].scanSummary.suppressed[].category` | string | Category of the check | The tool |
+| `events[].scanSummary.suppressed[].severity` | string | Severity of the check: one of `critical`, `high`, `medium`, `low`, `info` | The tool |
+| `events[].scanSummary.suppressed[].count` | number | How many times the check matched | The tool |
+| `events[].scanSummary.suppressed[].suppressedBy` | string | What set the check aside, e.g. `.hmaignore` | The tool |
+| `events[].scanSummary.outOfScope` | list of objects | Checks the scan left out of scope, one row per check | The tool |
+| `events[].scanSummary.outOfScope[].checkId` | string | Id of the check, e.g. `CONFIG-004`. Letters, digits and `.` `_` `-` `@` `/` only | The tool |
+| `events[].scanSummary.outOfScope[].name` | string | Name of the check | The tool |
+| `events[].scanSummary.outOfScope[].category` | string | Category of the check | The tool |
+| `events[].scanSummary.outOfScope[].severity` | string | Severity of the check: one of `critical`, `high`, `medium`, `low`, `info` | The tool |
+| `events[].scanSummary.outOfScope[].count` | number | How many times the check matched | The tool |
+| `events[].scanSummary.outOfScope[].suppressedBy` | string | What set the check aside, e.g. `.hmaignore` | The tool |
+| `events[].detectionSummary` | object | Counts from one detection run | The tool |
+| `events[].detectionSummary.agentsFound` | number | Number of agents found | The tool |
+| `events[].detectionSummary.mcpServersFound` | number | Number of MCP servers found | The tool |
+| `events[].detectionSummary.frameworkTypes` | list of strings | Names of the frameworks found | The tool |
+| `events[].behaviorSummary` | object | Counts from runtime monitoring | The tool |
+| `events[].behaviorSummary.interactions` | number | Number of interactions seen | The tool |
+| `events[].behaviorSummary.successRate` | number | Share of interactions that succeeded | The tool |
+| `events[].behaviorSummary.anomalies` | number | Number of anomalies seen | The tool |
+| `events[].behaviorSummary.protocols` | list of strings | Names of the protocols seen | The tool |
+| `events[].adoptionSummary` | object | Adoption facts | The tool |
+| `events[].adoptionSummary.backendType` | string | Kind of secret backend in use | The tool |
+
+`toWire` leaves a whole event out of the batch, and returns it in `dropped` with the key at fault, when:
+
+- `type`, `scanSummary.verdict`, `package.ecosystem` or a row's `severity` holds a value other than those listed above (exported as `CONTRIBUTION_TYPES`, `CONTRIBUTION_VERDICTS`, `CONTRIBUTION_ECOSYSTEMS`, `CONTRIBUTION_SEVERITIES`);
+- `tool`, `package.name` or a row's `checkId` has a character outside letters, digits, `.`, `_`, `-`, `@`, `/`.
+
+A value of another type than the table gives for its key is not copied. When every event of a batch is left out, no request is made.
+
+To see what is sent, set `OPENA2A_CONTRIBUTE_DEBUG=print`: the exact request body is written to stderr, on one line starting with `[opena2a:contribute]`, before the request is made.
 
 ## Part of OpenA2A
 

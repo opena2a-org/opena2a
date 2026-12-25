@@ -14,6 +14,10 @@ export interface SuppressionRow {
 /**
  * Universal contribution event -- works for all OpenA2A tools:
  * HMA, ai-trust, detect, ARP, BrowserGuard, Secretless.
+ *
+ * These types and `CONTRIBUTION_WIRE_KEYS` in `wire.ts` are one format: a
+ * key added, renamed or removed here changes there too, and in the README
+ * table. `submitBatch` sends only the keys in that list.
  */
 export interface ContributionEvent {
   type: 'scan_result' | 'scan_ping' | 'detection' | 'behavior' | 'interaction' | 'adoption';
