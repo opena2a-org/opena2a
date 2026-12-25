@@ -49,7 +49,7 @@
 import * as crypto from 'node:crypto';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa';
 import { createRequire } from 'node:module';
-import { firstDuplicateMember } from './strict-parse.js';
+import { firstDuplicateMember, topLevelMemberSpan } from './strict-parse.js';
 
 // `canonicalize` (RFC 8785) is a CommonJS module whose .d.ts declares an ESM
 // default export; under Node16 ESM resolution that default is not callable at
@@ -111,7 +111,11 @@ export interface Atx {
    * for JCS to re-canonicalize (§1.3a.2 rule 5).
    */
   declaredPurpose?: unknown;
-  /** Observed-behavior summary. Covered by the v1.1 signature. */
+  /**
+   * Observed-behavior summary. Covered by the v1.1 signature. When present on a
+   * v1.1 credential it must hold exactly these three members in the forms of
+   * atx-spec §1.3a.2 rule 1; anything else is `SIGNATURE_INVALID`.
+   */
   behavioralProfile?: { checksum?: string; generatedAt?: string; observationDays?: number } | null;
   scanSummary?: { oasbLevel?: string; [k: string]: unknown };
   /** Optional, optional-to-ignore jurisdiction claim (AAP §9). */
@@ -280,7 +284,20 @@ export class LocalAtxVerifier implements AtxVerifier {
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return reject('MALFORMED', 'credential is not a JSON object');
     }
-    return this.verify(parsed as Atx);
+    const result = this.verify(parsed as Atx);
+    // The integer form of observationDays is a property of the credential's text
+    // (atx-spec §1.3a.2 rule 1): JSON.parse returns 14 for `14.0` and `1.4e1`
+    // too, so verify() cannot tell them apart. signedCapabilities is true iff v1.1.
+    if (result.valid && result.context?.signedCapabilities) {
+      const days = observationDaysText(text);
+      if (days !== null && !/^-?[0-9]+$/.test(days)) {
+        return reject(
+          'SIGNATURE_INVALID',
+          'behavioralProfile.observationDays must be written with no fraction or exponent part',
+        );
+      }
+    }
+    return result;
   }
 
   verify(atx: Atx): AtxVerificationResult {
@@ -376,12 +393,17 @@ export class LocalAtxVerifier implements AtxVerifier {
     // Step 5: signature verification (Ed25519 and ML-DSA-65 entries; an entry for
     // any other algorithm is skipped, see the module comment).
     // A v1.1 TBS that fails to canonicalize is a malformed credential, not a
-    // verifier error: reject closed rather than throwing.
+    // verifier error: reject closed rather than throwing. A behavioralProfile the
+    // TBS cannot represent is a signature failure instead, because no signature
+    // covers it (atx-spec §1.3a.2 rule 1).
     let payload: Buffer;
     if (isV11) {
       try {
         payload = canonicalPayloadV11(atx);
       } catch (err) {
+        if (err instanceof BehavioralProfileFormError) {
+          return reject('SIGNATURE_INVALID', err.message);
+        }
         return reject('MALFORMED', `v1.1 canonicalization failed: ${(err as Error).message}`);
       }
     } else {
@@ -606,6 +628,9 @@ export function canonicalPayload(atx: Atx): Buffer {
  * always-full scanSummary, %.6f string trustScore, root-first issuerChain) and
  * the canonicalizer match the Go and Python conformance verifiers exactly;
  * byte agreement is pinned by atx-conformance/jcs-vectors.
+ *
+ * @throws if `behavioralProfile` is present and not well formed (§1.3a.2 rule 1),
+ *     or if a timestamp is invalid.
  */
 export function canonicalPayloadV11(atx: Atx): Buffer {
   const scan = (atx.scanSummary ?? {}) as Record<string, unknown>;
@@ -664,18 +689,92 @@ function declaredPurposeTbsMember(dp: unknown): { declaredPurpose?: unknown } {
   return { declaredPurpose: dp };
 }
 
-/** behavioralProfile -> null when absent, else the canonical three-field object. */
+/** A present behavioralProfile that the v1.1 TBS cannot represent. */
+class BehavioralProfileFormError extends Error {}
+
+const BEHAVIORAL_PROFILE_MEMBERS = ['checksum', 'generatedAt', 'observationDays'];
+
+/**
+ * behavioralProfile -> null when absent, else the canonical three-field object.
+ *
+ * A present profile that is not well formed (atx-spec §1.3a.2 rule 1) throws.
+ * Writing an unreadable member as a zero value, or dropping a member outside the
+ * three, would rebuild bytes the issuer may have signed for another profile, so
+ * the presented one would ride that signature. Value constraints that bind only
+ * the issuer (the `sha256:` prefix, a non-negative observationDays) are not tested.
+ */
 function projectBehavioralProfile(
-  bp: Atx['behavioralProfile'],
+  bp: unknown,
 ): null | { checksum: string; generatedAt: string; observationDays: number } {
   if (bp === null || bp === undefined) {
     return null;
   }
-  return {
-    checksum: asString(bp.checksum),
-    generatedAt: bp.generatedAt ? normalizeRfc3339(bp.generatedAt) : '',
-    observationDays: asInt(bp.observationDays),
-  };
+  if (typeof bp !== 'object' || Array.isArray(bp)) {
+    throw new BehavioralProfileFormError('behavioralProfile must be an object');
+  }
+  const names = Object.keys(bp);
+  if (
+    names.length !== BEHAVIORAL_PROFILE_MEMBERS.length ||
+    !BEHAVIORAL_PROFILE_MEMBERS.every((name) => names.includes(name))
+  ) {
+    throw new BehavioralProfileFormError(
+      `behavioralProfile must have exactly the members ${BEHAVIORAL_PROFILE_MEMBERS.join(', ')}`,
+    );
+  }
+  const { checksum, generatedAt, observationDays } = bp as Record<string, unknown>;
+  if (typeof checksum !== 'string') {
+    throw new BehavioralProfileFormError('behavioralProfile.checksum must be a string');
+  }
+  const generatedAtUtc = typeof generatedAt === 'string' ? dateTimeToUtcSeconds(generatedAt) : null;
+  if (generatedAtUtc === null) {
+    throw new BehavioralProfileFormError(
+      'behavioralProfile.generatedAt must be an RFC 3339 date-time string',
+    );
+  }
+  if (typeof observationDays !== 'number' || !Number.isSafeInteger(observationDays)) {
+    throw new BehavioralProfileFormError(
+      'behavioralProfile.observationDays must be an integer of magnitude at most 9007199254740991',
+    );
+  }
+  return { checksum, generatedAt: generatedAtUtc, observationDays };
+}
+
+/** The date-time form of atx-spec §1.3a.2 rule 1; the day is checked against the calendar after. */
+const DATE_TIME_FORM =
+  /^([0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9])(?:\.[0-9]+)?(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))$/;
+
+/**
+ * The instant `s` names as "YYYY-MM-DDTHH:MM:SSZ", fractional seconds dropped, or
+ * null when `s` is not in the date-time form or its instant is outside the years
+ * 0000 to 9999 in UTC. Unlike {@link normalizeRfc3339} it does not accept the
+ * other strings `Date` can read.
+ */
+function dateTimeToUtcSeconds(s: string): string | null {
+  const m = DATE_TIME_FORM.exec(s);
+  if (m === null) return null;
+  const [, local, sign, offsetHours, offsetMinutes] = m;
+  const localMs = Date.parse(`${local}Z`);
+  // Date rolls a day the month does not have over into the next month.
+  if (Number.isNaN(localMs) || new Date(localMs).toISOString().slice(0, 19) !== local) return null;
+  const offsetMs =
+    sign === undefined
+      ? 0
+      : (sign === '-' ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes)) * 60_000;
+  const utc = new Date(localMs - offsetMs).toISOString();
+  // toISOString writes a year outside 0000-9999 with a sign and six digits.
+  return /^[0-9]{4}-/.test(utc) ? `${utc.slice(0, 19)}Z` : null;
+}
+
+/**
+ * behavioralProfile.observationDays as the credential's JSON text writes it, or
+ * null when the credential has none. The text must have passed the strict parse.
+ */
+function observationDaysText(credentialJson: string): string | null {
+  const profile = topLevelMemberSpan(credentialJson, 'behavioralProfile');
+  if (profile === null) return null;
+  const profileJson = credentialJson.slice(profile.start, profile.end);
+  const days = topLevelMemberSpan(profileJson, 'observationDays');
+  return days === null ? null : profileJson.slice(days.start, days.end);
 }
 
 function asString(v: unknown): string {

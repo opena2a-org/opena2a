@@ -4,14 +4,14 @@ All notable changes to `@opena2a/atx-verify` are documented here.
 
 ## [0.5.0] - Unreleased
 
-A minor bump, not a patch: under each of the three changes in behaviour below,
+A minor bump, not a patch: under each of the four changes in behaviour below,
 some credentials that used to verify now reject. Those rejections are the fix.
 
 Published `0.4.0` predates three commits already on `main` that touch this
 package. One (#292) changes the published package; the other two (#325, #329)
 change only the repository's tests and CI. Upgrading from the published package
-therefore picks up three changes in behaviour together: ML-DSA-65 verification
-and the two `issuerChain` rules below.
+therefore picks up four changes in behaviour together: ML-DSA-65 verification,
+the two `issuerChain` rules and the `behavioralProfile` rule below.
 
 **Conformance: 23 of 23, where `0.3.0` and `0.4.0` produce 21 of 23.** Those
 versions accept two atx-conformance fixtures that are pinned REJECT
@@ -61,6 +61,23 @@ should upgrade to `0.5.0`.
   chain counts as absent. `0.4.0` accepted such a v1.0 credential. On v1.1 it
   accepted a string chain or a chain with a non-string entry, and threw a
   `TypeError` for an object, number or boolean chain.
+
+- **A v1.1 `behavioralProfile` that is present but not well formed now rejects
+  as `SIGNATURE_INVALID`** (#540, atx-spec core.md §1.3a.2 rule 1). It must be an
+  object of exactly `checksum` (a string), `generatedAt` (an RFC 3339 date-time
+  with upper-case `T` and `Z`) and `observationDays` (an integer of magnitude at
+  most 9007199254740991). `0.4.0` read a member outside its type as `""` or `0`
+  and ignored any other member, so a credential signed over `observationDays: 0`
+  verified with `"observationDays": "many"`, and an added member rode any
+  credential unsigned. A `generatedAt` that is not a date was `MALFORMED` and is
+  now `SIGNATURE_INVALID` too. An absent or `null` profile is unchanged, as are the
+  signed bytes of a well-formed one, and v1.0, whose signature does not cover the
+  profile.
+
+  `verifyCredential` also rejects an `observationDays` written with a fraction or
+  exponent part, such as `14.0`. `verify` takes a parsed object, where `14.0` is
+  already `14`, so it cannot. `canonicalPayloadV11` throws on a profile that is not
+  well formed instead of returning bytes for another one.
 
 - **The vendored conformance suite is pinned by CI at an explicit ref and
   byte-compared in both directions** (`3c6ea102`, #325). The vendored set
