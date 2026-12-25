@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { runInNewContext } from 'node:vm';
+import { FINDING_CATALOG } from '../../src/shield/findings.js';
+import type { ClassifiedFinding } from '../../src/shield/findings.js';
 import { generateShieldHtmlReport } from '../../src/shield/report-html.js';
 import type { WeeklyReport, ReportNarrative } from '../../src/shield/types.js';
 
@@ -133,6 +136,42 @@ function parseEmbeddedData(html: string): { report: WeeklyReport; narrative: Rep
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'");
   return JSON.parse(jsonStr);
+}
+
+const TABS = ['overview', 'findings', 'agents', 'violations', 'protection', 'timeline'];
+
+/** Run the report's own script against a stub DOM, open every tab, return the markup of each. */
+function renderTabs(html: string): Record<string, string> {
+  const script = html.slice(html.lastIndexOf('<script>') + '<script>'.length, html.lastIndexOf('</script>'));
+  const payload = html.slice(html.indexOf('>', html.indexOf('<script id="report-data"')) + 1, html.indexOf('</script>'));
+  const nodes = new Map<string, any>();
+  let onNav: ((e: any) => void) | undefined;
+  const node = (id: string) => {
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        innerHTML: '',
+        addEventListener: (_type: string, fn: (e: any) => void) => { if (id === 'main-nav') onNav = fn; },
+      });
+    }
+    return nodes.get(id);
+  };
+  const document = {
+    getElementById: (id: string) => (id === 'report-data' ? { textContent: payload } : node(id)),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    createElement: () => {
+      let text = '';
+      return {
+        set textContent(v: string) { text = v; },
+        get innerHTML() { return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); },
+      };
+    },
+  };
+  // The evaluated string is the report our own generator just produced.
+  runInNewContext(script, { document, window: {} });
+  if (!onNav) throw new Error('the Shield report script did not register its nav listener');
+  for (const page of TABS) onNav({ target: { closest: () => ({ dataset: { page } }) } });
+  return Object.fromEntries(TABS.map(page => [page, node(`page-${page}`).innerHTML]));
 }
 
 describe('generateShieldHtmlReport', () => {
@@ -354,6 +393,34 @@ describe('generateShieldHtmlReport', () => {
     const html = generateShieldHtmlReport(sampleReport());
     expect(html).toContain('@media');
     expect(html).toContain('max-width:768px');
+  });
+
+  it('scrolls every table inside its own container, so none widens the page', () => {
+    const findings: ClassifiedFinding[] = Object.values(FINDING_CATALOG).map(finding => ({
+      finding, count: 1, firstSeen: '2026-02-22T14:00:00.000Z', lastSeen: '2026-03-01T10:00:00.000Z', examples: [],
+    }));
+    const html = generateShieldHtmlReport(sampleReport(), null, findings);
+    expect(html).toMatch(/^\.table-scroll\{overflow-x:auto\}$/m);
+
+    const tabs = renderTabs(html);
+    for (const tab of ['overview', 'findings', 'agents', 'violations', 'timeline']) {
+      const tables = tabs[tab].match(/<table\b/g) ?? [];
+      const wrapped = tabs[tab].match(/<div class="table-scroll"><table\b(?:(?!<\/table>).)*<\/table><\/div>/gs) ?? [];
+      expect(tables.length, `${tab}: tables`).toBe(1);
+      expect(wrapped.length, `${tab}: tables in a scroll container`).toBe(1);
+    }
+    for (const tab of TABS) {
+      const opened = tabs[tab].match(/<div\b/g) ?? [];
+      const closed = tabs[tab].match(/<\/div>/g) ?? [];
+      expect(closed.length, `${tab}: closing div tags`).toBe(opened.length);
+    }
+  });
+
+  it('puts the detail of a score factor on its own line on a narrow screen', () => {
+    const html = generateShieldHtmlReport(sampleReport());
+    const narrow = html.slice(html.indexOf('@media(max-width:768px){'), html.indexOf('</style>'));
+    expect(narrow).toContain('.factor-row{flex-wrap:wrap}');
+    expect(narrow).toContain('.factor-detail{width:100%}');
   });
 
   it('handles high score (90+) report', () => {
