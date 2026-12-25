@@ -29,7 +29,8 @@ across Go == Python == TS is pinned by `atx-conformance/jcs-vectors`.
 `verify(atx)` runs steps 2-6 on an already-parsed object. Prefer
 `verifyCredential` whenever you hold the wire form: `JSON.parse` is last-wins
 on duplicate members, so a parsed object cannot carry the evidence step 1
-rejects on.
+rejects on. The same holds for a v1.1 `behavioralProfile.observationDays` written
+as `14.0`, which is `14` once parsed: only `verifyCredential` rejects it.
 
 Trust anchors (trusted issuers, public keys, CRL, clock) are **injected** — the
 library does no I/O. A consumer wires the live anchors, including the ML-DSA-65
@@ -48,7 +49,9 @@ public keys, via the `AtxVerifier` seam.
   absent, `null`, and empty-object purposes are omitted from the TBS per
   §1.3a.2 rule 5, so an appended purpose value carrying any data breaks the
   signature instead of riding it — only the data-free `null`/`{}` forms
-  canonicalize away as absent).
+  canonicalize away as absent). A present `behavioralProfile` must be an object of
+  exactly `checksum`, `generatedAt` and `observationDays` in the forms of §1.3a.2
+  rule 1; any other is `SIGNATURE_INVALID`, and `canonicalPayloadV11` throws on it.
 
 The verified context exposes `signedCapabilities` (true iff v1.1) so callers can
 gate capability-based authorization on whether those fields are signed.
