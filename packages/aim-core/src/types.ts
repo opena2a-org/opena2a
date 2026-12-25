@@ -40,10 +40,48 @@ export interface AuditEvent {
   result: 'allowed' | 'denied' | 'error';
   /** Optional metadata */
   metadata?: Record<string, unknown>;
+  /** Position in the chain, counted from 1. Absent on lines written before the chain began */
+  seq?: number;
+  /** SHA-256 (hex) of the bytes of the previous line; 64 zeros on the first line of a log */
+  prevHash?: string;
+  /** Ed25519 signature (base64) by the agent key over the line without `sig`. Absent on lines written before the agent had a key */
+  sig?: string;
 }
 
-/** Input for logging an event (timestamp is added automatically) */
-export type AuditEventInput = Omit<AuditEvent, 'timestamp'>;
+/** Input for logging an event (timestamp and the chain fields are added automatically) */
+export type AuditEventInput = Omit<AuditEvent, 'timestamp' | 'seq' | 'prevHash' | 'sig'>;
+
+/** The first line that fails in verifyAuditLog() */
+export interface AuditVerifyFailure {
+  /** Name of the file the line is in (audit.jsonl or a rotated file) */
+  file: string;
+  /** Position of the line in that file, counted from 1 */
+  line: number;
+  /** The `seq` the line carries, when it has a usable one */
+  seq?: number;
+  /** What did not match */
+  reason: string;
+}
+
+/** Result of verifyAuditLog() */
+export interface AuditVerifyResult {
+  /** true when no line failed */
+  ok: boolean;
+  /** The first line that failed; absent when ok is true */
+  failure?: AuditVerifyFailure;
+  /** Lines read, the failing one included */
+  lines: number;
+  /** Chained lines whose `sig` matched the agent key */
+  signed: number;
+  /** Chained lines without `sig`, accepted as written before the agent had a key: no signed line comes before them and none is dated after the key was created */
+  unsigned: number;
+  /** Lines without `seq` and `prevHash`: written before the chain began */
+  beforeChain: number;
+  /** true when the first chained line continues from a file that is gone, so the log was checked from that line on */
+  predecessorMissing: boolean;
+  /** The counts above in words */
+  notes: string[];
+}
 
 /** Options for reading audit events */
 export interface AuditReadOptions {
