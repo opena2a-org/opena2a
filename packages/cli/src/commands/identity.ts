@@ -134,8 +134,9 @@ const USAGE = [
   'tag, mcp, activity, suspend, reactivate and revoke act on the agent',
   'connected to the AIM server. Log in first with opena2a login.',
   '',
-  'With OPENA2A_INTERNAL_API_KEY set, every request these commands send to',
-  'the AIM server carries that key in the X-API-Key header, beside the login.',
+  'With OPENA2A_INTERNAL_API_KEY set, each request a command above sends to the',
+  'AIM server it acts on carries that key in the X-API-Key header, beside the',
+  'login. The request that renews an expired login does not carry it.',
   '',
 ].join('\n');
 
@@ -143,9 +144,11 @@ export async function identity(options: IdentityOptions): Promise<number> {
   try {
     return await runIdentity(options);
   } catch (err) {
-    // A subcommand that sends to an AIM server reads OPENA2A_INTERNAL_API_KEY
-    // before its first request. A value that cannot be a header is refused
-    // there: nothing is sent, and the message names the variable only.
+    // OPENA2A_INTERNAL_API_KEY is read before the first request to an AIM
+    // server: before the renewal of an expired login, which any subcommand
+    // sends first, and before a subcommand's own requests. A value that
+    // cannot be a header is refused there: nothing is sent, and the message
+    // names the variable only.
     if (!(err instanceof UnusableEnvApiKeyError)) throw err;
     process.stderr.write(`${err.message}\n`);
     return 1;
@@ -158,7 +161,8 @@ async function runIdentity(options: IdentityOptions): Promise<number> {
     options.format = 'json';
   }
 
-  // Auto-refresh expired OAuth tokens before dispatching subcommands
+  // Auto-refresh expired OAuth tokens before dispatching subcommands. The
+  // refresh never carries the key in OPENA2A_INTERNAL_API_KEY.
   await refreshExpiredLogin();
 
   // Resolve --server URL when provided

@@ -41,7 +41,9 @@ export class UnusableEnvApiKeyError extends Error {
  * The AIM API key in OPENA2A_INTERNAL_API_KEY, without the whitespace around
  * it. Undefined when the variable is unset or blank. A value that is not
  * printable ASCII without spaces throws UnusableEnvApiKeyError: it could not
- * be sent as a header value, so it is refused here, before any request.
+ * be sent as a header value, so it is refused here. Everything in this file
+ * that leads to a request calls this first: `authFor` before a command's own
+ * requests, `refreshExpiredLogin` before the renewal of an expired login.
  */
 export function envApiKey(): string | undefined {
   const value = process.env[AIM_API_KEY_ENV]?.trim();
@@ -118,6 +120,12 @@ export function storedServerUrl(): string | undefined {
  * it. If the access token is still valid, this is a no-op. If refresh
  * succeeds, the new tokens are saved to ~/.opena2a/auth.json.
  * Returns true if the login is now valid (was valid or refreshed), false otherwise.
+ *
+ * The refresh request carries the refresh token alone. The key in
+ * OPENA2A_INTERNAL_API_KEY is never sent with it: the server that issued the
+ * login need not be the one the command acts on, and the key goes only there.
+ * The variable is still read before the request, so a value that cannot be a
+ * header throws UnusableEnvApiKeyError and nothing is sent.
  */
 export async function refreshExpiredLogin(): Promise<boolean> {
   const auth = loadAuth();
@@ -129,7 +137,12 @@ export async function refreshExpiredLogin(): Promise<boolean> {
   // Token expired -- attempt refresh if we have a refresh token
   if (!auth.refreshToken) return false;
 
+  // This is the first request an identity command sends. An unusable value in
+  // the variable is refused before it, outside the catch below.
+  envApiKey();
+
   try {
+    // No requestKey: the refresh carries the refresh token and nothing else.
     const client = new AimClient(auth.serverUrl);
     const refreshed = await client.refreshAccessToken(auth.refreshToken);
     // Save the new credentials

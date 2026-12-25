@@ -9,12 +9,15 @@ import type { AddressInfo } from 'node:net';
 // sends to an AIM server sends that key in X-API-Key, the header the server
 // reads an API key from, beside the login token when one is stored. One case
 // per command asserts that exact header on every request the command makes.
+// The one request that never carries the key is the renewal of an expired
+// login, which any subcommand sends first, to the server that issued the
+// login: its cases are at the end.
 //
 // Credentials come from these mocks and from the variable only: the test
 // never reads or writes a real auth file, server config, keychain entry or
 // identity, and MCP configuration is read from a temporary home and project.
 
-interface StoredLogin { serverUrl: string; accessToken: string; expiresAt: string }
+interface StoredLogin { serverUrl: string; accessToken: string; expiresAt: string; refreshToken?: string }
 interface StoredConnection { serverUrl: string; agentId: string; accessToken?: string; apiKey?: string; registeredAt: string }
 
 const state = vi.hoisted(() => ({
@@ -22,13 +25,16 @@ const state = vi.hoisted(() => ({
   serverConfig: null as null | StoredConnection,
   /** What create and connect handed to saveServerConfig; nothing is written. */
   saved: [] as StoredConnection[],
+  /** What a renewed login handed to saveAuth; nothing is written. */
+  savedLogins: [] as StoredLogin[],
   dataDir: '',
 }));
 
 vi.mock('../../src/util/auth.js', () => ({
   loadAuth: () => state.auth,
-  saveAuth: () => {
-    throw new Error('saveAuth must not run in this test');
+  saveAuth: (login: StoredLogin) => {
+    state.savedLogins.push(login);
+    state.auth = login;
   },
   isAuthValid: (c: { expiresAt: string }) => Date.now() < new Date(c.expiresAt).getTime() - 60_000,
 }));
@@ -61,7 +67,7 @@ import { identity } from '../../src/commands/identity.js';
 import { envApiKey, AIM_API_KEY_ENV, UnusableEnvApiKeyError } from '../../src/util/identity-auth-lookup.js';
 
 type IdentityOptions = Parameters<typeof identity>[0];
-interface RecordedRequest { method: string; path: string; headers: IncomingHttpHeaders }
+interface RecordedRequest { method: string; path: string; headers: IncomingHttpHeaders; body: string }
 interface FakeAim {
   url: string;
   requests: RecordedRequest[];
@@ -74,12 +80,17 @@ async function startFakeAim(): Promise<FakeAim> {
   const server: Server = createServer((req, res) => {
     const method = req.method ?? '';
     const reqPath = (req.url ?? '').split('?')[0];
-    requests.push({ method, path: reqPath, headers: req.headers });
-    req.resume();
+    const recorded: RecordedRequest = { method, path: reqPath, headers: req.headers, body: '' };
+    requests.push(recorded);
+    req.setEncoding('utf8');
+    req.on('data', (chunk: string) => {
+      recorded.body += chunk;
+    });
     res.setHeader('Content-Type', 'application/json');
     const agent = { id: 'agent-1', name: 'probe-agent', status: 'active', trustScore: 50 };
     const answers: Record<string, unknown> = {
       'GET /health': { status: 'ok' },
+      'POST /api/v1/auth/refresh': { accessToken: RENEWED_TOKEN, refreshToken: 'FAKE-next-refresh-token', expiresIn: 3600 },
       'GET /api/v1/agents': { agents: [agent], total: 1 },
       'POST /api/v1/agents': { id: 'agent-new', name: 'probe-agent', status: 'pending', trustScore: 0 },
       'POST /api/v1/public/agents/register': { agentId: 'agent-public', name: 'probe-agent', status: 'pending', trustScore: 0 },
@@ -125,7 +136,10 @@ const ENV_KEY = 'FAKE-key-from-the-environment';
 const TYPED_KEY = 'FAKE-key-typed-with-the-flag';
 const STORED_KEY = 'FAKE-key-stored-with-the-connection';
 const LOGIN_TOKEN = 'FAKE-login-token';
+const REFRESH_TOKEN = 'FAKE-refresh-token';
+const RENEWED_TOKEN = 'FAKE-renewed-login-token';
 const LATER = new Date(Date.now() + 3_600_000).toISOString();
+const EARLIER = new Date(Date.now() - 3_600_000).toISOString();
 
 /** When true, the AIM stub answers 401 to every route but the health probe. */
 let refuseSignIn = false;
@@ -153,6 +167,21 @@ function logIn(serverUrl: string = target().url): void {
   state.auth = { serverUrl, accessToken: LOGIN_TOKEN, expiresAt: LATER };
 }
 
+/** A login that expired an hour ago, with the refresh token that renews it. */
+function expiredLogin(serverUrl: string = target().url): void {
+  state.auth = { serverUrl, accessToken: LOGIN_TOKEN, expiresAt: EARLIER, refreshToken: REFRESH_TOKEN };
+}
+
+/** The renewal of an expired login: the refresh token in the body, and no credential header at all. */
+function expectRenewalWithoutKey(r: RecordedRequest | undefined): void {
+  expect(r && `${r.method} ${r.path}`).toBe('POST /api/v1/auth/refresh');
+  expect(JSON.parse(r?.body ?? '')).toEqual({ refreshToken: REFRESH_TOKEN });
+  expect(r?.headers['x-api-key'], 'refresh x-api-key').toBeUndefined();
+  expect(r?.headers['x-aim-api-key'], 'refresh x-aim-api-key').toBeUndefined();
+  expect(r?.headers.authorization, 'refresh authorization').toBeUndefined();
+  expect(JSON.stringify(r)).not.toContain(ENV_KEY);
+}
+
 /**
  * Every request the command made carries the environment key in X-API-Key,
  * and exactly `bearer` (or no Authorization header) and exactly `aimApiKey`
@@ -174,6 +203,7 @@ beforeEach(async () => {
   state.auth = null;
   state.serverConfig = null;
   state.saved = [];
+  state.savedLogins = [];
   refuseSignIn = false;
   stdout = '';
   stderr = '';
@@ -528,6 +558,134 @@ describe('a value that cannot be a header value is refused before anything is se
     expect(stderr).not.toContain(AIM_API_KEY_ENV);
     expect(sent()).toEqual([]);
   });
+
+  // An expired login is renewed before any subcommand runs. That renewal is a
+  // request to an AIM server too, and the first one: the value is refused
+  // before it, so the login is neither renewed nor saved.
+  for (const value of UNUSABLE) {
+    it.each(SENDING)(`with an expired login to renew and the variable set to ${JSON.stringify(value)}, identity $command exits 1 and sends nothing, the renewal included`, async (c) => {
+      process.env[AIM_API_KEY_ENV] = value;
+      expiredLogin();
+      connectAgent();
+
+      expect(await identity(c.options())).toBe(1);
+
+      expect(sent()).toEqual([]);
+      expect(state.savedLogins).toEqual([]);
+      expect(stderr).toContain(`${AIM_API_KEY_ENV} cannot be sent`);
+      expect(stderr + stdout).not.toContain(value);
+      expect(stderr + stdout).not.toContain('X-Injected');
+    });
+  }
+
+  it('with an expired login to renew at another server, the value is refused before that renewal too', async () => {
+    process.env[AIM_API_KEY_ENV] = UNUSABLE[0];
+    expiredLogin(other?.url);
+    connectAgent();
+
+    expect(await identity({ subcommand: 'suspend', json: true })).toBe(1);
+
+    expect(sent()).toEqual([]);
+    expect(other?.requests).toEqual([]);
+    expect(state.savedLogins).toEqual([]);
+    expect(stderr).toContain(`${AIM_API_KEY_ENV} cannot be sent`);
+  });
+
+  it('a subcommand that sends to no server is refused as well when it would renew an expired login', async () => {
+    process.env[AIM_API_KEY_ENV] = UNUSABLE[0];
+    expiredLogin();
+
+    expect(await identity({ subcommand: 'disconnect', json: true })).toBe(1);
+
+    expect(sent()).toEqual([]);
+    expect(state.savedLogins).toEqual([]);
+    expect(stderr).toContain(`${AIM_API_KEY_ENV} cannot be sent`);
+  });
+
+  it('an expired login without a refresh token sends no renewal, so a subcommand that sends to no server still does not read the variable', async () => {
+    process.env[AIM_API_KEY_ENV] = UNUSABLE[0];
+    state.auth = { serverUrl: target().url, accessToken: LOGIN_TOKEN, expiresAt: EARLIER };
+
+    expect(await identity({ subcommand: 'disconnect', json: true })).toBe(0);
+
+    expect(stderr).not.toContain(AIM_API_KEY_ENV);
+    expect(sent()).toEqual([]);
+  });
+});
+
+describe('an expired login is renewed first, without the key, and the command\'s own requests carry the key', () => {
+  it.each(COMMANDS)('identity $command', async (c) => {
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    expiredLogin();
+    if (c.connected !== false) connectAgent();
+
+    const code = await identity(c.options());
+
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    // The renewal comes first and carries the refresh token alone.
+    const [renewal, ...own] = target().requests;
+    expectRenewalWithoutKey(renewal);
+    expect(state.savedLogins.map((l) => l.accessToken)).toEqual([RENEWED_TOKEN]);
+    // Every request of the command itself carries the key, beside the renewed login.
+    expect(own.map((r) => `${r.method} ${r.path}`)).toEqual(c.requests);
+    for (const r of own) {
+      const where = `${r.method} ${r.path}`;
+      expect(r.headers['x-api-key'], `${where} x-api-key`).toBe(ENV_KEY);
+      expect(r.headers.authorization, `${where} authorization`).toBe(`Bearer ${RENEWED_TOKEN}`);
+      expect(r.headers['x-aim-api-key'], `${where} x-aim-api-key`).toBeUndefined();
+    }
+    expect(other?.requests).toEqual([]);
+  });
+
+  it('identity connect <url> --api-key <key> renews the login without the key, then sends the key with its own requests', async () => {
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    expiredLogin();
+
+    expect(await identity({ subcommand: 'connect', args: [target().url], apiKey: TYPED_KEY, json: true })).toBe(0);
+
+    const [renewal, ...own] = target().requests;
+    expectRenewalWithoutKey(renewal);
+    expect(own.length).toBeGreaterThan(0);
+    for (const r of own) expect(r.headers['x-api-key'], `${r.method} ${r.path} x-api-key`).toBe(ENV_KEY);
+  });
+
+  it('a login issued by another server is renewed there without the key: the key goes only to the server the command acts on', async () => {
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    expiredLogin(other?.url);
+    connectAgent();
+
+    expect(await identity({ subcommand: 'suspend', json: true })).toBe(0);
+
+    expect(other?.requests.length).toBe(1);
+    expectRenewalWithoutKey(other?.requests[0]);
+    expect(sent()).toEqual(['POST /api/v1/agents/agent-1/suspend']);
+    expectEnvKeyInXApiKey();
+  });
+
+  it('a subcommand that sends nothing of its own renews the login without the key', async () => {
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    expiredLogin();
+
+    expect(await identity({ subcommand: 'disconnect', json: true })).toBe(0);
+
+    expect(target().requests.length).toBe(1);
+    expectRenewalWithoutKey(target().requests[0]);
+  });
+
+  it('with the variable unset, the renewal and the command are sent as before', async () => {
+    expiredLogin();
+    connectAgent();
+
+    expect(await identity({ subcommand: 'suspend', json: true })).toBe(0);
+
+    const [renewal, own] = target().requests;
+    expectRenewalWithoutKey(renewal);
+    expect(sent()).toEqual(['POST /api/v1/auth/refresh', 'POST /api/v1/agents/agent-1/suspend']);
+    expect(own.headers.authorization).toBe(`Bearer ${RENEWED_TOKEN}`);
+    expect(own.headers['x-api-key']).toBeUndefined();
+    expect(own.headers['x-aim-api-key']).toBeUndefined();
+  });
 });
 
 describe('a 401 names what to check', () => {
@@ -590,5 +748,11 @@ describe('the usage names the variable and the header', () => {
 
     expect(stderr).toContain(AIM_API_KEY_ENV);
     expect(stderr).toContain('X-API-Key');
+  });
+
+  it('says the request that renews an expired login does not carry the key', async () => {
+    expect(await identity({ subcommand: '' })).toBe(1);
+
+    expect(stderr).toContain('The request that renews an expired login does not carry it.');
   });
 });
