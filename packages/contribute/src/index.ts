@@ -2,6 +2,15 @@ export type { ContributionEvent, ContributionBatch, SuppressionRow } from './typ
 export { getContributorToken, peekContributorToken } from './contributor.js';
 export { queueEvent, getQueuedEvents, clearQueue, shouldFlush, buildBatch } from './queue.js';
 export { submitBatch } from './client.js';
+export {
+  CONTRIBUTION_WIRE_KEYS,
+  CONTRIBUTION_TYPES,
+  CONTRIBUTION_VERDICTS,
+  CONTRIBUTION_ECOSYSTEMS,
+  CONTRIBUTION_SEVERITIES,
+  toWire,
+} from './wire.js';
+export type { DroppedEvent, WireResult } from './wire.js';
 export { isContributeEnabled } from './config.js';
 
 import { isContributeEnabled } from './config.js';

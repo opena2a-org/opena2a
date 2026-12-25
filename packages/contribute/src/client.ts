@@ -1,5 +1,6 @@
 import { ContributionBatch } from './types.js';
 import { normalizeRegistryUrl } from './queue.js';
+import { toWire } from './wire.js';
 
 const TIMEOUT_MS = 10_000;
 
@@ -9,6 +10,12 @@ const TIMEOUT_MS = 10_000;
  * batch, could not be reached, or there was nothing to submit (a `null` or
  * empty batch, e.g. `buildBatch()` on an empty queue, which makes no request).
  * With `verbose`, every outcome prints one line to stderr.
+ *
+ * The request body is `toWire(batch)`: only the keys in
+ * `CONTRIBUTION_WIRE_KEYS` are sent, and an event `toWire` drops is left out.
+ * When every event is dropped, no request is made. With
+ * `OPENA2A_CONTRIBUTE_DEBUG=print`, the body is written to stderr before it
+ * is sent.
  */
 export async function submitBatch(
   batch: ContributionBatch | null | undefined,
@@ -22,6 +29,23 @@ export async function submitBatch(
     return false;
   }
 
+  const wire = toWire(batch);
+  if (verbose && wire.dropped.length > 0) {
+    process.stderr.write(
+      `  Note: ${wire.dropped.length} event(s) left out of the batch (a value outside the contribution format)\n`,
+    );
+  }
+  if (wire.batch.events.length === 0) {
+    if (verbose) {
+      process.stderr.write('  Note: nothing to submit (no event in the contribution format); no request made\n');
+    }
+    return false;
+  }
+  const body = JSON.stringify(wire.batch);
+  if (process.env.OPENA2A_CONTRIBUTE_DEBUG?.toLowerCase() === 'print') {
+    process.stderr.write(`[opena2a:contribute] ${body}\n`);
+  }
+
   const url = `${normalizeRegistryUrl(registryUrl)}/api/v1/contribute`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -30,14 +54,14 @@ export async function submitBatch(
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(batch),
+      body,
       signal: controller.signal,
     });
 
     if (response.ok) {
       if (verbose) {
         process.stderr.write(
-          `  Shared: scan summaries for ${batch.events.length} event(s) (community trust)\n`,
+          `  Shared: scan summaries for ${wire.batch.events.length} event(s) (community trust)\n`,
         );
       }
       return true;
