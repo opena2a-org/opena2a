@@ -17,6 +17,7 @@ import type {
 } from './types.js';
 
 import { SESSION_TIMEOUT_MS } from './types.js';
+import { ASSISTANTS, type EnvSignal } from '../util/assistants.js';
 
 // ---------------------------------------------------------------------------
 // Signal collection
@@ -97,7 +98,7 @@ export function collectSignals(): SessionSignal[] {
     });
   }
 
-  // -- VS Code / Copilot signals --
+  // -- VS Code signal: the editor, not an assistant inside it --
 
   const vscodePid = process.env['VSCODE_PID'];
   if (vscodePid) {
@@ -106,6 +107,20 @@ export function collectSignals(): SessionSignal[] {
       name: 'VSCODE_PID',
       value: vscodePid,
       confidence: 0.7,
+    });
+  }
+
+  // -- Assistant signals of util/assistants.ts not collected above --
+
+  const collected = new Set(signals.map((sig) => sig.name));
+  for (const name of new Set(ASSISTANTS.flatMap((a) => a.envSignals.map((e) => e.name)))) {
+    const value = process.env[name];
+    if (!value || collected.has(name)) continue;
+    signals.push({
+      type: 'env' as SessionSignalType,
+      name,
+      value,
+      confidence: 0.9,
     });
   }
 
@@ -137,53 +152,30 @@ interface AgentRule {
   relevant: (signals: SessionSignal[]) => SessionSignal[];
 }
 
+/** True when a collected signal is this environment signal of the table. */
+function isSignal(sig: SessionSignal, envSignal: EnvSignal): boolean {
+  return sig.name === envSignal.name &&
+    (envSignal.value === undefined || sig.value.toLowerCase() === envSignal.value);
+}
+
+/**
+ * One rule per record of util/assistants.ts that has an environment signal,
+ * assistants first and the editor that hosts them last, then `unknown`. A
+ * session is attributed to an assistant only when a signal of that assistant
+ * is present: a terminal inside VS Code with no assistant's signal is
+ * attributed to `vscode`, the editor, and to no assistant.
+ */
 const AGENT_RULES: AgentRule[] = [
-  {
-    agent: 'claude-code',
-    match: (s) =>
-      s.some(
-        (sig) =>
-          sig.name === 'CLAUDE_CODE' ||
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'claude'),
-      ),
-    relevant: (s) =>
-      s.filter(
-        (sig) =>
-          sig.name === 'CLAUDE_CODE' ||
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'claude') ||
-          sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'cursor',
-    match: (s) => s.some((sig) => sig.name === 'CURSOR'),
-    relevant: (s) =>
-      s.filter(
-        (sig) => sig.name === 'CURSOR' || sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'copilot',
-    match: (s) => s.some((sig) => sig.name === 'VSCODE_PID'),
-    relevant: (s) =>
-      s.filter(
-        (sig) => sig.name === 'VSCODE_PID' || sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'aider',
-    match: (s) =>
-      s.some(
-        (sig) =>
-          sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'aider',
-      ),
-    relevant: (s) =>
-      s.filter(
-        (sig) =>
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'aider') ||
-          sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
+  ...[...ASSISTANTS.filter(a => a.kind === 'assistant'), ...ASSISTANTS.filter(a => a.kind === 'editor')]
+    .filter(a => a.envSignals.length > 0)
+    .map((a): AgentRule => ({
+      agent: a.id,
+      match: (s) => s.some((sig) => a.envSignals.some((e) => isSignal(sig, e))),
+      relevant: (s) =>
+        s.filter(
+          (sig) => a.envSignals.some((e) => isSignal(sig, e)) || sig.name === 'TERM_PROGRAM_VERSION',
+        ),
+    })),
   {
     agent: 'unknown',
     match: () => true,
@@ -210,8 +202,8 @@ function combineConfidences(signals: SessionSignal[]): number {
  * Determine which AI coding assistant is active based on the
  * collected signals.
  *
- * Rules are evaluated in priority order: claude-code, cursor, copilot,
- * aider, unknown.  The first rule whose `match` predicate succeeds
+ * Rules are evaluated in priority order: each assistant of
+ * util/assistants.ts that has a signal, then vscode, then unknown.  The first rule whose `match` predicate succeeds
  * wins.  If the combined confidence of matching signals falls below
  * 0.3, null is returned -- the session is likely not driven by any
  * known AI agent.

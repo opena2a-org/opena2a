@@ -33,6 +33,7 @@ import {
   type ScoreBreakdown as ScoreBreakdownShared,
 } from '../util/scoring.js';
 import { hmaCheckCount, hmaChecksPhrase } from '../util/hma-checks.js';
+import { PROJECT_MCP_CONFIG_PATHS } from '../util/assistants.js';
 
 /**
  * The rerun this command suggests for another directory. The directory is a
@@ -587,8 +588,9 @@ async function checkLLMServerExposure(): Promise<HygieneCheck | null> {
 // existing file in the project, or null if none. Keeps `locations[]`
 // aligned with what `getVerificationCommand` would resolve.
 const HYGIENE_FILE_PROBES: Record<string, string[]> = {
-  'MCP-TOOLS': ['mcp.json', '.mcp.json', '.mcp/config.json', '.claude/settings.json', '.cursor/mcp.json'],
-  'MCP-CRED': ['mcp.json', '.mcp.json', '.mcp/config.json', '.claude/settings.json', '.cursor/mcp.json'],
+  // Project MCP configs, from util/assistants.ts.
+  'MCP-TOOLS': [...PROJECT_MCP_CONFIG_PATHS],
+  'MCP-CRED': [...PROJECT_MCP_CONFIG_PATHS],
   'ENV-DOTENV': ['.gitignore'],
   'AI-CONFIG': ['.gitignore', '.git/info/exclude'],
   'AI-SKILLS': ['SKILL.md'],

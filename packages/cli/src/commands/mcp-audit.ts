@@ -11,6 +11,13 @@ import {
   mcpIdentityStoreDir,
   mcpIdentityStorePath,
 } from '../util/mcp-identity-store.js';
+import {
+  homeMcpConfigSites,
+  projectMcpConfigSites,
+  serverMapUnderKey,
+  type McpConfigRef,
+  type McpConfigSite,
+} from '../util/assistants.js';
 
 // No local default: the registry host is resolved once, centrally, so this
 // command cannot drift onto a different answer than `trust` / `claim` / `config
@@ -73,25 +80,49 @@ export async function mcpCommand(options: McpCommandOptions): Promise<number> {
 interface ConfigSource {
   filePath: string;
   label: string;
+  scope: 'home' | 'project';
+  ref: McpConfigSite;
 }
 
-function getConfigSources(targetDir: string): ConfigSource[] {
+/** The label of a project config: `project-local`, with its directory when it has one. */
+function projectLabel(relPath: string): string {
+  const dir = path.posix.dirname(relPath);
+  return dir === '.' ? 'project-local' : `project-local (${dir}/)`;
+}
+
+/**
+ * Every MCP config the audit reads: each assistant's home and project config
+ * from util/assistants.ts, and the project files no single assistant owns.
+ * The no-config hint prints from this same list.
+ */
+export function getConfigSources(targetDir: string): ConfigSource[] {
   const home = os.homedir();
   return [
-    { filePath: path.join(home, '.claude', 'mcp_servers.json'), label: 'Claude Code' },
-    { filePath: path.join(home, '.cursor', 'mcp.json'), label: 'Cursor' },
-    { filePath: path.join(home, '.config', 'windsurf', 'mcp.json'), label: 'Windsurf' },
-    { filePath: path.join(targetDir, 'mcp.json'), label: 'project-local' },
-    { filePath: path.join(targetDir, '.mcp.json'), label: 'project-local' },
-    { filePath: path.join(targetDir, '.mcp', 'config.json'), label: 'project-local (.mcp/)' },
+    ...homeMcpConfigSites().map(site => ({
+      filePath: path.join(home, site.path),
+      label: site.assistant?.name ?? 'home',
+      scope: 'home' as const,
+      ref: site,
+    })),
+    ...projectMcpConfigSites().map(site => ({
+      filePath: path.join(targetDir, site.path),
+      label: projectLabel(site.path),
+      scope: 'project' as const,
+      ref: site,
+    })),
   ];
 }
 
-function parseConfigFile(filePath: string, label: string): McpServerEntry[] {
+/** How a file is read when no row of the table is given: `mcpServers`, else the whole document. */
+const DEFAULT_REF: McpConfigRef = { path: '', key: 'mcpServers', format: 'json', rootIsServerMap: true };
+
+function parseConfigFile(filePath: string, label: string, ref: McpConfigRef = DEFAULT_REF): McpServerEntry[] {
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
-    const servers: Record<string, any> = parsed.mcpServers ?? parsed;
+    // The config's own key; the whole document only for a file whose root may be a server map.
+    const servers: Record<string, any> | null =
+      serverMapUnderKey(parsed, ref) ?? (ref.rootIsServerMap ? parsed.mcpServers ?? parsed : null);
     if (typeof servers !== 'object' || servers === null) return [];
 
     const entries: McpServerEntry[] = [];
@@ -265,7 +296,7 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
   // Collect all servers grouped by source
   const grouped: { source: ConfigSource; servers: McpServerEntry[] }[] = [];
   for (const source of sources) {
-    const servers = parseConfigFile(source.filePath, source.label);
+    const servers = parseConfigFile(source.filePath, source.label, source.ref);
     if (servers.length > 0) {
       grouped.push({ source, servers });
     }
@@ -353,8 +384,16 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
     }
     process.stdout.write('\n');
     process.stdout.write(bold('Next Steps') + '\n');
-    process.stdout.write(`  ${cyan('Add MCP servers:')}    Register servers in ${dim('~/.cursor/mcp.json')}\n`);
-    process.stdout.write(`                      or ${dim('~/.claude/mcp.json')}\n`);
+    // Both paths are rows of the list above, so the hint names only files this command reads.
+    const hintPaths = [
+      sources.find(src => src.scope === 'home' && src.ref.assistant?.id === 'cursor'),
+      sources.find(src => src.scope === 'project' && src.ref.path === '.mcp.json'),
+    ].filter((src): src is ConfigSource => src !== undefined)
+      .map(src => (src.scope === 'home' ? src.filePath.replace(os.homedir(), '~') : `${src.ref.path} in the project`));
+    hintPaths.forEach((hintPath, i) => {
+      const lead = i === 0 ? `  ${cyan('Add MCP servers:')}    Register servers in ` : '                      or ';
+      process.stdout.write(`${lead}${dim(hintPath)}\n`);
+    });
     process.stdout.write(`  ${cyan('Full command list:')}  opena2a --help\n`);
     return 0;
   }
@@ -671,7 +710,7 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
 function findServer(targetDir: string, serverName: string): McpServerEntry | null {
   const sources = getConfigSources(targetDir);
   for (const source of sources) {
-    const servers = parseConfigFile(source.filePath, source.label);
+    const servers = parseConfigFile(source.filePath, source.label, source.ref);
     const found = servers.find(s => s.name === serverName);
     if (found) return found;
   }
