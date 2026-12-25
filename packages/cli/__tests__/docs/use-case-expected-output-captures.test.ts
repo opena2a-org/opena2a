@@ -3,6 +3,15 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { table } from '../../src/util/format.js';
+import {
+  cliVersionRange,
+  describeRange,
+  isAdmitted,
+  labelMentions,
+  mixedVersions,
+  type CliVersionRange,
+  type VersionMention,
+} from '../../scripts/capture-versions.js';
 
 /**
  * The "Expected output" blocks in docs/use-cases/ were not captures. They were
@@ -19,8 +28,13 @@ import { table } from '../../src/util/format.js';
  * pushes, the CSV header against the literal `generateAssetCsv` writes, the
  * self-register column row against that call site's own header array rendered by
  * the same `table()` the command calls, and every version inside a capture
- * against packages/cli/package.json read at run time. Bumping the package
- * version without re-capturing turns this file red; nothing here hard-codes it.
+ * against the range scripts/capture-versions.ts reads at run time: the version
+ * in packages/cli/package.json, or the release before it in the root
+ * CHANGELOG.md. The version has to rise before a release can be published, and
+ * until that release is out the one before it is the newest build a reader can
+ * install, so its captures stay. A capture two releases back, or of a version
+ * above the manifest's, turns this file red, and so does a guide that shows
+ * captures of two releases; nothing here hard-codes a version.
  *
  * The blocks themselves were produced by running the CLI. What is verified here
  * is the committed text, which is the only half of that a test can see.
@@ -106,17 +120,23 @@ function read(rel: string): string {
 }
 
 /**
- * The version the CLI can print, read from the manifest at run time.
+ * The CLI versions a capture may come from, read at run time.
  *
- * getVersion() (src/util/version.ts:9-20) resolves package.json relative to its
- * own directory and returns `pkg.version`, so this file is the single source of
+ * `current` is the version the CLI can print: getVersion()
+ * (src/util/version.ts:9-20) resolves package.json relative to its own
+ * directory and returns `pkg.version`, so the manifest is the single source of
  * the number -- which is exactly why it is read here instead of written down.
+ * `previous` is the release before it, the highest dated heading of the root
+ * CHANGELOG.md below `current`. Having no such heading is an error that names
+ * the changelog.
  */
-function pinnedVersion(): string {
-  const manifest = path.join(repoRoot(), 'packages', 'cli', 'package.json');
-  const pkg = JSON.parse(fs.readFileSync(manifest, 'utf-8'));
-  if (typeof pkg.version !== 'string') throw new Error(`${manifest} declares no "version"`);
-  return pkg.version;
+function cliRange(): CliVersionRange {
+  return cliVersionRange(repoRoot());
+}
+
+/** What to say when `version`, stated at `where`, is outside the range. */
+function outsideRange(where: string, version: string, range: CliVersionRange): string {
+  return `${where}: opena2a-cli ${version} is outside ${describeRange(range)}`;
 }
 
 interface Fence {
@@ -262,6 +282,25 @@ function csvFields(line: string): string[] {
   return fields;
 }
 
+/**
+ * Every version shown inside a capture of the CLI in `file`: all of a labelled
+ * block's lines, and the banner line of any other `opena2a-cli` output block.
+ */
+function versionsInCaptures(file: string): VersionMention[] {
+  const out: VersionMention[] = [];
+  for (const block of cliOutputBlocks(file)) {
+    const labelled = labelOf(block) !== null;
+    const banner = bannerLine(block);
+    for (const { line, text } of block.body) {
+      if (!labelled && line !== banner?.line) continue;
+      for (const found of text.match(VERSION_IN_TEXT) ?? []) {
+        out.push({ where: `${file}:${line}`, version: found.slice(1) });
+      }
+    }
+  }
+  return out;
+}
+
 // --- Source-side measurements ---------------------------------------------
 
 const DETECT_SRC = 'packages/cli/src/commands/detect.ts';
@@ -323,12 +362,12 @@ function sidecar(name: string): Sidecar {
 }
 
 /**
- * The version of `pkg` a capture has to come from: the CLI's own version, or,
- * for a tool the CLI depends on, the exact version packages/cli/package.json
- * pins. A bump of either without a new capture turns this file red.
+ * The version a capture of `pkg`, a tool the CLI depends on, has to come from:
+ * the exact version packages/cli/package.json pins. A bump of the pin without a
+ * new capture turns this file red. The CLI's own captures are held to
+ * cliRange() instead.
  */
 function expectedVersion(pkg: string): string {
-  if (pkg === 'opena2a-cli') return pinnedVersion();
   const manifest = JSON.parse(read('packages/cli/package.json')) as { dependencies?: Record<string, string> };
   const pinned = manifest.dependencies?.[pkg];
   if (pinned === undefined) throw new Error(`packages/cli/package.json does not depend on ${pkg}`);
@@ -445,7 +484,7 @@ function typedInvocations(file: string): { line: number; text: string; rest: str
   return out;
 }
 
-describe('docs/use-cases -- the "Expected output" blocks are captures of the pinned build', () => {
+describe('docs/use-cases -- the "Expected output" blocks are captures of the current release or the one before it', () => {
   it('no guide shows an "Expected output" block: each one is a labelled capture', () => {
     const left: string[] = [];
     for (const file of documentedFiles()) {
@@ -476,7 +515,15 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
       expect(meta.outputSha256, `${name}.txt is not the output the sidecar's digest names`).toBe(
         createHash('sha256').update(captured, 'utf8').digest('hex'),
       );
-      expect(meta.version, `${name} was captured from ${meta.package} ${meta.version}`).toBe(expectedVersion(meta.package));
+      if (meta.package === 'opena2a-cli') {
+        const range = cliRange();
+        expect(
+          isAdmitted(meta.version, range),
+          outsideRange(`${CAPTURES_DIR}/${name}.json`, String(meta.version), range),
+        ).toBe(true);
+      } else {
+        expect(meta.version, `${name} was captured from ${meta.package} ${meta.version}`).toBe(expectedVersion(meta.package));
+      }
       expect(typeof meta.exitCode).toBe('number');
       expect(isRealDate(meta.capturedAt.slice(0, 10)), meta.capturedAt).toBe(true);
       for (const { from } of meta.docReplacements ?? []) {
@@ -523,7 +570,7 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
   });
 
   it('the three detect audits are captures of formatText, not of a header it cannot print', () => {
-    const version = pinnedVersion();
+    const range = cliRange();
     const detectSrc = read(DETECT_SRC);
 
     // Measured against the source first: a doc that agreed with a constant in
@@ -554,7 +601,7 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
 
       const label = labelOf(block);
       expect(label, `${at}: no "Captured from opena2a-cli v<version> on <date>" label above the fence`).not.toBe(null);
-      expect(label!.version, `${at}: capture label names a version the CLI cannot print`).toBe(version);
+      expect(isAdmitted(label!.version, range), outsideRange(`${at}: capture label`, label!.version, range)).toBe(true);
     }
   });
 
@@ -581,7 +628,8 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
 
     const label = labelOf(block);
     expect(label, `${SEC}:${block.fenceLine}: no capture label above the csv fence`).not.toBe(null);
-    expect(label!.version).toBe(pinnedVersion());
+    const range = cliRange();
+    expect(isAdmitted(label!.version, range), outsideRange(`${SEC}:${block.fenceLine}: capture label`, label!.version, range)).toBe(true);
 
     // The sentence under the block used to name four columns the export does
     // not have; it has to name the ones it does.
@@ -608,7 +656,8 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
 
     const label = labelOf(block);
     expect(label, `${MCP}:${block.fenceLine}: no capture label above the fence`).not.toBe(null);
-    expect(label!.version).toBe(pinnedVersion());
+    const range = cliRange();
+    expect(isAdmitted(label!.version, range), outsideRange(`${MCP}:${block.fenceLine}: capture label`, label!.version, range)).toBe(true);
 
     // The column row has to be what `table()` renders for printSummary's own
     // header array -- including its padding, which is derived from the rows.
@@ -668,31 +717,24 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
     expect(header.join('\n'), `${TAPE}: the header comment carries no recording date`).toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
-  it('every capture is pinned to packages/cli/package.json, and no fabrication is back', () => {
-    const version = pinnedVersion();
+  it('every capture comes from the current CLI release or the one before it, and no fabrication is back', () => {
+    const range = cliRange();
     const violations: string[] = [];
 
     // (1) A version inside a capture, or on the banner line of any opena2a-cli
-    //     output block, has to be the one this repo's CLI would print. It is the
-    //     banner line that carried `v0.7.2` in all ten places, and printBanner --
-    //     the only site that prints a version at all -- is reachable only from
-    //     the no-argument wizard, never from a subcommand.
+    //     output block, has to be one this repo's CLI prints or the release
+    //     before it printed. It is the banner line that carried `v0.7.2` in all
+    //     ten places, and printBanner -- the only site that prints a version at
+    //     all -- is reachable only from the no-argument wizard, never from a
+    //     subcommand.
     for (const file of DOCS) {
-      for (const block of cliOutputBlocks(file)) {
-        const labelled = labelOf(block) !== null;
-        const banner = bannerLine(block);
-        for (const { line, text } of block.body) {
-          if (!labelled && line !== banner?.line) continue;
-          for (const found of text.match(VERSION_IN_TEXT) ?? []) {
-            if (found === `v${version}`) continue;
-            violations.push(`${file}:${line} shows ${found}, but packages/cli/package.json reads ${version}`);
-          }
-        }
+      for (const { where, version } of versionsInCaptures(file)) {
+        if (!isAdmitted(version, range)) violations.push(`${outsideRange(where, version, range)} (shown inside a capture)`);
       }
     }
 
-    // (2) Each re-captured block carries a label naming this version and a date
-    //     that exists.
+    // (2) Each re-captured block carries a label naming a version in the range
+    //     and a date that exists.
     for (const { what, block } of requiredCaptures()) {
       if (!block) {
         violations.push(`${what}: block not found`);
@@ -700,11 +742,11 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
       }
       const label = labelOf(block);
       if (!label) {
-        violations.push(`${block.file}:${block.fenceLine} has no "Captured from opena2a-cli v${version} on <YYYY-MM-DD>" label (${what})`);
+        violations.push(`${block.file}:${block.fenceLine} has no "Captured from opena2a-cli v<version> on <YYYY-MM-DD>" label (${what})`);
         continue;
       }
-      if (label.version !== version) {
-        violations.push(`${block.file}:${block.fenceLine} is labelled v${label.version}, but packages/cli/package.json reads ${version}`);
+      if (!isAdmitted(label.version, range)) {
+        violations.push(outsideRange(`${block.file}:${block.fenceLine}: capture label`, label.version, range));
       }
       if (!isRealDate(label.date)) {
         violations.push(`${block.file}:${block.fenceLine} is labelled with ${label.date}, which is not a calendar date`);
@@ -732,6 +774,26 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('each guide shows one CLI release: its captures, labels and in-capture versions all name the same version', () => {
+    // A guide that shows a capture of one release beside a capture of another
+    // reads as one session and is not one. Each release is admitted on its
+    // own; the two together in one guide are not.
+    const mixed: string[] = [];
+    for (const doc of DOCS) {
+      const mentions: VersionMention[] = [
+        ...FILE_CAPTURES.filter((c) => c.doc === doc && sidecar(c.name).package === 'opena2a-cli').map((c) => ({
+          where: `${CAPTURES_DIR}/${c.name}.json`,
+          version: String(sidecar(c.name).version),
+        })),
+        ...labelMentions(doc, read(doc)),
+        ...versionsInCaptures(doc),
+      ];
+      expect(mentions.length, `${doc}: states no CLI version at all`).toBeGreaterThan(0);
+      mixed.push(...mixedVersions(doc, mentions));
+    }
+    expect(mixed).toEqual([]);
   });
 
   it('each detect capture prints the directory its own command line names', () => {
@@ -794,12 +856,17 @@ describe('docs/use-cases -- the "Expected output" blocks are captures of the pin
     expect(problems).toEqual([]);
   });
 
-  it('the pinned version is derived, never written down here', () => {
+  it('the admitted versions are derived, never written down here', () => {
     const self = fs.readFileSync(__filename, 'utf-8');
+    const { previous, current } = cliRange();
     expect(
       self,
-      'this file hard-codes the current CLI version, so a version bump would no longer turn it red',
-    ).not.toContain(pinnedVersion());
+      'this file hard-codes the current CLI version, so the range would no longer follow a version bump',
+    ).not.toContain(current);
+    expect(
+      self,
+      'this file hard-codes the release before the current one, so the range would no longer follow a release',
+    ).not.toContain(previous);
   });
 });
 
