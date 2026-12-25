@@ -5,11 +5,10 @@ import * as os from 'node:os';
 import { protect } from '../../src/commands/protect.js';
 
 /**
- * protect stores the credentials it migrates (secretless-ai's SecretStore,
- * else an export in the shell profile) and writes broker policies under the
- * home directory. Run it in a throwaway HOME, with `security` and
- * `secret-tool` stubs that exit 1 first on PATH, so no test reaches the
- * developer's keychain, vault, shell profile or ~/.secretless-ai.
+ * protect stores the credentials it migrates in secretless-ai's SecretStore
+ * and writes broker policies under the home directory. Run it in a throwaway
+ * HOME, with `security` and `secret-tool` stubs that exit 1 first on PATH, so
+ * no test reaches the developer's keychain, vault or ~/.secretless-ai.
  *
  * Set before the imports above are evaluated: some modules read the home
  * directory when they load (the broker socket path, secretless-ai's vault).
@@ -42,6 +41,20 @@ afterAll(() => {
     else process.env[key] = value;
   }
   fs.rmSync(sandbox.root, { recursive: true, force: true });
+});
+
+// The store accepts every secret in memory. The real one has no backend that
+// works in this sandbox: with the keychain tools stubbed to exit 1 it refuses
+// each write, and protect then stores nothing and leaves the source as it is
+// (#427), so no test below would see a migration.
+vi.mock('secretless-ai', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const real = ('default' in actual ? actual.default : actual) as Record<string, unknown>;
+  class SecretStore {
+    async setSecret(): Promise<void> { /* held in memory */ }
+  }
+  const mod = { ...real, SecretStore };
+  return { ...mod, default: mod };
 });
 
 const mockFetch = vi.fn();

@@ -27,13 +27,13 @@ import { severityLabel, formatDuration, table } from '../util/format.js';
  */
 type ReportedCredential = Omit<CredentialMatch, 'value'>;
 
-interface MigrationResult {
+export interface MigrationResult {
   /** Credential that was migrated, without its value */
   credential: ReportedCredential;
   /** Whether the value was stored in Secretless vault */
   stored: boolean;
   /** Where the credential was actually stored */
-  storageLocation?: 'vault' | 'shell-profile' | 'none';
+  storageLocation?: 'vault' | 'none';
   /** Whether the source file was updated */
   replaced: boolean;
   /** Whether a broker policy was created */
@@ -74,7 +74,10 @@ interface ProtectReport {
   skipped: number;
   /** Individual results */
   results: MigrationResult[];
-  /** Whether verification scan passed */
+  /**
+   * True only when no credential protect found is left in the source, the
+   * re-scan (unless skipped) finds none, and there is no key or cert file.
+   */
   verificationPassed: boolean;
   /** Duration in milliseconds */
   durationMs: number;
@@ -86,7 +89,7 @@ interface ProtectReport {
   additionalFixes?: AdditionalFixes;
   /** Security score before fixes */
   scoreBefore?: number;
-  /** Security score after fixes */
+  /** Security score after fixes; a credential left in the source still counts */
   scoreAfter?: number;
   /**
    * Cryptographic key / cert files in source (CRED-KEYFILE / CRED-CERTFILE).
@@ -630,26 +633,30 @@ export async function protect(options: ProtectOptions): Promise<number> {
     }
   }
 
+  // What the run left in the source. The after score and the verification
+  // result are both read from this list and from nothing else, so neither can
+  // report a credential as gone that protect did not take out (#427).
+  const left = leftInSource(results);
+
   // Phase 7: After security score (before score was captured pre-migration)
   let scoreAfter: number | undefined;
   try {
-    // After: credentials migrated (count = failed only), re-check hygiene
-    const afterCredCount = failed;
+    // After: every credential still in the source counts, re-check hygiene
     const afterCredsBySeverity: Record<string, number> = {};
-    for (const r of results) {
-      if (r.error) {
-        const sev = r.credential.severity;
-        afterCredsBySeverity[sev] = (afterCredsBySeverity[sev] || 0) + 1;
-      }
+    for (const r of left) {
+      const sev = r.credential.severity;
+      afterCredsBySeverity[sev] = (afterCredsBySeverity[sev] || 0) + 1;
     }
-    const checksAfter = runScoringChecks(targetDir, afterCredCount);
+    const checksAfter = runScoringChecks(targetDir, left.length);
     scoreAfter = calculateSecurityScore(afterCredsBySeverity, checksAfter).score;
   } catch {
     // Score calculation is best-effort
   }
 
-  // Verification re-scan
-  let verificationPassed = true;
+  // Verification: nothing protect found is left in the source, and the
+  // re-scan, when it runs, finds nothing either. The re-scan is skipped when
+  // nothing was migrated: every credential is then in `left` already.
+  let verificationPassed = left.length === 0;
   if (!options.skipVerify && migrated > 0) {
     if (!isJson) {
       spinner.update('Verifying migration...');
@@ -662,7 +669,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
         const basename = path.basename(m.filePath);
         return !basename.startsWith('.env');
       });
-    verificationPassed = remainingMatches.length === 0;
+    verificationPassed = verificationPassed && remainingMatches.length === 0;
 
     if (!isJson) {
       spinner.stop();
@@ -670,7 +677,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
         process.stdout.write(green(describeMigrationOutcome(migrated, matches.length, credentialTypeCount(await loadCanonicalPatterns())) + '\n\n'));
       } else {
         process.stdout.write(yellow(
-          `Verification: ${remainingMatches.length} credential(s) still detected.\n` +
+          `Verification: ${Math.max(remainingMatches.length, left.length)} credential(s) still detected.\n` +
           'Some credentials may require manual migration.\n\n'
         ));
       }
@@ -799,7 +806,20 @@ export async function protect(options: ProtectOptions): Promise<number> {
     await writeHtmlReport(options.report, targetDir, matches, isJson);
   }
 
-  return failed > 0 || (options.ci && skipped > 0) ? 1 : 0;
+  // A credential no store accepted is still in the source: the run did not do
+  // what it was asked, with or without --ci (#427).
+  return failed > 0 || skipped > 0 ? 1 : 0;
+}
+
+/**
+ * The results whose credential is still in the source after the run: every one
+ * protect did not replace there. That is a store error, a credential no store
+ * accepted, and one that was stored while its value stayed in the file. Only a
+ * replaced credential is out of the source, and a credential is replaced only
+ * after a store accepted it.
+ */
+export function leftInSource(results: MigrationResult[]): MigrationResult[] {
+  return results.filter(r => !r.replaced);
 }
 
 // --- Scanning ---
@@ -962,12 +982,13 @@ async function migrateCredentials(
  * Store a credential value in the Secretless SecretStore.
  * Uses dynamic import to avoid hard dependency on secretless-ai.
  *
- * IMPORTANT: Never silently fall back to .env files. AI coding tools
- * can read .env files, so storing credentials there defeats the purpose.
- * If SecretStore is unavailable, store in shell profile (export statements)
- * which are loaded at shell startup but not read by AI tools.
+ * IMPORTANT: There is no fallback store. A .env file is read by AI coding
+ * tools, and a shell profile is a plaintext file that every program started
+ * from the shell inherits (#427). When the SecretStore is unavailable the
+ * credential is not stored: the caller leaves the source file as it is, the
+ * message names the backend command that fixes it, and the run exits non-zero.
  */
-async function storeInVault(credential: CredentialMatch): Promise<{ stored: boolean; location: 'vault' | 'shell-profile' | 'none' }> {
+async function storeInVault(credential: CredentialMatch): Promise<{ stored: boolean; location: 'vault' | 'none' }> {
   try {
     // Dynamic import -- secretless-ai may not be installed
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1001,75 +1022,35 @@ async function storeInVault(credential: CredentialMatch): Promise<{ stored: bool
   } catch (err) {
     const message = withoutValue(err instanceof Error ? err.message : String(err), credential.value);
 
-    // Surface the actual error so users know WHY it failed
+    // Surface the actual error so users know WHY it failed, and say in every
+    // case that the credential was written nowhere.
+    const notStored = `${credential.envVar} was not stored and stays in the source file.\n`;
     if (message.includes('ENOENT')) {
       // Missing CLI binary (op, vault, etc.)
       process.stderr.write(yellow(
         `\nFailed to store ${credential.envVar}: vault CLI tool not found.\n` +
+        notStored +
         `Check your vault backend: npx secretless-ai backend\n` +
         `Switch to keychain:       npx secretless-ai backend set keychain\n\n`
       ));
     } else if (message.includes('Cannot find module') || message.includes('ERR_MODULE_NOT_FOUND')) {
       process.stderr.write(yellow(
-        `\nSecretless AI is not installed. Credentials will be stored in shell profile.\n` +
-        `For vault storage: npm install -g secretless-ai && npx secretless-ai init\n\n`
+        `\nSecretless AI is not installed, so there is no vault to store ${credential.envVar} in.\n` +
+        notStored +
+        `Install it and pick a backend, then run protect again:\n` +
+        `  npm install -g secretless-ai && npx secretless-ai init\n` +
+        `  npx secretless-ai backend set keychain\n\n`
       ));
     } else {
       process.stderr.write(yellow(
         `\nFailed to store ${credential.envVar} in vault: ${message}\n` +
-        `Check backend status: npx secretless-ai backend\n\n`
+        notStored +
+        `Check backend status:               npx secretless-ai backend\n` +
+        `Switch to a backend that works now: npx secretless-ai backend set keychain\n\n`
       ));
     }
 
-    // Secretless not available -- store in shell profile as env export.
-    // .env files are NOT safe because AI coding tools read them.
-    const shellResult = storeInShellProfile(credential);
-    return { stored: shellResult, location: shellResult ? 'shell-profile' : 'none' };
-  }
-}
-
-/**
- * Fallback: add credential as an export in the user's shell profile.
- * Shell profile (~/.zshrc, ~/.bashrc) is loaded at shell startup and
- * makes the variable available via process.env, but AI coding tools
- * do not read shell profiles (unlike .env files which they actively scan).
- */
-function storeInShellProfile(credential: CredentialMatch): boolean {
-  const home = process.env.HOME ?? process.env.USERPROFILE;
-  if (!home) return false;
-
-  // Detect shell profile
-  const shell = process.env.SHELL ?? '';
-  let profilePath: string;
-  if (shell.includes('zsh')) {
-    profilePath = path.join(home, '.zshrc');
-  } else {
-    profilePath = path.join(home, '.bashrc');
-  }
-
-  try {
-    let content = '';
-    if (fs.existsSync(profilePath)) {
-      content = fs.readFileSync(profilePath, 'utf-8');
-      // Don't add if already present
-      if (content.includes(`export ${credential.envVar}=`)) return true;
-      if (!content.endsWith('\n')) content += '\n';
-    }
-
-    content += `\n# Added by opena2a protect (migrate to a vault for better security: npx secretless-ai backend set keychain)\n`;
-    content += `export ${credential.envVar}="${credential.value}"\n`;
-
-    fs.writeFileSync(profilePath, content, { encoding: 'utf-8', mode: 0o600 });
-
-    process.stderr.write(yellow(
-      `Secretless vault not available. Stored ${credential.envVar} in ${path.basename(profilePath)} instead.\n` +
-      `For better security, install a vault backend:\n` +
-      `  npx secretless-ai backend set keychain    OS keychain (recommended for solo devs)\n` +
-      `  npx secretless-ai backend set 1password    1Password (recommended for teams)\n\n`
-    ));
-    return true;
-  } catch {
-    return false;
+    return { stored: false, location: 'none' };
   }
 }
 
@@ -1385,8 +1366,6 @@ function printReport(report: ProtectReport): void {
       status = red('FAILED');
     } else if (result.stored && result.replaced && result.storageLocation === 'vault') {
       status = green('VAULT');
-    } else if (result.stored && result.replaced && result.storageLocation === 'shell-profile') {
-      status = yellow('SHELL PROFILE');
     } else if (result.stored && result.replaced) {
       status = green('MIGRATED');
     } else {
@@ -1407,12 +1386,13 @@ function printReport(report: ProtectReport): void {
 
   process.stdout.write(table(rows, ['Stored In', 'Finding', 'Env Var', 'Source']) + '\n\n');
 
-  // Warn if any credentials ended up in shell profile instead of vault
-  const shellProfileResults = report.results.filter(r => r.storageLocation === 'shell-profile');
-  if (shellProfileResults.length > 0) {
+  // A credential no store accepted was written nowhere: say so, and name the
+  // backend command that lets the next run store it.
+  const notStored = report.results.filter(r => !r.stored && !r.error);
+  if (notStored.length > 0) {
     process.stdout.write(yellow(
-      `${shellProfileResults.length} credential(s) stored in shell profile (fallback).\n` +
-      `For better security, set up a vault backend and re-run protect:\n` +
+      `${notStored.length} credential(s) not stored: no vault backend accepted them, so they stay in the source.\n` +
+      `Set a vault backend that works and re-run protect:\n` +
       `  npx secretless-ai backend set keychain\n` +
       `  npx opena2a-cli protect\n\n`
     ));

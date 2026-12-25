@@ -2,15 +2,20 @@
  * programOnPath looks a program up in PATH's absolute directories only, and
  * absolutePathDirs drops every empty or relative entry. No child process is
  * started; every file is written at run time into an `mkdtemp` directory.
+ *
+ * An empty or relative PATH entry resolves against the working directory, so
+ * every case runs inside the scratch root: a program planted under the root
+ * is exactly where such an entry would find it if it were searched.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
 import { absolutePathDirs, programOnPath } from '../../src/util/program-on-path.js';
 
 let root: string;
+let originalCwd: string;
 
 function executable(dir: string, name: string): string {
   const p = join(dir, name);
@@ -23,11 +28,29 @@ function pathEnv(value: string): NodeJS.ProcessEnv {
   return { PATH: value };
 }
 
+/**
+ * True when the working directory reaches an executable regular file by this
+ * non-absolute path: the lookup a searched empty or relative entry would make.
+ * A case asserts it first, so its `toBeNull()` cannot hold for want of a file.
+ */
+function reachableFromWorkingDirectory(relativePath: string): boolean {
+  try {
+    accessSync(relativePath, constants.X_OK);
+    return statSync(relativePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'program-on-path-'));
+  // The real path, so the root reads the same as process.cwd() once inside it.
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'program-on-path-')));
+  originalCwd = process.cwd();
+  process.chdir(root);
 });
 
 afterEach(() => {
+  process.chdir(originalCwd);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -51,10 +74,12 @@ describe('programOnPath', () => {
 
   it('skips a relative PATH entry (`.`, a bare name, node_modules/.bin)', () => {
     for (const relative of ['.', 'bin', join('node_modules', '.bin')]) {
-      // Planted under the relative entry, but relative entries are not searched.
+      // Planted where the entry resolves — under the working directory — so a
+      // lookup that searched the entry would find it.
       const planted = join(root, relative);
       mkdirSync(planted, { recursive: true });
       executable(planted, 'terraform');
+      expect(reachableFromWorkingDirectory(join(relative, 'terraform'))).toBe(true);
       expect(programOnPath('terraform', pathEnv(relative))).toBeNull();
     }
   });
@@ -62,11 +87,13 @@ describe('programOnPath', () => {
   it('skips the empty entry a leading, trailing or doubled separator leaves', () => {
     const absoluteDir = join(root, 'absolute');
     mkdirSync(absoluteDir);
+    // The empty entry resolves to the working directory itself, so `aws` is
+    // planted there and in no absolute directory of the PATH: a lookup that
+    // searched the empty entry would find it.
+    executable(root, 'aws');
+    expect(reachableFromWorkingDirectory(join('', 'aws'))).toBe(true);
     for (const path of [`${delimiter}${absoluteDir}`, `${absoluteDir}${delimiter}`, `${absoluteDir}${delimiter}${delimiter}${absoluteDir}`]) {
-      const found = programOnPath('aws', pathEnv(path));
-      // No `aws` anywhere, so null — the point is the empty entry does not throw
-      // and is not resolved against the working directory.
-      expect(found).toBeNull();
+      expect(programOnPath('aws', pathEnv(path))).toBeNull();
     }
   });
 

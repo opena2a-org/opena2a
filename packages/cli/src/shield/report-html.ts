@@ -287,6 +287,8 @@ a:hover{text-decoration:underline}
 .bar-count{font-size:11px;font-weight:700;color:white}
 
 /* Tables */
+/* A table wider than the screen scrolls inside this wrapper, never the page. */
+.table-scroll{overflow-x:auto}
 .data-table{width:100%;border-collapse:collapse;font-size:13px}
 .data-table th{text-align:left;padding:10px 12px;color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:0.05em;border-bottom:2px solid var(--card-border)}
 .data-table td{padding:10px 12px;border-bottom:1px solid var(--card-border)}
@@ -403,6 +405,8 @@ a:hover{text-decoration:underline}
   .stats-grid{grid-template-columns:repeat(2,1fr)}
   .finding-detail-grid{grid-template-columns:1fr}
   .nav-tabs{gap:0}
+  .factor-row{flex-wrap:wrap}
+  .factor-detail{width:100%}
 }
 `;
 
@@ -532,10 +536,10 @@ const JS = `
     if(executiveSummary){h+='<div class="exec-summary"><div class="exec-summary-title">Executive Summary</div><div class="exec-summary-text">'+esc(executiveSummary)+'</div></div>';}
 
     if(findings.length>0){
-      h+='<h2 class="section-title">'+(findings.length>5?'Top Findings':'Findings')+'</h2><div class="card"><table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Severity</th><th>Count</th><th>OWASP</th><th>MITRE</th></tr></thead><tbody>';
+      h+='<h2 class="section-title">'+(findings.length>5?'Top Findings':'Findings')+'</h2><div class="card"><div class="table-scroll"><table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Severity</th><th>Count</th><th>OWASP</th><th>MITRE</th></tr></thead><tbody>';
       var top=findings.slice(0,5);
       for(var i=0;i<top.length;i++){var f=top[i];h+='<tr><td><span class="finding-id" onclick="navigateToFinding(\\''+esc(f.finding.id)+'\\')">'+esc(f.finding.id)+'</span></td><td>'+esc(f.finding.title)+'</td><td><span class="sev-badge sev-'+esc(f.finding.severity)+'">'+esc(f.finding.severity)+'</span></td><td>'+f.count+'</td><td><span class="badge-owasp">'+esc(f.finding.owaspAgentic)+'</span></td><td>'+mitreCell(f.finding.mitreAtlas)+'</td></tr>';}
-      h+='</tbody></table>';
+      h+='</tbody></table></div>';
       if(findings.length>5) h+='<div style="text-align:center;padding:8px;color:var(--dim);font-size:11px;cursor:pointer" onclick="document.querySelector(\\'.nav-tab[data-page=findings]\\').click()">View all '+findings.length+' findings --></div>';
       h+='</div>';
     }
@@ -547,7 +551,7 @@ const JS = `
     if(!findings.length) return '<h2 class="section-title">Classified Findings</h2><div class="card"><div class="empty-state">No security findings classified in this period.</div></div>';
     var h='<h2 class="section-title">Classified Findings ('+findings.length+')</h2>';
     h+='<div class="search-box"><input type="text" class="search-input" id="findings-search" placeholder="Search findings by ID, title, OWASP, MITRE..." oninput="window._filterFindings(this.value)"></div>';
-    h+='<div class="card"><table class="data-table" id="findings-table"><thead><tr><th>ID</th><th>Title</th><th>Severity</th><th>Count</th><th>OWASP</th><th>MITRE</th><th>Remediation</th></tr></thead><tbody>';
+    h+='<div class="card"><div class="table-scroll"><table class="data-table" id="findings-table"><thead><tr><th>ID</th><th>Title</th><th>Severity</th><th>Count</th><th>OWASP</th><th>MITRE</th><th>Remediation</th></tr></thead><tbody>';
     for(var i=0;i<findings.length;i++){var f=findings[i];
       h+='<tr class="finding-row" data-idx="'+i+'" data-search="'+esc((f.finding.id+' '+f.finding.title+' '+f.finding.owaspAgentic+(f.finding.mitreAtlas?' '+f.finding.mitreAtlas:'')+' '+f.finding.category).toLowerCase())+'">';
       h+='<td><span class="finding-id">'+esc(f.finding.id)+'</span></td><td>'+esc(f.finding.title)+'</td>';
@@ -561,7 +565,7 @@ const JS = `
         for(var ei=0;ei<f.examples.length;ei++){var ex=f.examples[ei];h+='<div class="finding-example"><span style="color:var(--dim)">'+esc(formatTs(ex.timestamp))+'</span> <span style="color:var(--primary)">'+esc(ex.source)+'</span>: '+esc(ex.action)+' -> '+esc(ex.target)+' [<span class="sev-badge sev-'+esc(ex.severity)+'" style="font-size:9px;padding:1px 4px">'+esc(ex.severity)+'</span>]</div>';}
         h+='</div>';}
       h+='</div></td></tr>';}
-    h+='</tbody></table></div>';return h;
+    h+='</tbody></table></div></div>';return h;
   }
 
   function bindFindingExpand(){document.addEventListener('click',function(e){var row=e.target.closest('.finding-row');if(!row)return;var idx=row.dataset.idx;if(idx===undefined)return;var det=document.getElementById('finding-detail-'+idx);if(det)det.classList.toggle('open');});}
@@ -573,11 +577,11 @@ const JS = `
     if(!keys.length) return '<h2 class="section-title">Agent Activity</h2><div class="card"><div class="empty-state">No agent activity recorded.</div></div>';
     var h='<h2 class="section-title">Agent Activity ('+keys.length+' agents)</h2>';
     h+='<div class="stats-grid">'+statCard(keys.length,'Agents','var(--primary)')+statCard(report.agentActivity.totalSessions,'Sessions','var(--text)')+statCard(report.agentActivity.totalActions,'Total Actions','var(--text)')+'</div>';
-    h+='<div class="card"><table class="data-table"><thead><tr><th>Agent</th><th>Sessions</th><th>Actions</th><th>First Seen</th><th>Last Seen</th><th>Top Actions</th></tr></thead><tbody>';
+    h+='<div class="card"><div class="table-scroll"><table class="data-table"><thead><tr><th>Agent</th><th>Sessions</th><th>Actions</th><th>First Seen</th><th>Last Seen</th><th>Top Actions</th></tr></thead><tbody>';
     for(var i=0;i<keys.length;i++){var name=keys[i],a=agents[name];
       var topActs=(a.topActions||[]).slice(0,4).map(function(ta){return '<span style="color:var(--primary)">'+esc(ta.action)+'</span> <span style="color:var(--dim)">('+ta.count+')</span>';}).join(', ');
       h+='<tr><td style="font-weight:600;color:var(--primary)">'+esc(name)+'</td><td>'+a.sessions+'</td><td>'+a.actions+'</td><td style="font-size:11px;color:var(--dim)">'+esc(formatTs(a.firstSeen))+'</td><td style="font-size:11px;color:var(--dim)">'+esc(formatTs(a.lastSeen))+'</td><td style="font-size:11px">'+(topActs||'--')+'</td></tr>';}
-    h+='</tbody></table></div>';return h;
+    h+='</tbody></table></div></div>';return h;
   }
 
   // ======================== VIOLATIONS ========================
@@ -589,7 +593,7 @@ const JS = `
     h+='<div class="card">';
     h+='<div class="filter-bar" id="violation-filters"><button class="filter-btn active" data-sev="all">All</button><button class="filter-btn active" data-sev="critical">Critical</button><button class="filter-btn active" data-sev="high">High</button><button class="filter-btn active" data-sev="medium">Medium</button><button class="filter-btn active" data-sev="low">Low</button><button class="filter-btn active" data-sev="info">Info</button><span class="violation-count" id="violation-count">'+violations.length+' violations</span></div>';
     h+='<div class="search-box"><input type="text" class="search-input" id="violations-search" placeholder="Search violations..." oninput="window._applyVF()"></div>';
-    h+='<table class="data-table" id="violations-table"><thead><tr><th>Finding</th><th>Action</th><th>Target</th><th>Agent</th><th>Count</th><th>Severity</th><th>Compliance</th><th>Remediation</th></tr></thead><tbody>';
+    h+='<div class="table-scroll"><table class="data-table" id="violations-table"><thead><tr><th>Finding</th><th>Action</th><th>Target</th><th>Agent</th><th>Count</th><th>Severity</th><th>Compliance</th><th>Remediation</th></tr></thead><tbody>';
     for(var i=0;i<violations.length;i++){var v=violations[i];
       h+='<tr class="violation-row" data-severity="'+esc(v.severity)+'" data-search="'+esc(((v.findingId||'')+' '+v.action+' '+v.target+' '+v.agent).toLowerCase())+'">';
       h+='<td>'+(v.findingId?'<span class="finding-id" onclick="event.stopPropagation();navigateToFinding(\\''+esc(v.findingId)+'\\')">'+esc(v.findingId)+'</span>':'<span style="color:var(--dim)">--</span>')+'</td>';
@@ -599,7 +603,7 @@ const JS = `
       h+='</td><td>';
       if(v.remediationCommand){h+='<div class="remediation-cmd"><code class="remediation-code" title="'+esc(v.remediationCommand)+'">'+esc(v.remediationCommand)+'</code><button class="copy-btn" data-cmd="'+esc(v.remediationCommand)+'" onclick="copyCmd(this)">Copy</button></div>';}else h+=esc(v.recommendation);
       h+='</td></tr>';}
-    h+='</tbody></table></div>';return h;
+    h+='</tbody></table></div></div>';return h;
   }
 
   function bindViolationFilters(){var bar=document.getElementById('violation-filters');if(!bar)return;bar.addEventListener('click',function(e){if(!e.target.classList.contains('filter-btn'))return;var sev=e.target.dataset.sev;if(sev==='all'){activeViolationFilters=new Set(['critical','high','medium','low','info']);var btns=bar.querySelectorAll('.filter-btn');for(var b=0;b<btns.length;b++)btns[b].classList.add('active');}else{if(activeViolationFilters.has(sev))activeViolationFilters.delete(sev);else activeViolationFilters.add(sev);e.target.classList.toggle('active');var ab=bar.querySelector('.filter-btn[data-sev="all"]');if(ab)ab.classList.toggle('active',activeViolationFilters.size===5);}window._applyVF();});}
@@ -677,10 +681,10 @@ const JS = `
       var agents=report.agentActivity.byAgent;var akeys=Object.keys(agents);
       if(akeys.length>0){
         var h='<h2 class="section-title">Recent Agent Activity</h2>';
-        h+='<div class="card"><table class="data-table"><thead><tr><th>Agent</th><th>Sessions</th><th>Actions</th><th>First Seen</th><th>Last Seen</th></tr></thead><tbody>';
+        h+='<div class="card"><div class="table-scroll"><table class="data-table"><thead><tr><th>Agent</th><th>Sessions</th><th>Actions</th><th>First Seen</th><th>Last Seen</th></tr></thead><tbody>';
         for(var i=0;i<akeys.length;i++){var name=akeys[i],a=agents[name];
           h+='<tr><td style="font-weight:600;color:var(--primary)">'+esc(name)+'</td><td>'+a.sessions+'</td><td>'+a.actions+'</td><td style="font-size:11px;color:var(--dim)">'+esc(formatTs(a.firstSeen))+'</td><td style="font-size:11px;color:var(--dim)">'+esc(formatTs(a.lastSeen))+'</td></tr>';}
-        h+='</tbody></table></div>';
+        h+='</tbody></table></div></div>';
         h+='<div class="card" style="margin-top:16px"><div class="empty-state">For AI-powered event analysis and narrative, run with the --analyze flag.</div></div>';
         return h;
       }

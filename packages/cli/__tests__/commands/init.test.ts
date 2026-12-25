@@ -173,9 +173,11 @@ describe('init', () => {
     const protectStep = report.nextSteps.find((s: any) => s.command === 'opena2a protect');
     expect(protectStep).toBeDefined();
     expect(protectStep.severity).toBe('critical');
-    // Actions should also include protect
-    const protectAction = report.actions.find((a: any) => a.command === 'opena2a protect');
+    // Actions should also include protect, on the scanned directory: the
+    // test's shell directory is not tempDir, so the command names it.
+    const protectAction = report.actions.find((a: any) => a.command.startsWith('opena2a protect '));
     expect(protectAction).toBeDefined();
+    expect(protectAction.command).toContain(path.basename(tempDir));
     expect(protectAction.why).toBeTruthy();
   });
 
@@ -479,8 +481,11 @@ describe('init', () => {
     const mcpToolAction = report.actions.find((a: any) => a.description.includes('MCP server permissions'));
     expect(mcpToolAction).toBeDefined();
     // MCP credential is now a regular CRED finding, so protect action covers it
-    const protectAction = report.actions.find((a: any) => a.command === 'opena2a protect');
+    const protectAction = report.actions.find((a: any) => a.command.startsWith('opena2a protect '));
     expect(protectAction).toBeDefined();
+    expect(protectAction.command).toContain(path.basename(tempDir));
+    expect(mcpToolAction.command).toMatch(/^opena2a shield init /);
+    expect(mcpToolAction.command).toContain(path.basename(tempDir));
   });
 
   it('text output keeps -N deduction format for configuration', async () => {

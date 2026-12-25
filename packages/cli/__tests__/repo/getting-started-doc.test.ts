@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isKnownCommand } from '../../src/natural/known-commands.js';
+import { cliVersionRange, describeRange, isAdmitted } from '../../scripts/capture-versions.js';
 
 /**
  * docs/getting-started.md is the first page a new user follows. Each numbered
@@ -125,6 +126,19 @@ describe('docs/getting-started.md', () => {
     expect(step?.fences[0].lines).toContain(sidecar.command);
     expect(page).toContain(`${String(sidecar.capturedAt).slice(0, 10)} from opena2a-cli v${String(sidecar.version)}`);
     expect(/exit code `(\d+)`/.exec(page)?.[1]).toBe(String(sidecar.exitCode));
+  });
+
+  it('the capture comes from the current CLI release or the one before it', () => {
+    // The page states the sidecar's version (above), so holding the sidecar to
+    // the range holds the page to it. The range, and why the release before
+    // is in it, is in scripts/capture-versions.ts.
+    expect(sidecar.package).toBe('opena2a-cli');
+    const range = cliVersionRange(REPO_ROOT);
+    const sidecarPath = `docs/${captureLinks[0].replace(/\.txt$/, '.json')}`;
+    expect(
+      isAdmitted(String(sidecar.version), range),
+      `${sidecarPath}: opena2a-cli ${String(sidecar.version)} is outside ${describeRange(range)}`,
+    ).toBe(true);
   });
 
   it('the Node.js version to look for is the floor the CLI declares', () => {

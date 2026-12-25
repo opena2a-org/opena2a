@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { protect, type ProtectOptions } from '../../src/commands/protect.js';
+import { protect, leftInSource, type MigrationResult, type ProtectOptions } from '../../src/commands/protect.js';
 
 /**
  * `protect --format json` wrote each credential it found into the report with
@@ -22,6 +22,12 @@ import { protect, type ProtectOptions } from '../../src/commands/protect.js';
  * stubs that exit 1 first on PATH (the same sandbox as protect.test.ts). No
  * test reaches the developer's keychain, vault or shell profile, and the
  * liveness check's `fetch` is a stub.
+ *
+ * A store that fails used to send the value to a second place: protect
+ * appended `export NAME="<value>"` to ~/.zshrc or ~/.bashrc, replaced the
+ * value in the source and called the credential migrated (#427). The last
+ * block makes the store fail in each way protect tells apart and compares the
+ * throwaway HOME and the source files with what they held before the run.
  */
 const sandbox = await vi.hoisted(async () => {
   const fs = await import('node:fs');
@@ -52,19 +58,29 @@ vi.mock('@inquirer/prompts', () => ({
   select: async () => 'local',
 }));
 
-// The store is the real one, in the throwaway HOME, until a test sets
-// `store.refuse`: then it fails the way a backend that echoes its input does.
-const store = vi.hoisted(() => ({ refuse: false }));
+// The store holds what it is given in memory until a test sets
+// `store.refuse`: 'write' fails the way a backend that echoes its input does,
+// 'not-installed' the way an install without secretless-ai does, and 'no-cli'
+// the way a backend whose command line tool is missing does. The real store
+// has no backend that works here: the keychain tools on PATH exit 1.
+type Refusal = false | 'write' | 'not-installed' | 'no-cli';
+// `store.refuseName` fails the write of that one name and accepts the others.
+const store = vi.hoisted(() => ({
+  refuse: false as Refusal,
+  refuseName: null as string | null,
+  held: new Map<string, string>(),
+}));
 vi.mock('secretless-ai', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const real = ('default' in actual ? actual.default : actual) as Record<string, unknown>;
-  const RealStore = real.SecretStore as new () => object;
   class SwitchedStore {
     constructor() {
-      if (!store.refuse) return new RealStore();
+      if (store.refuse === 'not-installed') throw new Error("Cannot find module 'secretless-ai'");
+      if (store.refuse === 'no-cli') throw new Error('spawnSync op ENOENT');
     }
     async setSecret(name: string, value: string): Promise<void> {
-      throw new Error(`backend refused the write: put ${name} ${value}`);
+      if (store.refuse || store.refuseName === name) throw new Error(`backend refused the write: put ${name} ${value}`);
+      store.held.set(name, value);
     }
   }
   const mod = { ...real, SecretStore: SwitchedStore };
@@ -153,6 +169,8 @@ describe('protect writes no credential value to a stream or a report', () => {
 
   afterEach(() => {
     store.refuse = false;
+    store.refuseName = null;
+    store.held.clear();
     if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
     else delete (process.stdin as { isTTY?: boolean }).isTTY;
     vi.unstubAllGlobals();
@@ -286,7 +304,7 @@ describe('protect writes no credential value to a stream or a report', () => {
   });
 
   it('a store that fails with the value it was given leaves the value out of stderr and the report', async () => {
-    store.refuse = true;
+    store.refuse = 'write';
     const { stdout, stderr } = await run({ dryRun: false, ci: true, format: 'json' });
 
     // The reason the store gave is still printed, without the value in it.
@@ -295,16 +313,6 @@ describe('protect writes no credential value to a stream or a report', () => {
     expectNoSecret(stdout, 'stdout');
     const report = JSON.parse(stdout);
     for (const { at, text } of jsonStrings(report)) expectNoSecret(text, `the JSON report at ${at}`);
-
-    // The value went to the fallback store, the shell profile of the throwaway
-    // HOME, and nowhere in the project.
-    expect(report.results.map((r: { storageLocation: string }) => r.storageLocation)).toEqual(['shell-profile', 'shell-profile']);
-    const profiles = ['.zshrc', '.bashrc']
-      .map((name) => path.join(sandbox.home, name))
-      .filter((file) => fs.existsSync(file))
-      .map((file) => fs.readFileSync(file, 'utf-8'));
-    expect(profiles.some((content) => content.includes(KEY_VALUE))).toBe(true);
-    for (const [file, content] of readTree(projectDir)) expectNoSecret(content, `the project file ${file}`);
   });
 
   it('two drift findings that share a variable name both keep their liveness result', async () => {
@@ -325,5 +333,221 @@ describe('protect writes no credential value to a stream or a report', () => {
     const drifts = report.results.filter((r: { credential: { findingId: string } }) => r.credential.findingId === 'DRIFT-001');
     expect(drifts.map((r: { credential: { envVar: string } }) => r.credential.envVar)).toEqual(['GOOGLE_API_KEY', 'GOOGLE_API_KEY']);
     expect(Object.keys(report.livenessResults)).toEqual(['GOOGLE_API_KEY', `GOOGLE_API_KEY@.mcp.json:${mcpLine}`]);
+  });
+});
+
+describe('protect writes a credential nowhere when no store accepts it (#427)', () => {
+  const PROFILES = ['.zshrc', '.bashrc', '.zprofile', '.bash_profile', '.profile'];
+  const SOURCES = [path.join('src', 'agent.ts'), path.join('src', 'maps.ts')];
+  let projectDir: string;
+  let stdinTty: PropertyDescriptor | undefined;
+  let savedShell: string | undefined;
+
+  beforeEach(() => {
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-protect-nostore-'));
+    fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name": "two-values"}\n');
+    fs.mkdirSync(path.join(projectDir, 'src'));
+    fs.writeFileSync(path.join(projectDir, SOURCES[0]), `export const client = { apiKey: "${KEY_VALUE}" };\n`);
+    fs.writeFileSync(path.join(projectDir, SOURCES[1]), `export const mapsKey = "${DRIFT_VALUE}";\n`);
+    // Every profile a shell reads exists, so an append to any of them shows.
+    for (const name of PROFILES) fs.writeFileSync(path.join(sandbox.home, name), `# ${name} of the throwaway HOME\n`);
+    vi.stubGlobal('fetch', mockFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ status: 403 });
+    stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    savedShell = process.env.SHELL;
+  });
+
+  afterEach(() => {
+    store.refuse = false;
+    store.refuseName = null;
+    store.held.clear();
+    if (savedShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = savedShell;
+    if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    vi.unstubAllGlobals();
+    for (const name of PROFILES) fs.rmSync(path.join(sandbox.home, name), { force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  async function run(options: Omit<ProtectOptions, 'targetDir'>) {
+    Object.defineProperty(process.stdin, 'isTTY', { value: !options.ci, configurable: true });
+    let stdout = '';
+    let stderr = '';
+    const text = (chunk: string | Uint8Array) =>
+      typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf-8');
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      stdout += text(chunk);
+      return true;
+    });
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      stderr += text(chunk);
+      return true;
+    });
+    let code: number;
+    try {
+      code = await protect({ ...options, targetDir: projectDir });
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+    return { code, stdout, stderr };
+  }
+
+  // Signing the project's config files appends to an event log under HOME
+  // whatever becomes of the credentials, so these runs leave it out: what is
+  // left to change HOME is the store, its policy and a shell profile.
+  const QUIET = { skipLiveness: true, skipSign: true, skipGit: true } as const;
+
+  /** The two source files, as they are on disk. */
+  const sources = () => SOURCES.map((rel) => fs.readFileSync(path.join(projectDir, rel), 'utf-8'));
+
+  const refusals: Array<{ refuse: Exclude<Refusal, false>; says: RegExp }> = [
+    { refuse: 'write', says: /Failed to store ANTHROPIC_API_KEY in vault: backend refused the write/ },
+    { refuse: 'not-installed', says: /Secretless AI is not installed/ },
+    { refuse: 'no-cli', says: /Failed to store ANTHROPIC_API_KEY: vault CLI tool not found/ },
+  ];
+
+  for (const { refuse, says } of refusals) {
+    for (const shell of ['/bin/zsh', '/bin/bash']) {
+      it(`the store fails (${refuse}) under ${shell}: nothing is written to HOME, the source is unchanged, exit 1`, async () => {
+        store.refuse = refuse;
+        process.env.SHELL = shell;
+        const homeBefore = readTree(sandbox.home);
+        const sourcesBefore = sources();
+
+        const { code, stdout, stderr } = await run({ ci: true, format: 'json', ...QUIET });
+
+        expect(code).toBe(1);
+        // No file under HOME was added or changed: no shell profile, no policy.
+        expect(readTree(sandbox.home)).toEqual(homeBefore);
+        for (const name of PROFILES) {
+          expect(fs.readFileSync(path.join(sandbox.home, name), 'utf-8')).toBe(`# ${name} of the throwaway HOME\n`);
+        }
+        // The value was stored nowhere, so it is still where it was found.
+        expect(store.held.size).toBe(0);
+        expect(sources()).toEqual(sourcesBefore);
+        expect(sourcesBefore[0]).toContain(KEY_VALUE);
+
+        // The reason, what became of the credential, and the backend command.
+        expect(stderr).toMatch(says);
+        expect(stderr).toContain('ANTHROPIC_API_KEY was not stored and stays in the source file.');
+        expect(stderr).toContain('npx secretless-ai backend set keychain');
+        expect(stderr).not.toMatch(/shell profile|\.zshrc|\.bashrc/i);
+        expectNoSecret(stderr, 'stderr');
+        expectNoSecret(stdout, 'stdout');
+
+        const report = JSON.parse(stdout);
+        expect(report).toMatchObject({ totalFound: 2, migrated: 0, failed: 0, skipped: 2 });
+        for (const result of report.results) {
+          expect(result).toMatchObject({ stored: false, storageLocation: 'none', replaced: false, policyCreated: false });
+        }
+        // Nothing left the source, so the report claims no gain: the score is
+        // the one from before the run, and verification did not pass.
+        expect(report.verificationPassed).toBe(false);
+        expect(typeof report.scoreBefore).toBe('number');
+        expect(report.scoreAfter).toBe(report.scoreBefore);
+      });
+    }
+  }
+
+  it('without --ci too the run exits 1, and the report names the backend command', async () => {
+    store.refuse = 'write';
+    const homeBefore = readTree(sandbox.home);
+    const sourcesBefore = sources();
+
+    const { code, stdout } = await run({ ci: false, format: 'text', ...QUIET });
+
+    expect(code).toBe(1);
+    expect(readTree(sandbox.home)).toEqual(homeBefore);
+    expect(sources()).toEqual(sourcesBefore);
+    expect(stdout).toContain('2 credential(s) not stored: no vault backend accepted them, so they stay in the source.');
+    expect(stdout).toContain('npx secretless-ai backend set keychain');
+    expect(stdout).toContain('2 skipped');
+    expect(stdout).not.toMatch(/shell profile/i);
+    expect(stdout).not.toMatch(/\d+ migrated/);
+    // The score is printed as it stands, with no gain beside it.
+    expect(stdout).toMatch(/Security Score: .*\d+.* \/ 100/);
+    expect(stdout).not.toMatch(/\(\+-?\d+\)/);
+    expect(stdout).not.toMatch(/credentials? (removed|migrated)/i);
+  });
+
+  for (const skipVerify of [false, true]) {
+    it(`no store accepts a credential${skipVerify ? ' under --skip-verify' : ''}: verification fails and the score stays where it was`, async () => {
+      store.refuse = 'write';
+
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ migrated: 0, skipped: 2, verificationPassed: false });
+      expect(report.scoreAfter).toBe(report.scoreBefore);
+    });
+
+    it(`the store accepts one credential of two${skipVerify ? ' under --skip-verify' : ''}: the score counts the one left, and verification fails`, async () => {
+      store.refuseName = 'ANTHROPIC_API_KEY';
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ totalFound: 2, migrated: 1, failed: 0, skipped: 1, verificationPassed: false });
+      expect(sources()[0]).toContain(KEY_VALUE);
+      expect(sources()[1]).not.toContain(DRIFT_VALUE);
+      // One of two is out of the source: the score is better than before, and
+      // it is the score the next run starts from, with the one that is left.
+      expect(report.scoreAfter).toBeGreaterThan(report.scoreBefore);
+      store.refuseName = null;
+      const next = JSON.parse((await run({ ci: true, format: 'json', skipVerify, ...QUIET })).stdout);
+      expect(next).toMatchObject({ totalFound: 1, migrated: 1, skipped: 0, verificationPassed: true });
+      expect(report.scoreAfter).toBe(next.scoreBefore);
+      expect(next.scoreAfter).toBeGreaterThan(report.scoreAfter);
+    });
+  }
+
+  it('a store that accepts every credential passes verification and raises the score', async () => {
+    for (const skipVerify of [false, true]) {
+      fs.writeFileSync(path.join(projectDir, SOURCES[0]), `export const client = { apiKey: "${KEY_VALUE}" };\n`);
+      fs.writeFileSync(path.join(projectDir, SOURCES[1]), `export const mapsKey = "${DRIFT_VALUE}";\n`);
+      const { code, stdout } = await run({ ci: true, format: 'json', skipVerify, ...QUIET });
+
+      expect(code).toBe(0);
+      const report = JSON.parse(stdout);
+      expect(report).toMatchObject({ migrated: 2, skipped: 0, verificationPassed: true });
+      expect(report.scoreAfter).toBeGreaterThan(report.scoreBefore);
+    }
+  });
+
+  it('leftInSource counts every result whose value protect did not take out of the source', () => {
+    const credential = {
+      findingId: 'CRED-001', title: 'Anthropic API Key', severity: 'critical',
+      filePath: path.join(projectDir, SOURCES[0]), line: 1, envVar: 'ANTHROPIC_API_KEY',
+    };
+    const result = (fields: Partial<MigrationResult>): MigrationResult =>
+      ({ credential, stored: false, replaced: false, policyCreated: false, ...fields });
+
+    const migrated = result({ stored: true, storageLocation: 'vault', replaced: true, policyCreated: true });
+    const notStored = result({ storageLocation: 'none' });
+    const failed = result({ error: 'EACCES: permission denied' });
+    // In the store, and still in the file: the replacement found nothing to change.
+    const storedOnly = result({ stored: true, storageLocation: 'vault' });
+
+    expect(leftInSource([migrated])).toEqual([]);
+    expect(leftInSource([migrated, notStored, failed, storedOnly])).toEqual([notStored, failed, storedOnly]);
+  });
+
+  it('a store that accepts the value still migrates it, and exits 0', async () => {
+    const { code, stdout } = await run({ ci: true, format: 'json', ...QUIET });
+
+    expect(code).toBe(0);
+    const report = JSON.parse(stdout);
+    expect(report).toMatchObject({ migrated: 2, failed: 0, skipped: 0 });
+    expect(report.results.map((r: { storageLocation: string }) => r.storageLocation)).toEqual(['vault', 'vault']);
+    // The value is in the store and in no file: not the source, not a profile.
+    expect(store.held.get('ANTHROPIC_API_KEY')).toBe(KEY_VALUE);
+    for (const content of sources()) expectNoSecret(content, 'a source file');
+    for (const name of PROFILES) {
+      expect(fs.readFileSync(path.join(sandbox.home, name), 'utf-8')).toBe(`# ${name} of the throwaway HOME\n`);
+    }
   });
 });
