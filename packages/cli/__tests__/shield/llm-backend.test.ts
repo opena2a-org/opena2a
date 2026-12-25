@@ -19,24 +19,32 @@ vi.mock('node:os', async (importOriginal) => {
 
 // Mock @opena2a/shared for LLM consent checks
 let _llmEnabled = true;
+let _consentReads = 0;
 
-vi.mock('@opena2a/shared', () => ({
-  isLlmEnabled: () => _llmEnabled,
+const sharedMock = () => ({
+  isLlmEnabled: () => { _consentReads += 1; return _llmEnabled; },
   setLlmEnabled: (v: boolean) => { _llmEnabled = v; },
-}));
+});
+
+vi.mock('@opena2a/shared', () => sharedMock());
 
 // Mock the PATH lookup for Claude Code CLI detection: the backend finds
 // `claude` with programOnPath, which starts nothing, so whether the model CLI
 // is "installed" is this value and never the test machine's PATH.
 let _claudePath: string | null = '/usr/local/bin/claude';
 let _execFileResult: string | null = null;
+let _backendLookups = 0;
+let _programStarts: string[] = [];
 
 vi.mock('../../src/util/program-on-path.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/util/program-on-path.js')>();
   return {
     ...actual,
-    programOnPath: (name: string, env?: NodeJS.ProcessEnv) =>
-      name === 'claude' ? _claudePath : actual.programOnPath(name, env),
+    programOnPath: (name: string, env?: NodeJS.ProcessEnv) => {
+      if (name !== 'claude') return actual.programOnPath(name, env);
+      _backendLookups += 1;
+      return _claudePath;
+    },
   };
 });
 
@@ -48,6 +56,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return {
     ...actual,
     execFileSync: (cmd: string, _args?: string[], _opts?: unknown) => {
+      _programStarts.push(cmd);
       // Handle 'claude' CLI calls (used by callClaudeCode)
       if (cmd === 'claude' || cmd.endsWith('/claude')) {
         if (_execFileResult === null) throw new Error('command failed');
@@ -79,6 +88,9 @@ beforeEach(() => {
   _llmEnabled = true;
   _claudePath = '/usr/local/bin/claude';
   _execFileResult = null;
+  _consentReads = 0;
+  _backendLookups = 0;
+  _programStarts = [];
   savedEnv = {
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     CLAUDECODE: process.env.CLAUDECODE,
@@ -123,9 +135,10 @@ describe('isClaudeCodeAvailable', () => {
 // ===========================================================================
 
 describe('detectBackend', () => {
-  it('prefers claude-code when available', async () => {
+  it('prefers claude-code when consent is on and it is available', async () => {
     _claudePath = '/usr/local/bin/claude';
     delete process.env.CLAUDECODE;
+    _llmEnabled = true;
 
     const result = await detectBackend();
     expect(result.backend).toBe('claude-code');
@@ -156,6 +169,7 @@ describe('detectBackend', () => {
   it('returns none when no backend available', async () => {
     _claudePath = null;
     delete process.env.ANTHROPIC_API_KEY;
+    _llmEnabled = true;
 
     const result = await detectBackend();
     expect(result.backend).toBe('none');
@@ -166,8 +180,60 @@ describe('detectBackend', () => {
     process.env.ANTHROPIC_API_KEY = 'sk-test';
     _llmEnabled = false;
 
-    const result = await detectBackend();
-    expect(result.backend).toBe('none');
+    expect(await detectBackend()).toEqual({ backend: 'none' });
+  });
+
+  it('returns none when claude-code is available but consent is off', async () => {
+    _claudePath = '/usr/local/bin/claude';
+    _llmEnabled = false;
+
+    expect(await detectBackend()).toEqual({ backend: 'none' });
+  });
+
+  it('reads consent once, and looks for no backend when it is off', async () => {
+    _llmEnabled = false;
+    await detectBackend();
+    expect(_consentReads).toBe(1);
+    expect(_backendLookups).toBe(0);
+
+    // Control: with consent on, the lookup is made and is counted.
+    _llmEnabled = true;
+    _consentReads = 0;
+    await detectBackend();
+    expect(_consentReads).toBe(1);
+    expect(_backendLookups).toBe(1);
+  });
+});
+
+describe('detectBackend when the stored consent cannot be read', () => {
+  // The backend loads @opena2a/shared at each call, so a new mock and a
+  // cleared module cache change what its next call gets.
+  function replaceShared(factory: () => Record<string, unknown>): void {
+    vi.resetModules();
+    vi.doMock('@opena2a/shared', factory);
+  }
+
+  afterEach(() => replaceShared(sharedMock));
+
+  const unreadable: [string, () => Record<string, unknown>][] = [
+    ['the shared package does not load', () => { throw new Error('cannot load'); }],
+    ['the function is missing', () => ({ default: {} })],
+    ['the function throws', () => ({ isLlmEnabled: () => { throw new Error('cannot read'); } })],
+  ];
+
+  it.each(unreadable)('returns none with an API key set: %s', async (_label, factory) => {
+    replaceShared(factory);
+    _claudePath = null;
+    process.env.ANTHROPIC_API_KEY = 'sk-test';
+
+    expect(await detectBackend()).toEqual({ backend: 'none' });
+  });
+
+  it.each(unreadable)('returns none with claude-code available: %s', async (_label, factory) => {
+    replaceShared(factory);
+    _claudePath = '/usr/local/bin/claude';
+
+    expect(await detectBackend()).toEqual({ backend: 'none' });
   });
 });
 
@@ -224,6 +290,32 @@ describe('callClaudeCode', () => {
 // ===========================================================================
 
 describe('callLlm', () => {
+  it.each([
+    ['claude-code is available', '/usr/local/bin/claude'],
+    ['only an API key is set', null],
+  ])('starts no process and makes no request when consent is off and %s', async (_label, claudePath) => {
+    _claudePath = claudePath;
+    _execFileResult = JSON.stringify({ result: '{"answer": "test"}' });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [{ type: 'text', text: '{"result": "api"}' }] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      _llmEnabled = false;
+      expect(await callLlm('system', 'user', 200)).toBeNull();
+      expect(_programStarts).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Control: the same call with consent on is seen by one of the two.
+      _llmEnabled = true;
+      expect(await callLlm('system', 'user', 200)).not.toBeNull();
+      expect(_programStarts.length + fetchMock.mock.calls.length).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('returns null when no backend available', async () => {
     _claudePath = null;
     delete process.env.ANTHROPIC_API_KEY;
