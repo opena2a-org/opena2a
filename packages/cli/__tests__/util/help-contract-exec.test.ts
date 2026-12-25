@@ -125,6 +125,15 @@ function hardcodedCredential(s: Sandbox): void {
   put(s, 'config.ts', `const key = "${FAKE_KEY}";\n`);
 }
 
+/**
+ * A vault that takes the credential of `hardcodedCredential`: the sandbox's
+ * vault backend pointed at the local stub, which answers the one write.
+ */
+const reachableVault: Pick<ExitCase, 'env' | 'routes'> = {
+  env: (s) => ({ VAULT_ADDR: s.url, VAULT_TOKEN: 'test-vault-token' }),
+  routes: { 'POST /v1/secret/data/secret/ANTHROPIC_API_KEY': [200, {}] },
+};
+
 const LOGIN = {
   accessToken: 'test-access-token',
   refreshToken: 'test-refresh-token',
@@ -543,22 +552,19 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
       { when: 'nothing found', args: ['protect', '--ci'] },
       { when: 'a --dry-run that found text credentials', args: ['protect', '--dry-run'], setup: hardcodedCredential },
       {
-        // The vault is unreachable, so the credential goes to the shell profile in the sandbox HOME.
         when: 'credentials migrated',
         args: ['protect', '--ci', '--skip-liveness', '--skip-sign', '--skip-git', '--skip-verify'],
         setup: hardcodedCredential,
+        ...reachableVault,
         output: /1 migrated/,
       },
     ],
     '1': [
       {
-        when: '--ci was given and no store accepted a credential (reported as skipped, it stays in the source)',
+        // The sandbox's vault backend has no VAULT_* set, and there is no second store.
+        when: 'no store accepted a credential (reported as skipped, it stays in the source and is written nowhere else)',
         args: ['protect', '--ci', '--skip-liveness', '--skip-sign', '--skip-git', '--skip-verify'],
-        setup: (s) => {
-          hardcodedCredential(s);
-          // The shell profile the fallback appends to is a directory.
-          mkdirSync(join(s.home, '.bashrc'));
-        },
+        setup: hardcodedCredential,
         output: /1 skipped/,
       },
       {
@@ -570,6 +576,7 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
           // Stored, but the source file cannot be rewritten.
           lock(join(s.project, 'config.ts'), 0o444);
         },
+        ...reachableVault,
         output: /1 failed/,
       },
       { when: 'the directory does not exist', args: (s) => ['protect', join(s.project, 'missing')] },
