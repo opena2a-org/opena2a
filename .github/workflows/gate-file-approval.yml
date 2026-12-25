@@ -28,6 +28,27 @@
 # required job context from ever being an always-green bypass; the conclusion
 # "neutral" is forbidden for any blocking state because required checks treat
 # it as passing.
+#
+# A merge group run is different: it executes the copy of this file in the
+# merge group commit's own tree, not the base branch's copy. For a pull
+# request that changes this file, the queue run is therefore the changed copy
+# judging itself, and nothing in it can be relied on. The queue run is safe
+# only on this assumption: the base branch's copy passed on the pull
+# request's head first, on a pull_request_target run, with the tripwire and
+# an approving review on that head. That holds only while branch protection
+# requires the "Gate file approval" check before a pull request may enter
+# the queue.
+#
+# The merge group bind refuses a pull request whose branch is behind in a
+# file it changes. The pull request's files are read from a three-dot
+# comparison of the queue base with the head, so each blob is the head's
+# own. The merge group's blobs are the merged result. When a file the pull
+# request changes was also changed on the base since the branch last took
+# the base in, the two differ and the bind fails, most often with "The blob
+# of <path> is ... in the merge group and ... in the pull request." The
+# remedy is to update the pull request's branch with main and queue it again.
+# The update moves the head, so the approving review must be given again on
+# the new head.
 name: Gate file approval
 
 on:
@@ -68,13 +89,14 @@ jobs:
       - name: Evaluate and post the check run
         run: |
           set -euo pipefail
-          # The approver set: whitespace-separated logins, the owner and the
-          # gate-reviewer App's bot. Changing it is itself a gate-file change,
+          # The approver set: whitespace-separated logins, the owner, the
+          # gate-reviewer App's bot and the CI reviewer App's bot (a review-only
+          # App). Changing it is itself a gate-file change,
           # so the change is judged by the current set. This ONE variable
           # feeds both the review-event early exit and the evaluation filter
           # below, through the one membership definition in approver_jq, so
           # the two predicates cannot diverge: they share both.
-          approvers="thebenignhacker benign-gate-reviewer[bot]"
+          approvers="thebenignhacker benign-gate-reviewer[bot] lication-reviewer[bot]"
 
           # Membership, defined once in jq; both predicates below call it with
           # the same $approvers. A login is a member only when it equals one
@@ -295,8 +317,8 @@ jobs:
             # the step under set -e and would leave M with no verdict until
             # the queue times out. This exit trap posts a failure on M in
             # that case. It is removed immediately before each post of the
-            # step's own, so M never receives a second check run, and it is
-            # never set on pull request events.
+            # step's own, so the trap never posts beside one of them, and it
+            # is never set on pull request events.
             # shellcheck disable=SC2329 # invoked by the exit trap below
             mg_post_failure_on_exit() {
               mg_exit_status=$?
@@ -433,16 +455,31 @@ jobs:
           fi
 
           # The step's own post follows; a merge group's exit trap is removed
-          # first so that M receives exactly one check run.
+          # first, so the trap adds no check run beside the step's own. A
+          # post that fails is tried once more after a short wait, so one
+          # failed post still leaves the commit with one check run. When
+          # both tries fail, the commit has no check run from this run: the
+          # step says so and fails. A first try that reached the API and
+          # failed afterwards can leave two check runs with the same verdict.
           trap - EXIT
-          gh api -X POST "repos/$REPO/check-runs" \
-            -f name='Gate file approval' \
-            -f head_sha="$TARGET_SHA" \
-            -f status=completed \
-            -f conclusion="$conclusion" \
-            -f 'output[title]'="$title" \
-            -f 'output[summary]'="$summary" \
-            --jq '"check_run id=" + (.id|tostring) + " conclusion=" + .conclusion'
+          post_verdict() {
+            gh api -X POST "repos/$REPO/check-runs" \
+              -f name='Gate file approval' \
+              -f head_sha="$TARGET_SHA" \
+              -f status=completed \
+              -f conclusion="$conclusion" \
+              -f 'output[title]'="$title" \
+              -f 'output[summary]'="$summary" \
+              --jq '"check_run id=" + (.id|tostring) + " conclusion=" + .conclusion'
+          }
+          if ! post_verdict; then
+            echo "The post of the check run failed; trying once more."
+            sleep 5
+            if ! post_verdict; then
+              echo "::error::The 'Gate file approval' check run ($conclusion: $title) could not be posted on $TARGET_SHA in two tries, so that commit has no verdict from this run. Re-run this job to evaluate again."
+              exit 1
+            fi
+          fi
 
           # Mirror only genuine failures in the job status: exit 0 iff the
           # conclusion is in the explicit two-value allowlist, so any future

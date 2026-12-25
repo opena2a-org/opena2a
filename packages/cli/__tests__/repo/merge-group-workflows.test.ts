@@ -536,8 +536,12 @@ describe('merge-group bind block', () => {
     expect(relay).toBe(gate);
   });
 
-  it('finds the approver set the gate script names: the owner and the gate-reviewer bot', () => {
-    expect(APPROVERS.split(' ')).toEqual(['thebenignhacker', 'benign-gate-reviewer[bot]']);
+  it('finds the approver set the gate script names: the owner, the gate-reviewer bot and the CI reviewer bot', () => {
+    expect(APPROVERS.split(' ')).toEqual([
+      'thebenignhacker',
+      'benign-gate-reviewer[bot]',
+      'lication-reviewer[bot]',
+    ]);
   });
 
   it('has bash and jq to run the workflow scripts', () => {
