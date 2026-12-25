@@ -417,7 +417,7 @@ export async function init(options: InitOptions): Promise<number> {
     }
 
     // Contextual tip
-    const tip = getContextualTip(report);
+    const tip = getContextualTip(report, targetDir);
     if (tip) {
       process.stdout.write(dim(`  Tip: ${tip.command}`) + '\n');
       const wrappedTipText = wordWrap(tip.text, 68, 7);
@@ -818,6 +818,10 @@ function generateActions(
   targetDir?: string,
 ): ActionItem[] {
   const actions: ActionItem[] = [];
+  // protect and shield init act on the directory they are given, else on the
+  // one they are run in, so each command names the scanned directory the way
+  // a Fix does (see inReportDir).
+  const scoped = (command: string): string => targetDir ? inReportDir(command, targetDir) : command;
 
   // Template env leak first — it is critical and, unlike source credentials,
   // has no `opena2a protect` migration path (protect must not rewrite a
@@ -854,7 +858,7 @@ function generateActions(
 
     actions.push({
       description: `Migrate ${textCreds.length} hardcoded credential${textCreds.length === 1 ? '' : 's'} to a vault`,
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'Credentials in source files are readable by anyone with repo access. A vault stores them encrypted, rotates them automatically, and provides an audit trail.',
       approach: 'Moves keys to environment variables backed by an encrypted vault. Keys rotate without code changes, and access is auditable.',
       detail: `Keys found: ${breakdownParts}`,
@@ -922,7 +926,7 @@ function generateActions(
   if (envCheck?.status === 'warn') {
     actions.push({
       description: 'Add .env to .gitignore',
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'Adding .env to .gitignore prevents secrets from entering version control. Existing tracked .env files also need `git rm --cached .env`.',
     });
   }
@@ -932,7 +936,7 @@ function generateActions(
   if (gitignoreCheck?.status !== 'pass') {
     actions.push({
       description: 'Create .gitignore with .env exclusion',
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'Without a .gitignore, build artifacts and sensitive files can be committed accidentally. Protect creates one with .env exclusion to prevent secret leaks.',
     });
   }
@@ -953,7 +957,7 @@ function generateActions(
   if (llmCheck) {
     actions.push({
       description: 'Secure LLM server',
-      command: 'opena2a shield init',
+      command: scoped('opena2a shield init'),
       why: 'A local LLM server without authentication accepts requests from any process on the network. shield init runs the 11-step setup that includes runtime guard binding and access policy.',
     });
   }
@@ -963,7 +967,7 @@ function generateActions(
   if (mcpToolsFinding) {
     actions.push({
       description: 'Review and lock down MCP server permissions',
-      command: 'opena2a shield init',
+      command: scoped('opena2a shield init'),
       why: 'MCP servers with filesystem or shell access can read, modify, or delete files when invoked by an AI assistant. shield init walks each server, captures a signed baseline, and applies the recommended permission policy.',
     });
   }
@@ -973,7 +977,7 @@ function generateActions(
   if (mcpCredFinding) {
     actions.push({
       description: 'Move MCP config credentials to environment variables',
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'API keys hardcoded in MCP config files are stored in plaintext. Environment variables keep credentials out of the project directory and version control.',
     });
   }
@@ -983,7 +987,7 @@ function generateActions(
   if (aiConfigFinding) {
     actions.push({
       description: 'Exclude AI instruction files from git',
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'AI instruction files reveal tooling choices and system prompts when committed to a public repository. Adding them to .git/info/exclude keeps them local without modifying .gitignore.',
     });
   }
@@ -993,7 +997,7 @@ function generateActions(
   if (actions.length < 5 && secConfig?.status !== 'pass') {
     actions.push({
       description: 'Sign config files for integrity monitoring',
-      command: 'opena2a protect',
+      command: scoped('opena2a protect'),
       why: 'Signed baselines let you detect unintended config changes before they affect runtime behavior.',
     });
   }
@@ -1226,6 +1230,7 @@ function inReportDir(command: string, reportDir: string): string {
 
 function getContextualTip(
   report: InitReport,
+  reportDir: string,
 ): { text: string; command: string } | null {
   const credCount = report.credentialFindings;
   const criticalCount = report.credentialsBySeverity['critical'] ?? 0;
@@ -1238,24 +1243,24 @@ function getContextualTip(
     if (hasDrift && hasAwsDrift) {
       return {
         text: `${credCount} credential${credCount === 1 ? '' : 's'} in source files, including AWS keys with potential Bedrock access. opena2a protect moves them to Secretless AI (encrypted local vault) and runs a live STS + Bedrock check to confirm actual exposure.`,
-        command: 'opena2a protect',
+        command: inReportDir('opena2a protect', reportDir),
       };
     }
     if (hasDrift && hasGcpDrift) {
       return {
         text: `${credCount} credential${credCount === 1 ? '' : 's'} in source files, including Google keys with potential Gemini access. opena2a protect moves them to Secretless AI (local vault, OS keychain, 1Password, Vault, or GCP Secret Manager) and verifies live Generative Language API access.`,
-        command: 'opena2a protect',
+        command: inReportDir('opena2a protect', reportDir),
       };
     }
     if (criticalCount > 0) {
       return {
         text: `${criticalCount} critical credential${criticalCount === 1 ? '' : 's'} in source files — anyone with repo access can use them now. opena2a protect moves them to Secretless AI (local vault, OS keychain, 1Password, Vault, or GCP Secret Manager) and rewrites the source files to reference env vars.`,
-        command: 'opena2a protect',
+        command: inReportDir('opena2a protect', reportDir),
       };
     }
     return {
       text: `${credCount} credential${credCount === 1 ? '' : 's'} in source files. opena2a protect moves them to Secretless AI, rewrites the source to use env var references, and updates .gitignore.`,
-      command: 'opena2a protect',
+      command: inReportDir('opena2a protect', reportDir),
     };
   }
 
@@ -1263,7 +1268,7 @@ function getContextualTip(
   if (hasMcpCred) {
     return {
       text: 'Credentials in MCP config files are read by every AI tool that loads the config. opena2a protect moves them to Secretless AI (1Password, GCP Secret Manager, Vault, or local vault) and injects them as env vars at runtime — no more plaintext in config files.',
-      command: 'opena2a protect',
+      command: inReportDir('opena2a protect', reportDir),
     };
   }
 
@@ -1271,7 +1276,7 @@ function getContextualTip(
   if (hasAiConfig) {
     return {
       text: 'AI tool config files (Claude, Cursor, Copilot) have fixable issues. opena2a protect applies all auto-fixable changes in one pass and signs the files so Guard can detect future unauthorized changes.',
-      command: 'opena2a protect',
+      command: inReportDir('opena2a protect', reportDir),
     };
   }
 
@@ -1279,7 +1284,7 @@ function getContextualTip(
   if (hasLLM) {
     return {
       text: 'An unauthenticated LLM server is running locally. opena2a shield init runs the 11-step setup that binds runtime guard, captures a signed baseline, and applies an access policy.',
-      command: 'opena2a shield init',
+      command: inReportDir('opena2a shield init', reportDir),
     };
   }
 
@@ -1294,19 +1299,19 @@ function getContextualTip(
   if (report.securityScore >= 90) {
     return {
       text: `Strong baseline. HackMyAgent runs ${hmaChecksPhrase('checks')} including agent-layer attacks, MCP exploitation, and OASB-1 + OASB-2 compliance scoring.`,
-      command: 'opena2a secure',
+      command: inReportDir('opena2a secure', reportDir),
     };
   }
   if (report.securityScore >= 70) {
     return {
       text: 'Good posture. opena2a guard sign creates signed baselines for your config files — Guard will alert if anything changes without a new signature.',
-      command: 'opena2a guard sign',
+      command: inReportDir('opena2a guard sign', reportDir),
     };
   }
 
   return {
     text: 'opena2a shield init runs the 11-step orchestration: ARP runtime monitoring, Guard config integrity baseline, Secretless credential migration, and HackMyAgent scan coverage.',
-    command: 'opena2a shield init',
+    command: inReportDir('opena2a shield init', reportDir),
   };
 }
 
