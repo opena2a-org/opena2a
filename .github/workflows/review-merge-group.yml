@@ -17,6 +17,26 @@
 # pr-review.yml has no merge_group trigger, so on a merge group the "review"
 # context is this job's alone. The job carries no name, like the job in
 # pr-review.yml, so its context is its id.
+#
+# A merge group run executes the copy of this file in the merge group
+# commit's own tree, not the base branch's copy. For a pull request that
+# changes this file, the queue run is therefore the changed copy, and nothing
+# in it can be relied on. The queue run is safe only on this assumption: the
+# base branch's copy of gate-file-approval.yml passed on the pull request's
+# head first, which for a change under .github/ takes an approving review
+# from a listed approver on that head. That holds only while branch
+# protection requires the "Gate file approval" check before a pull request
+# may enter the queue.
+#
+# The bind refuses a pull request whose branch is behind in a file it
+# changes. The pull request's files are read from a three-dot comparison of
+# the queue base with the head, so each blob is the head's own. The merge
+# group's blobs are the merged result. When a file the pull request changes
+# was also changed on the base since the branch last took the base in, the
+# two differ and the bind fails, most often with "The blob of <path> is ...
+# in the merge group and ... in the pull request." The remedy is to update
+# the pull request's branch with main and queue it again. The update moves
+# the head, so the review must pass again on the new head.
 name: Merge group review
 
 on:

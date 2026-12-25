@@ -12,13 +12,14 @@
  * the reads the workflow makes and checks the exit status, the reason it
  * prints and the check run it posts. The cases cover a bound merge group,
  * each clause of the bind that can leave it unbound, each conclusion a review
- * attempt can carry, and each refusal of the review relay. jq and bash must
- * be on PATH, as they are on the runners.
+ * attempt can carry, and each refusal of the review relay. The last cases
+ * fail the gate's final post once and twice, and check the second try and
+ * the message. jq and bash must be on PATH, as they are on the runners.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -110,7 +111,7 @@ test('the bind block reads only its inputs and calls no API', () => {
 // an array under "replies" is one body per call in order, and {"fail": true}
 // (or no entry) exits 1 as a failed read does. A POST to check-runs with no
 // entry is answered with the posted fields and an id. Every call is appended
-// to GH_STUB_LOG as one JSON line.
+// to GH_STUB_LOG as one JSON line, with "ok" false for a call that fails.
 const GH_STUB = `#!/usr/bin/env node
 const fs = require('node:fs');
 const cp = require('node:child_process');
@@ -133,7 +134,6 @@ for (let i = 1; i < args.length; i++) {
   else apiPath = a;
 }
 const key = method + ' ' + apiPath;
-fs.appendFileSync(process.env.GH_STUB_LOG, JSON.stringify({ key, fields }) + '\\n');
 const fixtures = JSON.parse(fs.readFileSync(process.env.GH_STUB_FIXTURES, 'utf8'));
 const countsFile = process.env.GH_STUB_LOG + '.counts';
 const counts = fs.existsSync(countsFile) ? JSON.parse(fs.readFileSync(countsFile, 'utf8')) : {};
@@ -151,7 +151,9 @@ if (Object.prototype.hasOwnProperty.call(fixtures, key)) {
 } else {
   reply = { fail: true };
 }
-if (reply && typeof reply === 'object' && reply.fail === true) {
+const ok = !(reply && typeof reply === 'object' && reply.fail === true);
+fs.appendFileSync(process.env.GH_STUB_LOG, JSON.stringify({ key, fields, ok }) + '\\n');
+if (!ok) {
   process.stderr.write('gh: Not Found (HTTP 404)\\n');
   process.exit(1);
 }
@@ -172,6 +174,9 @@ function ensureStub() {
   mkdirSync(stubDir);
   writeFileSync(path.join(stubDir, 'gh'), GH_STUB);
   chmodSync(path.join(stubDir, 'gh'), 0o755);
+  // The wait before a second post is recorded, not waited out.
+  writeFileSync(path.join(stubDir, 'sleep'), '#!/bin/sh\necho "$*" >> "$GH_STUB_LOG.sleeps"\n');
+  chmodSync(path.join(stubDir, 'sleep'), 0o755);
 }
 process.on('exit', () => {
   if (workDir) rmSync(workDir, { recursive: true, force: true });
@@ -204,7 +209,10 @@ function runWorkflow(script, env, fixtures) {
     .split('\n')
     .filter(Boolean)
     .map((l) => JSON.parse(l));
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr, calls };
+  const sleeps = existsSync(`${logFile}.sleeps`)
+    ? readFileSync(`${logFile}.sleeps`, 'utf8').split('\n').filter(Boolean)
+    : [];
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, calls, sleeps };
 }
 
 // --- The world a bound merge group lives in -----------------------------------
@@ -748,5 +756,84 @@ for (const c of GATE_CASES) {
       r.calls.every((call) => call.key.startsWith('GET ') || call.key === CHECK_RUNS),
       'the gate posts nothing but its check run',
     );
+  });
+}
+
+// --- The gate's final post, failed once and failed twice -----------------------
+
+const FAILED_POST = { fail: true };
+const POSTED = { id: 2001, conclusion: 'success' };
+const RETRY_NOTE = 'The post of the check run failed; trying once more.';
+
+// The same verdict reached two ways: on a bound merge group, where the check
+// run goes on M, and on a pull request event, where it goes on the head.
+const POST_EVENTS = [
+  {
+    name: 'merge group',
+    env: () => baseEnv({ PR_NUMBER: '', HEAD_SHA: '', REVIEW_AUTHOR: '' }),
+    fixtures: (over) => gateFixtures(over),
+    target: M,
+  },
+  {
+    name: 'pull request',
+    env: () => ({
+      GH_TOKEN: 'stub-token',
+      REPO,
+      EVENT_NAME: 'pull_request_target',
+      PR_NUMBER: String(PR),
+      HEAD_SHA: H,
+      MG_HEAD_SHA: '',
+      MG_BASE_SHA: '',
+      MG_HEAD_REF: '',
+      MG_BASE_REF: '',
+      REVIEW_AUTHOR: '',
+    }),
+    fixtures: (over) => ({
+      [`GET repos/${REPO}/pulls/${PR}`]: PULL,
+      [`GET repos/${REPO}/pulls/${PR}/files`]: FILES,
+      ...over,
+    }),
+    target: H,
+  },
+];
+
+for (const e of POST_EVENTS) {
+  test(`gate final post, ${e.name}: a first post that fails and a second that succeeds leave one check run`, () => {
+    const r = runWorkflow(GATE_SCRIPT, e.env(), e.fixtures({ [CHECK_RUNS]: { replies: [FAILED_POST, POSTED] } }));
+    assert.equal(r.status, 0, `exit 0\n${r.stdout}${r.stderr}`);
+    const posts = r.calls.filter((call) => call.key === CHECK_RUNS);
+    assert.deepEqual(
+      posts.map((call) => call.ok),
+      [false, true],
+      'two posts: the first fails, the second succeeds',
+    );
+    assert.equal(posts.filter((call) => call.ok).length, 1, 'exactly one check run exists');
+    assert.deepEqual(posts[1].fields, posts[0].fields, 'the second post carries the same verdict as the first');
+    assert.equal(posts[1].fields.name, 'Gate file approval');
+    assert.equal(posts[1].fields.head_sha, e.target);
+    assert.equal(posts[1].fields.conclusion, 'success');
+    assert.equal(posts[1].fields['output[title]'], 'No gate files touched');
+    const out = r.stdout.split('\n');
+    assert.ok(out.includes(RETRY_NOTE), `says a second post follows:\n${r.stdout}`);
+    assert.ok(out.includes('check_run id=2001 conclusion=success'), `prints the check run posted:\n${r.stdout}`);
+    assert.equal(errorLine(r.stdout), null);
+    assert.deepEqual(r.sleeps, ['5'], 'one wait between the two posts');
+  });
+
+  test(`gate final post, ${e.name}: two posts that fail end the step as failed with a message`, () => {
+    const r = runWorkflow(GATE_SCRIPT, e.env(), e.fixtures({ [CHECK_RUNS]: FAILED_POST }));
+    assert.equal(r.status, 1, `exit 1\n${r.stdout}${r.stderr}`);
+    const posts = r.calls.filter((call) => call.key === CHECK_RUNS);
+    assert.deepEqual(
+      posts.map((call) => call.ok),
+      [false, false],
+      'two posts, both failed, and no third from the exit trap',
+    );
+    assert.equal(
+      errorLine(r.stdout),
+      `The 'Gate file approval' check run (success: No gate files touched) could not be posted on ${e.target} in two tries, ` +
+        'so that commit has no verdict from this run. Re-run this job to evaluate again.',
+    );
+    assert.deepEqual(r.sleeps, ['5'], 'one wait between the two posts');
   });
 }
