@@ -10,6 +10,11 @@
  * of signatures.json, and a policy.accepted event. The hash named must be the
  * policy's own, so what is recorded is what was shown. There is no prompt and
  * no flag in place of the hash.
+ *
+ * A policy that matches its record can still have a signature made over other
+ * content, which fails selfcheck's artifact-signatures row. diff then names the
+ * signature as what differs, and accept re-signs policy.yaml and leaves the
+ * record as it is.
  */
 
 import { createHash } from 'node:crypto';
@@ -28,7 +33,7 @@ import {
   shellQuote,
   type PolicyRecord,
 } from './integrity.js';
-import { resignArtifact } from './signing.js';
+import { loadSignatures, resignArtifact } from './signing.js';
 import { bold, gray, green, red, yellow } from '../util/colors.js';
 
 /** The file both commands act on, as their messages name it. */
@@ -71,6 +76,12 @@ export interface PolicyDiffResult {
   baseline: PolicyBaseline;
   /** null when there is nothing to compare with (baseline `none`). */
   changes: PolicyChange[] | null;
+  /**
+   * The hash signatures.json holds for policy.yaml. Present only when the
+   * policy matches its record and that hash is not the policy's.
+   */
+  staleSignature?: string;
+  /** null when the policy matches both its record and its signature. */
   acceptCommand: string | null;
 }
 
@@ -206,6 +217,16 @@ function generatedFromLastScan(): { policy: unknown; scanTime: string } | null {
   }
 }
 
+/**
+ * The hash signatures.json holds for policy.yaml when it is not `hash`, or
+ * null when they agree or no signature is recorded: the states selfcheck passes.
+ */
+function staleSignatureOf(hash: string): string | null {
+  const entry = loadSignatures()?.signatures?.find((s) => s.filePath === SHIELD_POLICY_FILE);
+  if (entry === undefined || entry.hash === `sha256:${hash}`) return null;
+  return String(entry.hash);
+}
+
 function compare(read: Extract<PolicyRead, { ok: true }>): Comparison {
   const record = readPolicyRecord();
   const recorded = record !== null && record !== 'unreadable' ? record : null;
@@ -214,16 +235,19 @@ function compare(read: Extract<PolicyRead, { ok: true }>): Comparison {
     recordedHash: recorded?.hash ?? null,
     currentHash: read.hash,
   };
+  const acceptCommand = `opena2a shield policy accept ${read.hash.slice(0, HASH_PREFIX_LENGTH)}`;
 
   if (recorded !== null && recorded.hash === read.hash) {
     const copy = readRecordedCopy(recorded);
+    const staleSignature = staleSignatureOf(read.hash);
     return {
       result: {
         status: 'unchanged',
         ...base,
         baseline: copy.state === 'usable' ? 'recordedCopy' : 'none',
         changes: [],
-        acceptCommand: null,
+        ...(staleSignature !== null ? { staleSignature } : {}),
+        acceptCommand: staleSignature !== null ? acceptCommand : null,
       },
       record,
       copy,
@@ -254,7 +278,7 @@ function compare(read: Extract<PolicyRead, { ok: true }>): Comparison {
       ...base,
       baseline,
       changes,
-      acceptCommand: `opena2a shield policy accept ${read.hash.slice(0, HASH_PREFIX_LENGTH)}`,
+      acceptCommand,
     },
     record,
     copy,
@@ -436,7 +460,15 @@ function bodyLines(c: Comparison): string[] {
 function comparisonText(c: Comparison): string {
   const { result } = c;
   if (result.status === 'unchanged') {
-    return bold(`Shield Policy: no changes since it was recorded (${escapeInvisible(result.recordedAt ?? '')}).`) + '\n';
+    const unchanged = bold(`Shield Policy: no changes since it was recorded (${escapeInvisible(result.recordedAt ?? '')}).`) + '\n';
+    if (result.staleSignature === undefined) return unchanged;
+    const signed = result.staleSignature.replace(/^sha256:/, '').slice(0, HASH_PREFIX_LENGTH);
+    return unchanged + [
+      yellow('The signature of policy.yaml in signatures.json, not the policy, differs from the record.'),
+      `  Signed    ${escapeInvisible(signed)}`,
+      `  Now       ${result.currentHash.slice(0, HASH_PREFIX_LENGTH)}`,
+      `  To re-sign the policy as it is now: ${result.acceptCommand}`,
+    ].join('\n') + '\n';
   }
   const lines = [bold(header(c)), gray(DIVIDER), ...bodyLines(c), gray(DIVIDER)];
   if (result.recordedHash !== null) {
@@ -487,10 +519,34 @@ export function policyDiff(options: { json: boolean }): number {
   return 0;
 }
 
+/** Write the policy.accepted event. Returns why it was not written, or null. */
+function writeAcceptedEvent(target: string, detail: Record<string, unknown>): string | null {
+  try {
+    writeEvent({
+      source: 'shield',
+      category: 'integrity',
+      severity: 'medium',
+      agent: null,
+      sessionId: null,
+      action: 'policy.accepted',
+      target,
+      outcome: 'allowed',
+      detail,
+      orgId: null,
+      managed: false,
+      agentId: null,
+    });
+    return null;
+  } catch (err) {
+    return errorMessage(err);
+  }
+}
+
 /**
  * `opena2a shield policy accept <hash>`: print the comparison, then record
  * the policy as it is now, when `hash` is at least 12 hex characters of the
- * sha256 of the bytes compared. Every refusal records nothing.
+ * sha256 of the bytes compared. A policy that matches its record is re-signed
+ * when its signature is stale. Every refusal records and signs nothing.
  */
 export function policyAccept(hash: string | undefined, options: { json: boolean }): number {
   const refuse = (reason: string): number => {
@@ -541,45 +597,36 @@ export function policyAccept(hash: string | undefined, options: { json: boolean 
     );
   }
 
-  // 6. Already the record.
-  if (comparison.result.status === 'unchanged') {
+  // 6. Already the record, and signed as it is.
+  const { staleSignature } = comparison.result;
+  const signatureOnly = staleSignature !== undefined;
+  if (comparison.result.status === 'unchanged' && !signatureOnly) {
     return notRecorded('The policy matches the recorded policy; nothing to record.', 0);
   }
 
-  // 7. Record the bytes compared: the hash and its copy, the policy.yaml
-  // signature entry alone, then the event.
-  recordPolicyContent(read.buffer);
+  // 7. Record the bytes compared: the hash and its copy (left as they are when
+  // they already hold these bytes), the policy.yaml signature entry alone,
+  // then the event.
+  if (!signatureOnly) recordPolicyContent(read.buffer);
   resignArtifact(SHIELD_POLICY_FILE, read.buffer);
-  let eventError: string | null = null;
-  try {
-    writeEvent({
-      source: 'shield',
-      category: 'integrity',
-      severity: 'medium',
-      agent: null,
-      sessionId: null,
-      action: 'policy.accepted',
-      target: policyPath,
-      outcome: 'allowed',
-      detail: {
-        previousHash: comparison.result.recordedHash,
-        hash: read.hash,
-        baseline: comparison.result.baseline,
-        added: entriesOf(comparison.result.changes, 'added'),
-        removed: entriesOf(comparison.result.changes, 'removed'),
-      },
-      orgId: null,
-      managed: false,
-      agentId: null,
-    });
-  } catch (err) {
-    eventError = errorMessage(err);
-  }
+  const eventError = writeAcceptedEvent(policyPath, {
+    previousHash: comparison.result.recordedHash,
+    hash: read.hash,
+    ...(signatureOnly ? { previousSignature: staleSignature } : {}),
+    baseline: comparison.result.baseline,
+    added: entriesOf(comparison.result.changes, 'added'),
+    removed: entriesOf(comparison.result.changes, 'removed'),
+  });
 
+  const resigned = 'The policy matches the recorded policy; re-signed policy.yaml.';
   if (options.json) {
-    writeJson({ ...comparison.result, recorded: true });
+    writeJson(signatureOnly
+      ? { ...comparison.result, recorded: false, resigned: true, reason: resigned }
+      : { ...comparison.result, recorded: true });
   } else {
-    process.stdout.write(green(`  Recorded the policy as it is now (${shown}) and re-signed policy.yaml.`) + '\n');
+    process.stdout.write(green(signatureOnly
+      ? `  ${resigned}`
+      : `  Recorded the policy as it is now (${shown}) and re-signed policy.yaml.`) + '\n');
     process.stdout.write('  Verify: opena2a shield selfcheck\n');
   }
   if (eventError !== null) {

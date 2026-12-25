@@ -776,6 +776,112 @@ describe('policy diff and accept refusals', () => {
 });
 
 // ---------------------------------------------------------------------------
+// A policy that matches its record, with a signature over other content
+// ---------------------------------------------------------------------------
+
+describe('a stale policy.yaml signature on a policy that matches its record', () => {
+  const STALE = `sha256:${'0123456789ab'.padEnd(64, 'c')}`;
+
+  /** Recorded and signed, then the policy.yaml entry set to another hash. */
+  function recordWithStaleSignature(): void {
+    writeScan();
+    recordPolicy();
+    const store = loadSignatures()!;
+    store.signatures.find((s) => s.filePath === 'policy.yaml')!.hash = STALE;
+    fs.writeFileSync(shieldFile('signatures.json'), JSON.stringify(store, null, 2));
+  }
+
+  function recordedAt(): string {
+    return JSON.parse(fs.readFileSync(shieldFile('policy-hash.json'), 'utf-8')).recordedAt;
+  }
+
+  it('the steps selfcheck and then diff name, run as printed, clear the row', async () => {
+    recordWithStaleSignature();
+    const failing = await run(['selfcheck']);
+    expect(failing.rc).toBe(1);
+    expect(rowLine(failing.out, 'policy')).toMatch(/^\s*PASS\s/);
+    expect(rowLine(failing.out, 'artifact-signatures')).toMatch(/^\s*FAIL\s/);
+
+    let output = rowLine(failing.out, 'artifact-signatures');
+    for (const verb of ['diff', 'accept']) {
+      const commands = commandsIn(output);
+      expect(commands, output).toHaveLength(1);
+      const { subcommand, args } = parseRegistered(commands[0]);
+      expect(args[0]).toBe(verb);
+      const result = await run([subcommand, ...args]);
+      expect(result.rc).toBe(0);
+      output = result.out;
+    }
+
+    const passing = await run(['selfcheck']);
+    expect(rowLine(passing.out, 'artifact-signatures')).toMatch(/^\s*PASS\s/);
+    expect(passing.rc).toBe(0);
+  });
+
+  it('diff says the signature differs, not the policy, and changes no file', async () => {
+    recordWithStaleSignature();
+    const before = snapshot(home);
+
+    const text = await run(['policy', 'diff']);
+    const json = JSON.parse((await run(['policy', 'diff'], { format: 'json' })).out);
+
+    expect(text.rc).toBe(0);
+    expect(text.out).toBe([
+      `Shield Policy: no changes since it was recorded (${recordedAt()}).`,
+      'The signature of policy.yaml in signatures.json, not the policy, differs from the record.',
+      '  Signed    0123456789ab',
+      `  Now       ${policyHash12()}`,
+      `  To re-sign the policy as it is now: opena2a shield policy accept ${policyHash12()}`,
+      '',
+    ].join('\n'));
+    expect(json.status).toBe('unchanged');
+    expect(json.changes).toEqual([]);
+    expect(json.staleSignature).toBe(STALE);
+    expect(json.acceptCommand).toBe(`opena2a shield policy accept ${policyHash12()}`);
+    expect(snapshot(home)).toEqual(before);
+  });
+
+  it('accept <hash> signs the policy, leaves its record and the other entries, and logs the event', async () => {
+    recordWithStaleSignature();
+    const recordBytes = fs.readFileSync(shieldFile('policy-hash.json'));
+    const scanEntry = signatureOf('scan.json');
+    const hash = sha256(fs.readFileSync(policyPath));
+
+    const result = await run(['policy', 'accept', policyHash12()]);
+
+    expect(result.rc).toBe(0);
+    expect(result.out).toContain('  The policy matches the recorded policy; re-signed policy.yaml.\n');
+    expect(result.out).not.toContain('nothing to record');
+    expect(signatureOf('policy.yaml')?.hash).toBe(`sha256:${hash}`);
+    expect(signatureOf('scan.json')).toEqual(scanEntry);
+    expect(fs.readFileSync(shieldFile('policy-hash.json'))).toEqual(recordBytes);
+    const event = lastEvent();
+    expect(event.action).toBe('policy.accepted');
+    expect(event.detail).toMatchObject({ previousHash: hash, hash, previousSignature: STALE, added: [], removed: [] });
+  });
+
+  it('accept --format json says it re-signed the policy and recorded nothing new', async () => {
+    recordWithStaleSignature();
+
+    const result = await run(['policy', 'accept', policyHash12()], { format: 'json' });
+
+    expect(result.rc).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ status: 'unchanged', recorded: false, resigned: true });
+    expect(check('artifact-signatures').status).toBe('pass');
+  });
+
+  it('accept without the policy\'s own hash signs nothing', async () => {
+    recordWithStaleSignature();
+    const before = snapshot(home);
+
+    for (const args of [[], ['0123456789ab']]) {
+      expect((await run(['policy', 'accept', ...args])).rc).toBe(1);
+    }
+    expect(snapshot(home)).toEqual(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // (o) Every command these print parses as registered, and does what it says
 // ---------------------------------------------------------------------------
 
