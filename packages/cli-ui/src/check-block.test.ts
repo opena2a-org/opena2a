@@ -262,6 +262,47 @@ describe("renderCheckBlock — optional fields", () => {
     expect(scans(7)).toBe("7 shared scans (unverified)");
   });
 
+  it("adds the reader's own scan to the Scans row when the package is in the local record", () => {
+    const shared = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const scans = renderCheckBlock(base({ communityScans: 4, yourScanAt: shared })).lines.find(
+      (l) => l.label === "Scans",
+    )!;
+    expect(scans.value).toBe(
+      `4 shared scans (unverified), includes your scan of ${shared.slice(0, 10)}`,
+    );
+    expect(scans.tone).toBe("default");
+  });
+
+  it("says nothing about the reader's own scan when the package is not in the local record", () => {
+    const out = renderCheckBlock(base({ communityScans: 4 }));
+    expect(JSON.stringify(out)).not.toContain("your scan");
+  });
+
+  it("does not add the reader's own scan when no Scans row is shown", () => {
+    const shared = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    for (const communityScans of [undefined, 0]) {
+      const out = renderCheckBlock(base({ communityScans, yourScanAt: shared }));
+      expect(out.lines.find((l) => l.label === "Scans")).toBeUndefined();
+      expect(JSON.stringify(out)).not.toContain("your scan");
+    }
+  });
+
+  it("does not claim a scan the count cannot cover: older than 90 days, in the future, or not a time", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const outside = [
+      new Date(Date.now() - 91 * day).toISOString(),
+      new Date(Date.now() + day).toISOString(),
+      "not a time",
+      "",
+    ];
+    for (const yourScanAt of outside) {
+      const scans = renderCheckBlock(base({ communityScans: 4, yourScanAt })).lines.find(
+        (l) => l.label === "Scans",
+      )!;
+      expect(scans.value).toBe("4 shared scans (unverified)");
+    }
+  });
+
   it("does not call the count community scans for 0, 1 or 2 scans", () => {
     for (const n of [0, 1, 2]) {
       expect(JSON.stringify(renderCheckBlock(base({ communityScans: n })))).not.toContain(

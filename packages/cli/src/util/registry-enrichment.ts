@@ -8,6 +8,7 @@
 
 import { getVersion } from './version.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
+import { recordRegistryLookups } from './report-submission.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -105,8 +106,12 @@ export async function enrichFromRegistry(
         group.map((a) => (ecosystem ? { name: a.name, type: a.type, ecosystem } : { name: a.name, type: a.type })),
       );
 
+      let answered = 0;
+      let withSharedScans = 0;
       for (const result of response.results) {
         if (!result.packageType) continue;
+        answered++;
+        if ((result.communityScans ?? 0) > 0) withSharedScans++;
         const key = enrichmentKey({ name: result.name, type: result.packageType, ecosystem });
         enrichments.set(key, {
           name: result.name,
@@ -119,6 +124,8 @@ export async function enrichFromRegistry(
           scanStatus: result.scanStatus ?? '',
         });
       }
+      // Counted on this machine for `opena2a config contribute`; not sent.
+      recordRegistryLookups(answered, withSharedScans);
     } catch {
       // Registry unreachable, timed out, or returned bad data -- skip enrichment
     }
