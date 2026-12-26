@@ -535,6 +535,79 @@ describe('(m) shield init --ci with a policy edited since it was recorded', () =
   });
 });
 
+describe('the JSON result of shield init names the policy at policyPath', () => {
+  interface InitJson {
+    policy: { mode: string; default: { processes: { deny: string[] } } } | null;
+    policyPath: string;
+    steps: { name: string; status: string }[];
+  }
+
+  async function initJson(options: { ci?: boolean; format?: string }): Promise<InitJson> {
+    return JSON.parse((await runInit(options)).out) as InitJson;
+  }
+
+  function generationStatus(result: InitJson): string | undefined {
+    return result.steps.find((s) => s.name === 'Policy generation')?.status;
+  }
+
+  for (const [label, options] of [
+    ['--ci', { ci: true }],
+    ['--format json', { format: 'json' }],
+  ] as const) {
+    it(`${label}: an edited policy that is kept is the one reported, and its generation is skipped`, async () => {
+      recordPolicy();
+      deleteDenyEntry('aws');
+
+      const result = await initJson(options);
+
+      expect(result.policyPath).toBe(policyPath);
+      expect(result.policy).toEqual(JSON.parse(fs.readFileSync(policyPath, 'utf-8')));
+      expect(result.policy?.mode).toBe('enforce');
+      expect(result.policy?.default.processes.deny).not.toContain('aws');
+      expect(generationStatus(result)).toBe('skipped');
+    });
+
+    for (const [content, bytes] of [
+      ['does not parse', '{ "mode": "enforce",'],
+      ['is not an object', '[]\n'],
+    ] as const) {
+      it(`${label}: a kept policy that ${content} is reported as null, not as the generated one`, async () => {
+        recordPolicy();
+        fs.writeFileSync(policyPath, bytes);
+
+        const result = await initJson(options);
+
+        expect(fs.readFileSync(policyPath, 'utf-8')).toBe(bytes);
+        expect(result.policy).toBeNull();
+        expect(generationStatus(result)).toBe('skipped');
+      });
+    }
+  }
+
+  it('--format json: an unedited policy that is kept is the one reported, and its generation is skipped', async () => {
+    recordPolicy();
+
+    const result = await initJson({ format: 'json' });
+
+    expect(result.policy).toEqual(JSON.parse(fs.readFileSync(policyPath, 'utf-8')));
+    expect(result.policy?.mode).toBe('enforce');
+    expect(generationStatus(result)).toBe('skipped');
+  });
+
+  it('control: a policy that is generated is the one reported, and its generation is done', async () => {
+    const first = await initJson({ format: 'json' });
+    expect(first.policy).toEqual(JSON.parse(fs.readFileSync(policyPath, 'utf-8')));
+    expect(generationStatus(first)).toBe('done');
+
+    // --ci replaces a policy that matches its record.
+    recordPolicy();
+    const again = await initJson({ ci: true });
+    expect(again.policy).toEqual(JSON.parse(fs.readFileSync(policyPath, 'utf-8')));
+    expect(again.policy?.mode).toBe('adaptive');
+    expect(generationStatus(again)).toBe('done');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // (n) The recorded copy is the baseline only while it matches the record
 // ---------------------------------------------------------------------------
