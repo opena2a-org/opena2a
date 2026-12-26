@@ -17,13 +17,22 @@
  *   - sharing is off and one request is seen;
  *   - sharing is on and an event the driver handed over was not queued;
  *   - sharing is on and a queued event was neither accepted nor dropped for
- *     a reason the run can name;
+ *     a reason the run checked;
  *   - a request is made to an address other than the stand-in's.
  *
  * Every number is observed, not assumed: the queue is read before and after
  * each call, the request bodies are read as they leave the process, and the
  * stand-in records what it answered. Each driven event carries its own
  * version string, which is how one event is followed through all three.
+ *
+ * No reason is given to an event because it is missing. An event that is not
+ * in a request, or is no longer in the queue, gets a reason only when the
+ * thing that reason names was checked for that event: `left out` when the
+ * client's own `toWire` names it, `queue full` when it is the one event the
+ * size limit cuts and the rest of the queue is still there, `refused` and
+ * `timed out` when that is how its last request ended and the client kept
+ * it queued afterwards. An event that left the queue any other way is lost,
+ * and the run fails on it whatever happened to it before.
  *
  *   node scripts/share-count.mjs            print the table
  *   node scripts/share-count.mjs --write    also write it into the README
@@ -231,7 +240,7 @@ function newLedger(run) {
     open(client, kind) {
       next += 1;
       const mark = `${run}.0.${next}`;
-      entries.set(mark, { client, kind, mark, queued: false, requests: [], accepted: false, reason: null });
+      entries.set(mark, { client, kind, mark, queued: false, requests: [], reason: null, lost: false });
       return mark;
     },
     get(mark) {
@@ -299,9 +308,16 @@ async function handOver(api, kind, tool, mark, registry) {
   );
 }
 
-function marksOf(events) {
-  return new Set((Array.isArray(events) ? events : []).map((e) => e?.toolVersion).filter((m) => typeof m === 'string'));
+/** The marks of `events`, in the order the events are in. */
+function markList(events) {
+  return (Array.isArray(events) ? events : []).map((e) => e?.toolVersion).filter((m) => typeof m === 'string');
 }
+
+function marksOf(events) {
+  return new Set(markList(events));
+}
+
+const wasAccepted = (request) => request.end === 'accepted';
 
 /**
  * Drive every kind the client can send through five steps, each on its own
@@ -326,82 +342,133 @@ async function driveContribute({ api, standIn, watch, ledger }) {
 
   const registryOf = (kind) => `${standIn.origin}/${kind}`;
   const pathOf = (kind) => `/${kind}${CONTRIBUTE_PATH}`;
-  const queuedMarks = (kind) => marksOf(api.getQueuedEvents(registryOf(kind)));
+
+  /** The driven events the run last saw in the queue, whichever Registry they are for. */
+  let inQueue = new Set();
+
+  /**
+   * Ask the client's own `toWire` which of the events queued for `registry`
+   * it rules out of a batch. An event it names, and that `request` (when
+   * there is one) does not carry, is `left out`. An event that is merely
+   * missing from a request gets no reason here.
+   */
+  function askWire(registry, request) {
+    const events = api.getQueuedEvents(registry);
+    const wire = api.toWire({ contributorToken: 'share-count', events, submittedAt: new Date().toISOString() });
+    const carried = request ? marksOf(request.body?.events) : new Set();
+    for (const { index } of wire.dropped) {
+      const entry = ledger.get(events[index]?.toolVersion);
+      if (entry && !carried.has(entry.mark) && entry.reason === null) entry.reason = 'left out';
+    }
+  }
+
+  /**
+   * Read the whole queue and compare it with what the run last saw in it.
+   * An event that has left the queue went one of three ways the run checked:
+   * a request that carried it was accepted, `toWire` named it and no request
+   * ever carried it, or the size limit cut it (`cut`, worked out by give()).
+   * An event that is gone any other way is lost.
+   */
+  function reconcile(cut = new Set()) {
+    const now = marksOf(api.getQueuedEvents());
+    for (const mark of inQueue) {
+      if (now.has(mark)) continue;
+      const entry = ledger.get(mark);
+      if (cut.has(mark)) entry.reason = 'queue full';
+      else if (entry.requests.some(wasAccepted)) continue;
+      else if (entry.reason === 'left out' && entry.requests.length === 0) continue;
+      else entry.lost = true;
+    }
+    inQueue = new Set([...now].filter((mark) => ledger.get(mark)));
+    for (const mark of inQueue) ledger.get(mark).queued = true;
+  }
 
   // At the moment a request leaves: which queued events it carries, and which
-  // it leaves behind (the format ruled them out).
+  // of the others `toWire` ruled out.
   watch.onRequest((record) => {
     if (!record.path.endsWith(CONTRIBUTE_PATH)) return;
     const registry = standIn.origin + record.path.slice(0, -CONTRIBUTE_PATH.length);
-    const carried = marksOf(record.body?.events);
-    for (const mark of carried) {
+    for (const mark of marksOf(record.body?.events)) {
       const entry = ledger.get(mark);
       if (entry) {
         entry.queued = true;
         entry.requests.push(record);
       }
     }
-    for (const mark of marksOf(api.getQueuedEvents(registry))) {
-      const entry = ledger.get(mark);
-      if (entry && !carried.has(mark) && entry.reason === null) entry.reason = 'left out';
-    }
+    askWire(registry, record);
   });
 
   /** Hand over one event and read the queue on both sides of the call. */
   async function give(kind, tool = 'share-count') {
     const mark = ledger.open('contribute', kind);
-    const before = queuedMarks(kind);
-    const sizeBefore = api.getQueuedEvents().length;
+    reconcile();
+    const before = api.getQueuedEvents();
     await handOver(api, kind, tool, mark, registryOf(kind));
-    const after = queuedMarks(kind);
-    if (after.has(mark)) ledger.get(mark).queued = true;
-    // An event that was queued before the call and is gone after it, without
-    // a request having carried it away, was cut by the queue's size limit.
-    if (sizeBefore >= QUEUE_LIMIT) {
-      for (const gone of before) {
-        const entry = ledger.get(gone);
-        if (!entry || after.has(gone) || entry.reason !== null) continue;
-        if (!entry.requests.some((r) => r.end === 'accepted')) entry.reason = 'queue full';
-      }
+    const after = marksOf(api.getQueuedEvents());
+    const carriedOff = (m) => ledger.get(m)?.requests.some(wasAccepted) === true;
+    // The size limit keeps the newest QUEUE_LIMIT events: one more than that
+    // cuts the oldest, and nothing else. An event counts as cut only when
+    // it is one of those oldest, the new event did go in, and every other
+    // event is still queued or was carried off by an accepted request.
+    let cut = new Set();
+    const over = before.length + 1 - QUEUE_LIMIT;
+    if (over > 0 && (after.has(mark) || carriedOff(mark))) {
+      const oldest = markList(before.slice(0, over));
+      const rest = markList(before.slice(over));
+      const restIsThere = rest.every((m) => after.has(m) || carriedOff(m));
+      if (restIsThere && oldest.every((m) => !after.has(m))) cut = new Set(oldest);
     }
+    reconcile(cut);
     return mark;
   }
 
-  /** End a step: nothing of this kind stays queued for the next one. */
+  /** Flush one kind's Registry, and read the queue again when the client is done. */
+  async function flush(kind) {
+    askWire(registryOf(kind), null);
+    await api.contribute.flush(registryOf(kind));
+    reconcile();
+  }
+
+  /**
+   * End a step: nothing of this kind stays queued for the next one. What is
+   * still queued here is removed by the run, not by the client, so it is
+   * taken out of what reconcile() looks for.
+   */
   function settle(kind) {
+    reconcile();
+    for (const mark of marksOf(api.getQueuedEvents(registryOf(kind)))) inQueue.delete(mark);
     api.clearQueue(registryOf(kind));
   }
 
   for (const kind of kinds) {
-    const registry = registryOf(kind);
     const at = pathOf(kind);
     settle(kind);
 
     standIn.answer(at, 'accept');
     for (let i = 0; i < 3; i += 1) await give(kind);
-    await api.contribute.flush(registry);
+    await flush(kind);
     settle(kind);
 
     standIn.answer(at, 'refuse');
     for (let i = 0; i < 2; i += 1) await give(kind);
-    await api.contribute.flush(registry);
+    await flush(kind);
     settle(kind);
 
     for (let i = 0; i < QUEUE_LIMIT + 3; i += 1) await give(kind);
     standIn.answer(at, 'accept');
-    await api.contribute.flush(registry);
+    await flush(kind);
     settle(kind);
 
     await give(kind, 'share count');
     await give(kind);
-    await api.contribute.flush(registry);
+    await flush(kind);
     settle(kind);
   }
 
   const lastStep = kinds.map(async (kind) => {
     standIn.answer(pathOf(kind), 'hold');
     await give(kind);
-    await api.contribute.flush(registryOf(kind));
+    await flush(kind);
     settle(kind);
   });
   return { lastStep: Promise.all(lastStep) };
@@ -520,7 +587,13 @@ function setSharing(home, on) {
   );
 }
 
-/** Where an event ended: the stand-in's own record first, then the reason the run measured. */
+/**
+ * Where an event ended, or null when the run cannot say. The stand-in's own
+ * record comes first. An event that left the queue with nothing to account
+ * for it has no outcome, whatever its requests ended as. The size limit ends
+ * an event whatever went before. An event that was in a request ended as its
+ * last request did; one that never was has the reason the run checked, if any.
+ */
 function outcomeOf(entry, standIn) {
   const acceptedByStandIn = standIn.received.some((r) => {
     if (r.answer !== 'accept') return false;
@@ -528,10 +601,11 @@ function outcomeOf(entry, standIn) {
     return r.path.endsWith(CONTRIBUTE_PATH) && marksOf(r.body?.events).has(entry.mark);
   });
   if (acceptedByStandIn) return 'accepted';
-  if (entry.reason !== null) return entry.reason;
+  if (entry.lost) return null;
+  if (entry.reason === 'queue full') return entry.reason;
   const last = entry.requests[entry.requests.length - 1];
-  if (last && (last.end === 'refused' || last.end === 'timed out')) return last.end;
-  return null;
+  if (last) return last.end === 'refused' || last.end === 'timed out' ? last.end : null;
+  return entry.reason;
 }
 
 async function runSequence({ sharing, home, standIn, watch, contribute, telemetry }) {
@@ -577,6 +651,7 @@ async function runSequence({ sharing, home, standIn, watch, contribute, telemetr
         accepted: outcomes.filter((o) => o === 'accepted').length,
         dropped: Object.fromEntries(reasons.map((reason) => [reason, outcomes.filter((o) => o === reason).length])),
         noOutcome: outcomes.filter((o) => o === null || (o !== 'accepted' && !reasons.includes(o))).length,
+        lost: queued.filter((e, i) => e.lost && outcomes[i] === null).length,
       };
       rows.push(row);
 
@@ -589,7 +664,8 @@ async function runSequence({ sharing, home, standIn, watch, contribute, telemetr
           problems.push(`${label}: ${row.requests} request(s) left the process, the stand-in received ${row.requestsReceived}`);
         }
         if (row.noOutcome > 0) {
-          problems.push(`${label}: ${row.noOutcome} queued event(s) neither accepted nor dropped for a reason the run can name`);
+          const lost = row.lost > 0 ? ` (${row.lost} left the queue with no accepted request and no reason to account for it)` : '';
+          problems.push(`${label}: ${row.noOutcome} queued event(s) neither accepted nor dropped for a reason the run checked${lost}`);
         }
       }
     }

@@ -3,12 +3,15 @@
  * what the contribute client and the usage events SDK queue, send and drop,
  * with sharing on and with it off, against a stand-in on loopback.
  *
- * This runs the command four times, side by side:
+ * This runs the command seven times, side by side:
  *   - as it is: it passes, the table accounts for every queued event, the off
  *     rows are zero, and the table in packages/contribute/README.md is the
  *     one a fresh run prints;
  *   - with a client that sends while sharing is off: it fails;
  *   - with a client that loses queued events: it fails;
+ *   - with a client that sends part of a batch and removes all of it: it fails;
+ *   - with a client that empties a full queue: it fails;
+ *   - with a usage events SDK that drops a call: it fails;
  *   - with a client that calls a second address: it fails.
  *
  * Drives the built clients (`packages/contribute/dist`,
@@ -58,6 +61,9 @@ function withClient(name) {
 const real = run();
 const sendsWhenOff = withClient('sends-when-off');
 const losesAnEvent = withClient('loses-an-event');
+const sendsPartOfABatch = withClient('sends-part-of-a-batch');
+const emptiesAFullQueue = withClient('empties-a-full-queue');
+const usageEventsLoseAnEvent = run(['--telemetry-module', path.join(FIXTURES, 'usage-events-lose-an-event.mjs')]);
 const callsElsewhere = withClient('calls-elsewhere');
 
 /** The body rows of a Markdown table, as objects keyed by the header cells. */
@@ -148,6 +154,47 @@ test('the command fails when a queued event is neither sent nor dropped for a re
   const { code, stderr } = await losesAnEvent;
   assert.equal(code, 1, stderr);
   assert.match(stderr, /sharing on, contribute adoption: \d+ queued event\(s\) neither accepted nor dropped/);
+  assert.doesNotMatch(stderr, /sharing off/);
+});
+
+/** The number of events a failed run reports with no outcome, for one row of the table. */
+function withNoOutcome(stderr, row) {
+  const found = stderr.match(new RegExp(`sharing on, ${row}: (\\d+) queued event\\(s\\) neither accepted nor dropped`));
+  return found ? Number(found[1]) : 0;
+}
+
+test('the command fails when a request carries part of a batch and the client removes all of it', async () => {
+  const { code, stdout, stderr } = await sendsPartOfABatch;
+  assert.equal(code, 1, `a queued event that was in no request and that toWire did not rule out passed:\n${stdout}`);
+  // One event short in each of the four flushes of two or more events: gone
+  // with the batch when the stand-in accepts the rest, never sent when not.
+  assert.equal(withNoOutcome(stderr, 'contribute adoption'), 4, stderr);
+  assert.match(stderr, /contribute adoption: .*\(2 left the queue with no accepted request/);
+  const row = parseTable(stdout).find((r) => r.Sharing === 'on' && r.Kind === '`adoption`');
+  assert.equal(row['Dropped: left out'], '1', 'only the event toWire ruled out is counted as left out');
+  assert.doesNotMatch(stderr, /sharing off/);
+});
+
+test('the command fails when a full queue is emptied instead of cut by one', async () => {
+  const { code, stdout, stderr } = await emptiesAFullQueue;
+  assert.equal(code, 1, `events that left a full queue with no request passed as "queue full":\n${stdout}`);
+  // 100 queued when the 101st is handed over: all 100 go, and the limit accounts for none of them.
+  assert.equal(withNoOutcome(stderr, 'contribute adoption'), 100, stderr);
+  // The same for events that were each in a refused request before they went.
+  assert.equal(withNoOutcome(stderr, 'contribute scan_result'), 100, stderr);
+  for (const kind of ['`adoption`', '`scan_result`']) {
+    const row = parseTable(stdout).find((r) => r.Sharing === 'on' && r.Kind === kind);
+    assert.equal(row['Dropped: queue full'], '0', `${kind}: no event is counted as cut by the size limit`);
+  }
+  assert.doesNotMatch(stderr, /sharing off/);
+});
+
+test('the command fails when a usage event is neither sent nor dropped for a reason', async () => {
+  const { code, stderr } = await usageEventsLoseAnEvent;
+  assert.equal(code, 1, stderr);
+  // 9 calls of `error`, and no request: nothing was sent for a later call to
+  // be debounced after, and nothing is pending for the in-flight cap to count.
+  assert.equal(withNoOutcome(stderr, 'telemetry error'), 9, stderr);
   assert.doesNotMatch(stderr, /sharing off/);
 });
 

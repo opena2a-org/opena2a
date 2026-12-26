@@ -176,16 +176,16 @@ How to read it:
 - **Requests made**: requests that left the process. **Requests accepted**: those the stand-in answered with success.
 - **Events sent**: queued events that were in at least one request. **Events accepted**: those in a request the stand-in accepted.
 - **Dropped** columns: where every other queued event ended. `-` marks a reason the client does not have.
-  - *queue full*: the queue keeps 100 events, and a newer event pushed this one out.
-  - *refused*: the endpoint answered with an error. A contribute event stays queued for the next flush; a usage event is not sent again.
-  - *timed out*: no answer within the client's limit (10 s for a contribute batch, 2 s for a usage event).
-  - *left out*: `toWire` ruled the event out of the batch (here, a tool name with a space in it).
+  - *queue full*: the queue keeps 100 events, and a newer event pushed this one out. Counted only for the oldest event when one more than 100 is queued, and only when every other queued event is still there.
+  - *refused*: the endpoint answered with an error. A contribute event stays queued for the next flush, and is counted only when it did; a usage event is not sent again.
+  - *timed out*: no answer within the client's limit (10 s for a contribute batch, 2 s for a usage event). A contribute event is counted only when it stayed queued.
+  - *left out*: `toWire` ruled the event out of the batch (here, a tool name with a space in it). Counted only for an event `toWire` names in its `dropped` list, not for one that is merely missing from a request.
   - *debounced*: a usage event made within 200 ms of the last one sent.
   - *in-flight cap*: a usage event made while 4 requests were waiting for an answer.
 
 The sequence, per kind. Contribute: 3 events and an accepted flush; 2 events and a refused flush; 103 events while the endpoint refuses, then an accepted flush; 1 event with a tool name outside the format beside 1 good one; 1 event and a flush that is never answered. Usage events: 1 accepted; 2 back to back; 1 refused; 5 that are never answered.
 
-With sharing on, every queued event is in exactly one of **Events accepted** or a **Dropped** column, and the command fails when one is not. With sharing off, every count is zero, and the command fails when one request is seen.
+With sharing on, every queued event is in exactly one of **Events accepted** or a **Dropped** column, and the command fails when one is not. No event gets a reason for being missing: the queue is read after every call into the client, and an event that has left it without an accepted request, a `toWire` report or the size limit to account for it fails the run, whatever its earlier requests ended as. With sharing off, every count is zero, and the command fails when one request is seen.
 
 What the numbers show about the client as it is:
 
