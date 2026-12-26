@@ -81,6 +81,7 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | `opena2a scan-soul <path>` | Governance controls across every ABGS domain, profile-aware. |
 | `opena2a trust <pkg>` | Read-only Registry lookup for an npm or PyPI package. |
 | `opena2a benchmark` | Map a project directory to OASB-1 controls. Evaluates only a subset (3 of 39 at L1); the rest are reported as not evaluated. |
+| `opena2a benchmark run` | Run the OASB attack-scenario suite from `@opena2a/oasb` against ARP and print how many scenarios passed, in total and per group. Not bundled: needs `@opena2a/oasb`, `vitest` and `arp-guard` installed where `opena2a-cli` is, or `--suite <path>` for a checkout of the suite. |
 
 ### Protect
 
