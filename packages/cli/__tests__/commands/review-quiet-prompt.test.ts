@@ -22,7 +22,8 @@ vi.mock('@opena2a/shared', async (importOriginal) => {
 import { incrementScanCount, shouldPromptContribute } from '@opena2a/shared';
 import { review } from '../../src/commands/review.js';
 
-const PROMPT_TEXT = 'Your scans help the community detect unsafe tools.';
+// A line of the consent text, as the prompt prints it.
+const PROMPT_TEXT = 'This one choice covers opena2a-cli, hackmyagent and ai-trust on this';
 
 describe('review contribute prompt under a terminal', () => {
   let tempDir: string;
