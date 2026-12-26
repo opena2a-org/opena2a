@@ -906,6 +906,36 @@ describe('review', () => {
     expect(verdictFindings[2].name).not.toContain('\u001b');
   });
 
+  // An advisory is fixed by an upgrade, not by `secure --fix` (#555): its
+  // Verdict entry carries the finding's own fix, and no other finding does.
+  it('observationFindings gives an advisory its own fix as the Verdict remediation', () => {
+    const finding = (source: string, fix: string | null, advice: string | null) => ({
+      fingerprint: '00000000', title: 'pkg: summary', severity: 'medium', confidence: null, category: 'Dependencies',
+      foundBy: [{ source, checkId: 'ID-1', lines: [] }],
+      locations: [], evidence: [], reason: null,
+      fix: fix === null ? null : { command: fix, tool: 'npm', changes: null },
+      then: null, verify: null, advice,
+      recovery: { kind: 'none', points: 0, from: 90, to: 90 }, occurrences: 1,
+    }) as any;
+
+    const { verdictFindings } = observationFindings([
+      finding('advisories', 'npm install pkg@1.3.0', null),
+      finding('advisories', null, 'Upgrade pkg to a version\u001b[31m ID-1 does not affect.'),
+      finding('advisories', 'npm install pkg@`id`', null),
+      finding('advisories', null, null),
+      finding('hygiene', 'npm install --package-lock-only', null),
+    ]);
+
+    expect(verdictFindings.map(v => v.remediation)).toEqual([
+      'Run `npm install pkg@1.3.0` to upgrade.',
+      'Upgrade pkg to a version[31m ID-1 does not affect.',
+      'Upgrade the package to a version the advisory does not affect.',
+      'Upgrade the package to a version the advisory does not affect.',
+      undefined,
+    ]);
+    expect('remediation' in verdictFindings[4]).toBe(false);
+  });
+
   it('the Checks line carries the engine run\'s static and semantic counts, as scan prints them (#500)', async () => {
     fs.writeFileSync(path.join(tempDir, 'index.js'), 'console.log("hello");\n');
     fakeHma.report = {
