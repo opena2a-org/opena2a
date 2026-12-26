@@ -443,4 +443,11 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'and a preload that refuses connections to other hosts; plus spawnSync(node -e <one refused ' +
       'connection>) and spawnSync(<the npx stand-in>), one at a time',
   },
+  'commands/identity-check-trust.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js identity create --type | check-trust --min-score | ' +
+      'check-trust --help) in a scratch HOME, OPENA2A_HOME and cwd, one at a time',
+  },
 };
