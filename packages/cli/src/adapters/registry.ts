@@ -152,6 +152,19 @@ const AI_TRUST_ENV = {
 } as const satisfies EnvContract;
 
 /**
+ * vitest, started by `benchmark run` on the OASB scenario files
+ * (commands/benchmark-run.ts). The scenarios read OASB_ADAPTER, which the
+ * caller sets itself so the run evaluates the adapter the report names, and
+ * USER from the base allowlist; arp-guard, the product they drive, reads its
+ * telemetry opt-out. `NODE_` carries the interpreter settings the runner is
+ * started under. No credential is part of this contract.
+ */
+const VITEST_ENV = {
+  envAllow: ['ARP_TELEMETRY_DISABLED'],
+  envAllowPrefixes: ['NODE_'],
+} as const satisfies EnvContract;
+
+/**
  * The single declaration point: one environment contract per binary opena2a
  * starts. Keyed by the binary name (what goes on the command line, or the
  * `npx <name>` it resolves), not by the opena2a command.
@@ -170,6 +183,7 @@ export const CHILD_ENV_CONTRACTS: Readonly<Record<string, EnvContract>> = {
   'ai-trust': AI_TRUST_ENV,
   docker: DOCKER_ENV,
   cryptoserve: CRYPTOSERVE_ENV,
+  vitest: VITEST_ENV,
 };
 
 export interface ChildEnvOptions {

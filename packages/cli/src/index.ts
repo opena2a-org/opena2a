@@ -906,7 +906,7 @@ Output formats:
     });
 
   // Benchmark command (maps a directory to OASB-1 controls, uses hackmyagent programmatic API)
-  program
+  const benchmarkCommand = program
     .command('benchmark [directory]')
     .description('Map a project directory to OASB-1 controls; evaluates only a subset (e.g. 3 of 39 at L1)')
     .option('--dir <path>', 'Target directory')
@@ -922,6 +922,9 @@ before the subcommand; they are also accepted after it:
 
 Example:
   opena2a --format json benchmark ./my-agent
+
+\`benchmark run\` runs the OASB attack-scenario suite instead (see
+opena2a benchmark run --help). A directory named run is written ./run.
 `)
     .action(async (directory: string | undefined, opts) => {
       const { benchmark: runBenchmark } = await import('./commands/benchmark.js');
@@ -929,6 +932,50 @@ Example:
       process.exitCode = await runBenchmark({
         targetDir: opts.dir ?? directory ?? process.cwd(),
         level: opts.level,
+        ci: globalOpts.ci,
+        format: globalOpts.format,
+        verbose: globalOpts.verbose,
+      });
+      printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
+    });
+
+  // benchmark run (the OASB attack-scenario suite from @opena2a/oasb, run with vitest).
+  // A subcommand of benchmark, not a name on the program: `run` is not a known
+  // command name, so a phrase that starts with it still reaches the
+  // natural-language matcher.
+  const benchmarkRunCommand = new Command('run').copyInheritedSettings(benchmarkCommand);
+  benchmarkCommand.addCommand(benchmarkRunCommand);
+  benchmarkRunCommand
+    .description('Run the OASB attack-scenario suite (@opena2a/oasb) against ARP and print how many scenarios passed')
+    .option('--suite <path>', 'A checkout of the suite to run instead of the installed @opena2a/oasb')
+    .addHelpText('after', `
+The suite, vitest (its scenarios are vitest files) and arp-guard (the product
+they drive) are not bundled. Install them where opena2a-cli is installed:
+  npm install @opena2a/oasb vitest arp-guard
+
+Exit codes:
+  0  every scenario file ran and the scorecard was printed (the pass rate
+     does not change the exit status)
+  1  the suite, vitest or arp-guard is not installed, --suite is not a
+     checkout of the suite, or a scenario file did not run; when nothing ran
+     no scorecard is printed
+
+Global options benchmark run reads (opena2a --help lists them all):
+  --format <type>  text (default) or json; --json is shorthand for
+                   --format json
+  --verbose        lists every failed scenario, and sends the runner's own
+                   output to stderr
+
+Examples:
+  opena2a benchmark run
+  opena2a benchmark run --format json
+  opena2a benchmark run --suite ./oasb
+`)
+    .action(async (opts) => {
+      const { benchmarkRun } = await import('./commands/benchmark-run.js');
+      const globalOpts = program.opts();
+      process.exitCode = await benchmarkRun({
+        suite: opts.suite,
         ci: globalOpts.ci,
         format: globalOpts.format,
         verbose: globalOpts.verbose,

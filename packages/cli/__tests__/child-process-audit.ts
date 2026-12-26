@@ -452,4 +452,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'spawnSync(node dist/index.js identity create --type | check-trust --min-score | ' +
       'check-trust --help) in a scratch HOME, OPENA2A_HOME and cwd, one at a time',
   },
+  'commands/benchmark-run.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js benchmark run [--suite <dir>] | benchmark run --help | ' +
+      '--format json benchmark <dir>) with a scratch HOME and cwd, one at a time; the run ' +
+      'with --suite starts one vitest on a stand-in suite of three scenario files, as do the ' +
+      'in-process calls of benchmarkRun, one at a time',
+  },
 };
