@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CREDENTIAL_PATTERNS, type CredentialMatch } from './credential-patterns.js';
 import { HARDEN_SOUL_LINE_DIGESTS } from './harden-soul-lines.js';
+import type { PathFilter } from './project-policy.js';
 import { normaliseSoulLine, soulLineDigest } from './soul-line.js';
 
 // --- Types ---
@@ -77,12 +78,13 @@ function withoutHardenSoulLines(content: string): string {
 /**
  * Scan project-level MCP config files for high-risk servers and hardcoded credentials.
  */
-export function scanMcpConfig(dir: string): AiConfigFinding[] {
+export function scanMcpConfig(dir: string, accepts?: PathFilter): AiConfigFinding[] {
   const findings: AiConfigFinding[] = [];
 
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
+    if (accepts && !accepts(fullPath)) continue;
 
     let parsed: Record<string, unknown>;
     try {
@@ -184,7 +186,7 @@ export interface McpCredentialScan {
 }
 
 /** scanMcpCredentials, plus how many dot-named MCP configs it read. */
-export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
+export function scanMcpCredentialsWithCoverage(dir: string, accepts?: PathFilter): McpCredentialScan {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>();
   let filesRead = 0;
@@ -192,6 +194,7 @@ export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
+    if (accepts && !accepts(fullPath)) continue;
 
     let rawContent: string;
     try {
@@ -270,7 +273,7 @@ export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
  * Check whether AI instruction files (CLAUDE.md, .cursorrules, etc.) are
  * excluded from git tracking. Only runs when .git/ exists.
  */
-export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
+export function scanAiConfigFiles(dir: string, accepts?: PathFilter): AiConfigFinding | null {
   const gitDir = path.join(dir, '.git');
   if (!fs.existsSync(gitDir)) return null;
 
@@ -297,6 +300,7 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
     const fullPath = path.join(dir, entry.path);
     const exists = fs.existsSync(fullPath);
     if (!exists) continue;
+    if (accepts && !accepts(fullPath)) continue;
 
     // Simple exclusion check: does any pattern match the filename or directory?
     const isExcluded = exclusionPatterns.some(pattern => {
@@ -314,6 +318,7 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
   for (const pattern of AIDER_PATTERNS) {
     const fullPath = path.join(dir, pattern);
     if (!fs.existsSync(fullPath)) continue;
+    if (accepts && !accepts(fullPath)) continue;
     const isExcluded = exclusionPatterns.some(p => {
       if (!p || p.startsWith('#')) return false;
       const clean = p.replace(/^\//, '').replace(/\/$/, '');
@@ -340,18 +345,18 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
  * Check for SKILL.md and *.skill.md files and whether they carry
  * an opena2a-guard signature block.
  */
-export function scanSkillFiles(dir: string): AiConfigFinding | null {
+export function scanSkillFiles(dir: string, accepts?: PathFilter): AiConfigFinding | null {
   const skillFiles: string[] = [];
 
   // Check for SKILL.md
   const skillMd = path.join(dir, 'SKILL.md');
-  if (fs.existsSync(skillMd)) skillFiles.push('SKILL.md');
+  if (fs.existsSync(skillMd) && (!accepts || accepts(skillMd))) skillFiles.push('SKILL.md');
 
   // Check for *.skill.md (non-recursive)
   try {
     const entries = fs.readdirSync(dir);
     for (const entry of entries) {
-      if (entry.endsWith('.skill.md') && entry !== 'SKILL.md') {
+      if (entry.endsWith('.skill.md') && entry !== 'SKILL.md' && (!accepts || accepts(path.join(dir, entry)))) {
         skillFiles.push(entry);
       }
     }
@@ -393,13 +398,13 @@ export function scanSkillFiles(dir: string): AiConfigFinding | null {
 /**
  * Check soul.md / SOUL.md for existence and prompt-injection patterns.
  */
-export function scanSoulFile(dir: string): AiConfigFinding | null {
+export function scanSoulFile(dir: string, accepts?: PathFilter): AiConfigFinding | null {
   let soulPath: string | null = null;
   let soulName: string | null = null;
 
   for (const name of ['soul.md', 'SOUL.md']) {
     const full = path.join(dir, name);
-    if (fs.existsSync(full)) {
+    if (fs.existsSync(full) && (!accepts || accepts(full))) {
       soulPath = full;
       soulName = name;
       break;

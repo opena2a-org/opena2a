@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { PathFilter } from './project-policy.js';
 
 // --- Types ---
 
@@ -827,6 +828,9 @@ export interface CredentialScanOptions {
    *  for credentials but is left out of `filesScanned`, so reading it does
    *  not turn "nothing examined" into a clean result. */
   notCounted?: (filePath: string, content: string) => boolean;
+  /** False for a file the project file keeps out of the scan: it is neither
+   *  opened nor counted. */
+  accepts?: PathFilter;
 }
 
 export async function scanCredentialsWithCoverage(
@@ -845,6 +849,7 @@ export async function scanCredentialsWithCoverage(
   const knownExampleKeys = await loadKnownExampleKeys();
 
   walkFiles(targetDir, (filePath) => {
+    if (options.accepts && !options.accepts(filePath)) return;
     let content: string;
     try {
       content = fs.readFileSync(filePath, 'utf-8');
@@ -973,6 +978,7 @@ export function scanTemplateEnvLeaks(targetDir: string): TemplateEnvLeak[] {
 /** {@link scanTemplateEnvLeaks}, together with how many template files it read. */
 export function scanTemplateEnvLeaksWithCoverage(
   targetDir: string,
+  accepts?: PathFilter,
 ): { leaks: TemplateEnvLeak[]; filesScanned: number } {
   const leaks: TemplateEnvLeak[] = [];
   let filesScanned = 0;
@@ -996,6 +1002,7 @@ export function scanTemplateEnvLeaksWithCoverage(
         continue;
       }
       if (!entry.isFile() || !TEMPLATE_ENV_FILES.has(entry.name)) continue;
+      if (accepts && !accepts(full)) continue;
       let content: string;
       try {
         if (fs.statSync(full).size > 1_048_576) continue;

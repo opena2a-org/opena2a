@@ -12,6 +12,27 @@ opena2a init
 
 Run one command and get a security assessment of your project. `opena2a init` is the front door; there is no standalone tool to install for it.
 
+### Project file
+
+A project file in the directory `init` assesses changes what it scans, so everyone who clones the repository gets the same scan. `init` reads the first of `.opena2a.yaml`, `.opena2a.yml`, `.opena2a.json` and `opena2a.config.json` that exists there:
+
+```yaml
+version: 1
+scan:
+  include: [src, config]
+  exclude: [src/generated, "**/*.sample.ts"]
+  checks: [credentials, key-files, gitignore]
+```
+
+- `scan.exclude` lists paths `init` does not scan. `scan.include` limits the scan to the listed paths; left out, it is the whole project. Exclude wins where both match.
+- A path is relative to the folder that holds the file, and names a file or a whole folder. `*` and `?` match within one name and `**` matches any number of folders, so `vendor` is the top-level folder and `**/vendor` is one at any depth. The folders `init` always skips, such as `node_modules` and `test`, stay skipped.
+- `scan.checks` limits the checks that run; left out, all of them run. The names are `credentials`, `key-files`, `template-env`, `gitignore`, `lock-file`, `llm-server`, `mcp-config`, `ai-config`, `skill-files`, `soul-file`, `advisories` and `shell-environment`. A check that does not run costs no points.
+- `gitignore`, `lock-file`, `llm-server`, `advisories` and `shell-environment` look at the repository or the machine as a whole, so the path lists do not change them.
+
+The report has one line naming the file and how many paths and checks it removed. A path counts when a check that ran would have read it. With `--json` the same facts are in `projectFile`: `name`, `pathsRemoved`, `checksRemoved` and `checksNotRun`. A file that cannot be read, does not parse, breaks the schema or names an unknown check stops `init` with exit code 2 and a message naming the file and the member.
+
+Only `init` applies the project file; `review`, `protect` and `detect` do not read it.
+
 ### What init writes
 
 `init` changes nothing in the project it reads. It writes outside it, under the home directory of the account that runs it:
