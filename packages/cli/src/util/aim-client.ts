@@ -128,6 +128,16 @@ export class AimServerError extends Error {
 // Client
 // ---------------------------------------------------------------------------
 
+/** The body the AIM server takes for a new agent. */
+function registrationBody(body: RegisterRequest): Required<RegisterRequest> {
+  return {
+    name: body.name,
+    displayName: body.displayName ?? body.name,
+    description: body.description ?? '',
+    agentType: body.agentType ?? 'custom',
+  };
+}
+
 export class AimClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
@@ -139,7 +149,8 @@ export class AimClient {
    * `requestKey` is an API key every request of this client carries in
    * X-API-Key, the header the AIM server reads an API key from. It is sent
    * beside the bearer token, when there is one, and it replaces the key of a
-   * per-call `{ apiKey }` credential, which goes in the same header.
+   * per-call `{ apiKey }` credential, which goes in the same header. Only
+   * `register` sends the key it is given instead.
    */
   constructor(
     serverUrl: string,
@@ -168,30 +179,24 @@ export class AimClient {
     return this.get('/api/v1/status');
   }
 
-  // ---- Registration (public, requires API key header) --------------------
+  // ---- Registration (requires an API key) --------------------------------
 
+  /**
+   * Register an agent with an API key. The key goes in X-API-Key, at the
+   * route that reads it: /api/v1/public/agents/register takes only a
+   * signed-in user's access token. `apiKey` is the key this one request
+   * carries, also when the client has a `requestKey`.
+   */
   async register(body: RegisterRequest, apiKey: string): Promise<RegisterResponse> {
-    const serverBody = {
-      name: body.name,
-      displayName: body.displayName ?? body.name,
-      description: body.description ?? '',
-      agentType: body.agentType ?? 'custom',
-    };
-    return this.post('/api/v1/public/agents/register', serverBody, {
-      'X-AIM-API-Key': apiKey,
-    });
+    const resp = await this.post<any>('/api/v1/agents', registrationBody(body), { 'X-API-Key': apiKey });
+    // This route names the new agent's ID `id`.
+    return { ...resp, agentId: resp.agentId ?? resp.id ?? resp.agent?.id };
   }
 
   // ---- Agent CRUD (requires Bearer token) --------------------------------
 
   async createAgent(body: RegisterRequest): Promise<RegisterResponse> {
-    const serverBody = {
-      name: body.name,
-      displayName: body.displayName ?? body.name,
-      description: body.description ?? '',
-      agentType: body.agentType ?? 'custom',
-    };
-    return this.post('/api/v1/agents', serverBody);
+    return this.post('/api/v1/agents', registrationBody(body));
   }
 
   async listAgents(credential: AimCredential, params?: { page?: number; pageSize?: number }): Promise<AgentListResponse> {

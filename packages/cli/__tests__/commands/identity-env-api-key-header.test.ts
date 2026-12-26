@@ -9,9 +9,10 @@ import type { AddressInfo } from 'node:net';
 // sends to an AIM server sends that key in X-API-Key, the header the server
 // reads an API key from, beside the login token when one is stored. One case
 // per command asserts that exact header on every request the command makes.
-// The one request that never carries the key is the renewal of an expired
-// login, which any subcommand sends first, to the server that issued the
-// login: its cases are at the end.
+// Two requests do not carry that key. A registration with a key typed with
+// --api-key (create, connect) carries the typed key in X-API-Key. The renewal
+// of an expired login, which any subcommand sends first, to the server that
+// issued the login, carries no key: its cases are at the end.
 //
 // Credentials come from these mocks and from the variable only: the test
 // never reads or writes a real auth file, server config, keychain entry or
@@ -93,7 +94,6 @@ async function startFakeAim(): Promise<FakeAim> {
       'POST /api/v1/auth/refresh': { accessToken: RENEWED_TOKEN, refreshToken: 'FAKE-next-refresh-token', expiresIn: 3600 },
       'GET /api/v1/agents': { agents: [agent], total: 1 },
       'POST /api/v1/agents': { id: 'agent-new', name: 'probe-agent', status: 'pending', trustScore: 0 },
-      'POST /api/v1/public/agents/register': { agentId: 'agent-public', name: 'probe-agent', status: 'pending', trustScore: 0 },
       'GET /api/v1/agents/agent-1': agent,
       'GET /api/v1/agents/agent-1/audit-logs': { logs: [], total: 0 },
       'GET /api/v1/agents/agent-1/activity': { events: [], total: 0 },
@@ -113,7 +113,9 @@ async function startFakeAim(): Promise<FakeAim> {
       'POST /api/v1/agents/agent-1/revoke': {},
     };
     const answer = answers[`${method} ${reqPath}`];
-    if (refuseSignIn && reqPath !== '/health') {
+    // The public registration route takes only a signed-in user's access token.
+    const refusedHere = reqPath === '/api/v1/public/agents/register' && !req.headers.authorization;
+    if (refusedHere || (refuseSignIn && reqPath !== '/health')) {
       res.statusCode = 401;
       res.end(JSON.stringify({ error: 'Invalid API key' }));
     } else if (answer === undefined) {
@@ -395,30 +397,40 @@ describe('with the variable set, X-API-Key carries its key and a typed or stored
     expectEnvKeyInXApiKey({ aimApiKey: TYPED_KEY });
   });
 
-  it('identity create --server <url> --api-key <key> registers at the public route, as before, with the variable\'s key in X-API-Key', async () => {
+  it('identity create --server <url> --api-key <key> registers with the typed key, the one it saves, not the variable\'s key', async () => {
     process.env[AIM_API_KEY_ENV] = ENV_KEY;
 
     expect(await identity({ subcommand: 'create', name: 'probe-agent', server: target().url, apiKey: TYPED_KEY, json: true })).toBe(0);
 
-    expect(sent()).toEqual(['GET /health', 'POST /api/v1/public/agents/register']);
-    expectEnvKeyInXApiKey({ aimApiKey: TYPED_KEY });
-    expect(state.saved.map((c) => c.apiKey)).toEqual([TYPED_KEY]);
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
+    const [health, register] = target().requests;
+    expect(health.headers['x-api-key']).toBe(ENV_KEY);
+    expect(register.headers['x-api-key']).toBe(TYPED_KEY);
+    expect(register.headers.authorization).toBeUndefined();
+    expect(state.saved.map((c) => [c.agentId, c.apiKey])).toEqual([['agent-new', TYPED_KEY]]);
   });
 
-  it('identity connect <url> --api-key <key> registers with the typed key, as before, with the variable\'s key in X-API-Key', async () => {
+  it('identity create --server <url> without --api-key registers with the variable\'s key, not the key stored with the connection', async () => {
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    connectAgent({ apiKey: STORED_KEY });
+
+    expect(await identity({ subcommand: 'create', name: 'probe-agent', server: target().url, json: true })).toBe(0);
+
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
+    expectEnvKeyInXApiKey({ aimApiKey: STORED_KEY });
+  });
+
+  it('identity connect <url> --api-key <key> registers with the typed key, the one it saves, not the variable\'s key', async () => {
     process.env[AIM_API_KEY_ENV] = ENV_KEY;
 
     expect(await identity({ subcommand: 'connect', args: [target().url], apiKey: TYPED_KEY, json: true })).toBe(0);
 
-    expect(sent()).toEqual(['GET /health', 'POST /api/v1/public/agents/register']);
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
     const [health, register] = target().requests;
     expect(health.headers['x-api-key']).toBe(ENV_KEY);
-    expect(health.headers['x-aim-api-key']).toBeUndefined();
-    expect(register.headers['x-api-key']).toBe(ENV_KEY);
-    expect(register.headers['x-aim-api-key']).toBe(TYPED_KEY);
+    expect(register.headers['x-api-key']).toBe(TYPED_KEY);
     expect(register.headers.authorization).toBeUndefined();
-    expect(JSON.parse(stdout).serverAgentId).toBe('agent-public');
-    expect(state.saved.map((c) => c.apiKey)).toEqual([TYPED_KEY]);
+    expect(state.saved.map((c) => [c.agentId, c.apiKey])).toEqual([['agent-new', TYPED_KEY]]);
   });
 
   it('identity connect <url> without --api-key still asks for it and sends nothing', async () => {
@@ -468,25 +480,39 @@ describe('with the variable unset or blank, each command signs in as before', ()
     expect(stderr).toContain('Not logged in');
   });
 
-  it('identity create --server <url> --api-key <key> registers at the public route with the typed key in X-AIM-API-Key', async () => {
+  it('identity create --server <url> --api-key <key> registers at /api/v1/agents with the typed key in X-API-Key', async () => {
     expect(await identity({ subcommand: 'create', name: 'probe-agent', server: target().url, apiKey: TYPED_KEY, json: true })).toBe(0);
 
-    expect(sent()).toEqual(['GET /health', 'POST /api/v1/public/agents/register']);
-    for (const request of target().requests) {
-      expect(request.headers['x-aim-api-key']).toBe(TYPED_KEY);
-      expect(request.headers['x-api-key']).toBeUndefined();
-      expect(request.headers.authorization).toBeUndefined();
-    }
+    expect(stderr).toBe('');
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
+    const register = target().requests[1];
+    expect(register.headers['x-api-key']).toBe(TYPED_KEY);
+    expect(register.headers.authorization).toBeUndefined();
+    expect(JSON.parse(register.body)).toMatchObject({ name: 'probe-agent', displayName: 'probe-agent', agentType: 'custom' });
+    expect(JSON.parse(stdout).server.id).toBe('agent-new');
+    expect(state.saved.map((c) => [c.agentId, c.apiKey])).toEqual([['agent-new', TYPED_KEY]]);
   });
 
-  it('identity connect <url> --api-key <key> registers at the public route with the typed key in X-AIM-API-Key', async () => {
+  it('identity create --server <url> without --api-key registers with the key stored for that server', async () => {
+    connectAgent({ apiKey: STORED_KEY });
+
+    expect(await identity({ subcommand: 'create', name: 'probe-agent', server: target().url, json: true })).toBe(0);
+
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
+    expect(target().requests[1].headers['x-api-key']).toBe(STORED_KEY);
+  });
+
+  it('identity connect <url> --api-key <key> registers at /api/v1/agents with the typed key in X-API-Key and saves the new agent\'s ID', async () => {
     expect(await identity({ subcommand: 'connect', args: [target().url], apiKey: TYPED_KEY, json: true })).toBe(0);
 
-    expect(sent()).toEqual(['GET /health', 'POST /api/v1/public/agents/register']);
+    expect(stderr).toBe('');
+    expect(sent()).toEqual(['GET /health', 'POST /api/v1/agents']);
     const register = target().requests[1];
-    expect(register.headers['x-aim-api-key']).toBe(TYPED_KEY);
-    expect(register.headers['x-api-key']).toBeUndefined();
+    expect(register.headers['x-api-key']).toBe(TYPED_KEY);
+    expect(register.headers['x-aim-api-key']).toBeUndefined();
     expect(register.headers.authorization).toBeUndefined();
+    expect(JSON.parse(stdout).serverAgentId).toBe('agent-new');
+    expect(state.saved.map((c) => [c.agentId, c.apiKey])).toEqual([['agent-new', TYPED_KEY]]);
   });
 
   it('identity policy --server <url> --api-key <key> sends the typed key in X-AIM-API-Key, without the login token', async () => {
@@ -638,7 +664,7 @@ describe('an expired login is renewed first, without the key, and the command\'s
     expect(other?.requests).toEqual([]);
   });
 
-  it('identity connect <url> --api-key <key> renews the login without the key, then sends the key with its own requests', async () => {
+  it('identity connect <url> --api-key <key> renews the login without the key, then sends its own requests', async () => {
     process.env[AIM_API_KEY_ENV] = ENV_KEY;
     expiredLogin();
 
@@ -646,8 +672,11 @@ describe('an expired login is renewed first, without the key, and the command\'s
 
     const [renewal, ...own] = target().requests;
     expectRenewalWithoutKey(renewal);
-    expect(own.length).toBeGreaterThan(0);
-    for (const r of own) expect(r.headers['x-api-key'], `${r.method} ${r.path} x-api-key`).toBe(ENV_KEY);
+    // The health check carries the variable's key, the registration the typed one.
+    expect(own.map((r) => [`${r.method} ${r.path}`, r.headers['x-api-key']])).toEqual([
+      ['GET /health', ENV_KEY],
+      ['POST /api/v1/agents', TYPED_KEY],
+    ]);
   });
 
   it('a login issued by another server is renewed there without the key: the key goes only to the server the command acts on', async () => {
