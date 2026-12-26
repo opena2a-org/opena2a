@@ -196,6 +196,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'spawnSync(node dist/index.js scan --fix ...) then spawnSync(node dist/index.js rollback ...), ' +
       'one at a time; each runs the bundled scanner as its own child',
   },
+  'release/release-smoke-corpus-parity.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --import tsx scripts/release-smoke-corpus.ts) from a temporary copy, one at ' +
+      'a time; the harness runs two stub CLIs as its own children, one after the other',
+  },
   'release/turbo-env-passthrough.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
