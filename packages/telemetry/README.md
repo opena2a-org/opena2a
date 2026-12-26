@@ -196,12 +196,14 @@ Only these keys, spelled as `OPENA2A_TELEMETRY_DEBUG=print` prints them:
 | `event`       | `"install" \| "start" \| "command" \| "error"` | Event class |
 | `platform`    | `"darwin"`                  | Platform distribution            |
 | `node_major`  | `24`                        | Node-version-support planning    |
-| `name`        | `"scan"` (command events), `"scan:HMA_TIMEOUT"` (error events: the command name and the failure code) | Command-use heatmap |
+| `name`        | `"scan"` (command events), `"scan:HMA_TIMEOUT"` (error events: the command name and the failure code). The command name is sent only when it matches `^[a-z][a-z0-9-]{0,31}$`, else `unknown` is sent in its place. The failure code is sent only when it matches `^[A-Za-z][A-Za-z0-9_]{0,31}$`, else `UNKNOWN` is sent in its place. The joined value is cut at 64 characters | Command-use heatmap |
 | `success`     | `true` (command events, when the tool passes it); always `false` on error events | Success rate per command |
 | `duration_ms` | `312` (command events, when the tool passes it) | Latency aggregate per command |
 | `reason`      | `"refused"` (command events, optional) | Outcome mix per command (one of six static values). **Pending:** not in a published release yet; see [the `reason` field](#the-reason-field) |
 
 The keys on the wire are snake_case. `durationMs` in `track()` and `installId` in `status()` and in `~/.config/opena2a/telemetry.json` are the SDK's names for `duration_ms` and `install_id`; no event carries a key spelled that way. A key whose value was not given, such as `success` or `duration_ms` on a `track(name)` call with no fields, is left out of the JSON.
+
+The two rules for `name` check the form of the value, not where it came from: a calling tool that passes a single lower-case word a user typed as the command name sends that word. A tool should pass only the names of its own commands.
 
 The payload has no country key. The Registry derives a `countryCode` server-side from the `CF-IPCountry` header of the request, for country distribution, and stores no IP.
 

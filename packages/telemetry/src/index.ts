@@ -91,9 +91,27 @@ function isUsageReason(value: unknown): value is UsageReason {
   return (USAGE_REASONS as readonly unknown[]).includes(value);
 }
 
+/**
+ * `name` and `code` are strings the calling tool passes in, and could hold
+ * what a user typed or an error message with a path in it. Each is sent only
+ * in the form below; any other value is replaced whole, never trimmed to fit.
+ */
+const NAME_FORM = /^[a-z][a-z0-9-]{0,31}$/;
+const CODE_FORM = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+
+// The typeof checks matter for JavaScript callers: a pattern test turns
+// `undefined` into the string "undefined", which has the right form.
+function sentName(name: unknown): string {
+  return typeof name === "string" && NAME_FORM.test(name) ? name : "unknown";
+}
+
+function sentCode(code: unknown): string {
+  return typeof code === "string" && CODE_FORM.test(code) ? code : "UNKNOWN";
+}
+
 export async function track(name: string, fields: TrackFields = {}): Promise<void> {
   const evt = buildEvent("command", {
-    name,
+    name: sentName(name),
     success: fields.success,
     duration_ms: fields.durationMs,
     ...(isUsageReason(fields.reason) ? { reason: fields.reason } : {}),
@@ -102,13 +120,15 @@ export async function track(name: string, fields: TrackFields = {}): Promise<voi
 }
 
 export function error(name: string, code: string): void {
-  const evt = buildEvent("error", { name, success: false });
-  if (!evt) return;
   // The Registry schema doesn't have a free-form code field at v1. Encode
   // the failure code as the command name suffix so it groups in the dashboard
-  // without needing a schema migration. Truncated to fit the 64-char `name` cap.
-  evt.name = `${name}:${code}`.slice(0, 64);
-  void sendEvent(evt);
+  // without needing a schema migration. The longest name and the longest code
+  // make 65 characters with the colon, so the cut to the 64-char `name` cap stays.
+  const evt = buildEvent("error", {
+    name: `${sentName(name)}:${sentCode(code)}`.slice(0, 64),
+    success: false,
+  });
+  if (evt) void sendEvent(evt);
 }
 
 export function status(): Status {
