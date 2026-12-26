@@ -22,6 +22,8 @@ import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
+import { trackedCommandName } from './util/tracked-command.js';
+import type { NamedCommand } from './util/tracked-command.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
 import {
   answerHelpRequest,
@@ -121,14 +123,15 @@ async function main(): Promise<void> {
     })
     // Telemetry tracking — records command start time, fires on postAction.
     // The 'telemetry' subcommand itself is excluded to avoid self-referential
-    // events.
+    // events. The name is the top-level command's (see trackedCommandName):
+    // `benchmark run` is tracked as benchmark, not as run.
     .hook('preAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       if (NON_TRACKED_COMMANDS.has(name)) return;
       telemetryStartedAt.set(name, Date.now());
     })
     .hook('postAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       const startedAt = telemetryStartedAt.get(name);
       if (startedAt === undefined) return;
       telemetryStartedAt.delete(name);
@@ -954,11 +957,13 @@ they drive) are not bundled. Install them where opena2a-cli is installed:
   npm install @opena2a/oasb vitest arp-guard
 
 Exit codes:
-  0  every scenario file ran and the scorecard was printed (the pass rate
-     does not change the exit status)
+  0  every scenario file ran from setup to teardown and the scorecard was
+     printed (the pass rate does not change the exit status)
   1  the suite, vitest or arp-guard is not installed, --suite is not a
-     checkout of the suite, or a scenario file did not run; when nothing ran
-     no scorecard is printed
+     checkout of the suite, a scenario file did not run to the end (it did
+     not load, or one of its setup or teardown hooks failed), or the runner
+     reported an error outside any scenario; when nothing ran no scorecard
+     is printed
 
 Global options benchmark run reads (opena2a --help lists them all):
   --format <type>  text (default) or json; --json is shorthand for
@@ -1486,7 +1491,8 @@ Valid actions:
   } catch (err) {
     // Fire an error event for the subcommand, then re-throw so commander's
     // own error handling runs.
-    const cmdName = (err as { command?: { name?: () => string } })?.command?.name?.() || 'unknown';
+    const errCommand = (err as { command?: Partial<NamedCommand> })?.command;
+    const cmdName = (typeof errCommand?.name === 'function' ? trackedCommandName(errCommand as NamedCommand) : '') || 'unknown';
     if (!NON_TRACKED_COMMANDS.has(cmdName)) {
       tele.error(cmdName, (err as { code?: string; name?: string })?.code || (err as { name?: string })?.name || 'UNKNOWN');
     }

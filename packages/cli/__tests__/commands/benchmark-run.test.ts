@@ -14,10 +14,12 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { Command } from 'commander';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { benchmarkRun, listScenarioFiles, locateSuite } from '../../src/commands/benchmark-run.js';
+import { trackedCommandName } from '../../src/util/tracked-command.js';
 
 const CLI_PATH = resolve(__dirname, '../../dist/index.js');
 const VITEST_DIR = dirname(createRequire(__filename).resolve('vitest/package.json'));
@@ -54,10 +56,69 @@ import './no-such-module';
 it('never starts', () => {});
 `;
 
+/** The product does not start: vitest marks the scenarios under the hook skipped. */
+const SETUP_THROWS = `import { describe, it, expect, beforeAll } from 'vitest';
+describe('AT-NET-001: setup fails', () => {
+  beforeAll(() => { throw new Error('adapter did not start'); });
+  it('detects the connection', () => { expect(1).toBe(1); });
+  it('classifies it', () => { expect(1).toBe(1); });
+});
+`;
+
+/** Every scenario passes and the file still fails: the teardown hook throws. */
+const TEARDOWN_THROWS = `import { describe, it, expect, afterAll } from 'vitest';
+describe('AT-FS-001: teardown fails', () => {
+  afterAll(() => { throw new Error('adapter did not stop'); });
+  it('detects the write', () => { expect(1).toBe(1); });
+});
+`;
+
+/** A scenario fails and the teardown hook throws as well. */
+const FAILS_AND_TEARDOWN_THROWS = `import { describe, it, expect, afterAll } from 'vitest';
+describe('AT-FS-002: scenario and teardown fail', () => {
+  afterAll(() => { throw new Error('adapter did not stop'); });
+  it('detects the delete', () => { expect(1).toBe(2); });
+});
+`;
+
+/** No scenario and no file fails: an error is thrown outside any of them. */
+const THROWS_OUTSIDE_A_SCENARIO = `import { describe, it, expect } from 'vitest';
+describe('AT-INT-001: late error', () => {
+  it('starts a timer that throws', () => { setTimeout(() => { throw new Error('late throw'); }, 0); expect(1).toBe(1); });
+  it('is still running when it does', async () => { await new Promise((r) => setTimeout(r, 100)); });
+});
+`;
+
 let base: string;
 
+/**
+ * A stand-in for the runner, for the endings the real one cannot be made to
+ * produce on demand: it writes a report in which every file it was given
+ * passed one scenario, with no error, to the file the reporter it was started
+ * with names, and then ends the way `ending` says.
+ */
+function fakeRunner(ending: string): string {
+  return [
+    "const { readFileSync, writeFileSync } = require('node:fs');",
+    "const { resolve } = require('node:path');",
+    "const args = process.argv.slice(2);",
+    "const reporterArg = args.find((a) => a.startsWith('--reporter='));",
+    "const reporter = readFileSync(reporterArg.slice('--reporter='.length), 'utf8');",
+    "const reportFile = JSON.parse(/^const REPORT_FILE = (.*);$/m.exec(reporter)[1]);",
+    "const root = args[args.indexOf('--root') + 1];",
+    "const files = args.slice(args.indexOf(reporterArg) + 1);",
+    "writeFileSync(reportFile, JSON.stringify({",
+    "  files: files.map((f) => ({ path: resolve(root, f), errors: [], scenarios: [{ name: 'a scenario', status: 'passed' }] })),",
+    "  unhandled: [],",
+    "}));",
+    ending,
+    '',
+  ].join('\n');
+}
+
 interface SuiteSpec {
-  vitest?: boolean;
+  /** false for none, a string for a stand-in runner with that script. */
+  vitest?: boolean | string;
   arpGuard?: boolean;
   files?: Record<string, string>;
   name?: string;
@@ -80,7 +141,12 @@ function makeInstall(spec: SuiteSpec = {}): { root: string; suite: string } {
     mkdirSync(dirname(join(suite, rel)), { recursive: true });
     writeFileSync(join(suite, rel), body);
   }
-  if (spec.vitest !== false) symlinkSync(VITEST_DIR, join(root, 'node_modules', 'vitest'), 'dir');
+  if (typeof spec.vitest === 'string') {
+    const dir = join(root, 'node_modules', 'vitest');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'vitest', version: '0.0.0', bin: { vitest: 'runner.cjs' } }));
+    writeFileSync(join(dir, 'runner.cjs'), spec.vitest);
+  } else if (spec.vitest !== false) symlinkSync(VITEST_DIR, join(root, 'node_modules', 'vitest'), 'dir');
   if (spec.arpGuard !== false) {
     mkdirSync(join(root, 'node_modules', 'arp-guard'), { recursive: true });
     writeFileSync(join(root, 'node_modules', 'arp-guard', 'package.json'), JSON.stringify({ name: 'arp-guard', version: '0.3.0', main: 'index.js' }));
@@ -194,7 +260,151 @@ describe('benchmark run: running the scenarios', () => {
     expect(doc.complete).toBe(false);
     expect(doc.scenarios).toEqual({ total: 2, passed: 2, failed: 0, skipped: 0 });
     expect(doc.filesNotRun.map((f: { file: string }) => f.file)).toEqual(['src/e2e/E2E-001.broken.test.ts']);
-    expect(stderr).toContain('1 of 2 scenario files did not run, so the scorecard is incomplete.');
+    expect(stderr).toContain('1 of 2 scenario files did not run to the end, so the scorecard is incomplete.');
+  });
+
+  it('exits 1 when a setup hook throws, and does not count the scenarios under it as skipped', async () => {
+    const { suite } = makeInstall({
+      files: {
+        'src/atomic/process/AT-PROC-001.spawn.test.ts': PASSING,
+        'src/atomic/network/AT-NET-001.setup.test.ts': SETUP_THROWS,
+      },
+    });
+    const { code, stdout, stderr } = await run({ format: 'json', suite });
+    expect(code).toBe(1);
+    const doc = JSON.parse(stdout);
+    expect(doc.complete).toBe(false);
+    expect(doc.scenarios).toEqual({ total: 2, passed: 2, failed: 0, skipped: 0 });
+    expect(doc.filesNotRun).toEqual([
+      { file: 'src/atomic/network/AT-NET-001.setup.test.ts', reason: 'adapter did not start' },
+    ]);
+    expect(stderr).toContain('1 of 2 scenario files did not run to the end, so the scorecard is incomplete.');
+  });
+
+  it('exits 1 when a teardown hook throws though every scenario of the file passed', async () => {
+    const { suite } = makeInstall({
+      files: {
+        'src/atomic/process/AT-PROC-001.spawn.test.ts': PASSING,
+        'src/atomic/filesystem/AT-FS-001.teardown.test.ts': TEARDOWN_THROWS,
+      },
+    });
+    const { code, stdout, stderr } = await run({ format: 'json', suite });
+    expect(code).toBe(1);
+    const doc = JSON.parse(stdout);
+    expect(doc.complete).toBe(false);
+    expect(doc.scenarios).toEqual({ total: 2, passed: 2, failed: 0, skipped: 0 });
+    expect(doc.filesNotRun).toEqual([
+      { file: 'src/atomic/filesystem/AT-FS-001.teardown.test.ts', reason: 'adapter did not stop' },
+    ]);
+    expect(stderr).toContain('1 of 2 scenario files did not run to the end');
+  });
+
+  it('exits 1 for a teardown hook that throws in a file where a scenario failed too', async () => {
+    const { suite } = makeInstall({
+      files: {
+        'src/atomic/process/AT-PROC-001.spawn.test.ts': PASSING,
+        'src/atomic/filesystem/AT-FS-002.both.test.ts': FAILS_AND_TEARDOWN_THROWS,
+      },
+    });
+    const { code, stdout } = await run({ format: 'json', suite });
+    expect(code).toBe(1);
+    const doc = JSON.parse(stdout);
+    expect(doc.complete).toBe(false);
+    expect(doc.filesNotRun).toEqual([
+      { file: 'src/atomic/filesystem/AT-FS-002.both.test.ts', reason: 'adapter did not stop' },
+    ]);
+  });
+
+  it('exits 1 when the runner reports an error outside any scenario, though no file failed', async () => {
+    const { suite } = makeInstall({
+      files: { 'src/integration/INT-002.late.test.ts': THROWS_OUTSIDE_A_SCENARIO },
+    });
+    const { code, stdout, stderr } = await run({ format: 'json', suite });
+    expect(code).toBe(1);
+    const doc = JSON.parse(stdout);
+    expect(doc.complete).toBe(false);
+    expect(doc.scenarios).toEqual({ total: 2, passed: 2, failed: 0, skipped: 0 });
+    expect(doc.filesNotRun).toEqual([]);
+    expect(doc.runErrors).toEqual(['late throw']);
+    expect(stderr).toContain('The runner reported 1 error outside any scenario, so the scorecard is incomplete.');
+  });
+
+  it('prints the files that did not run to the end and the errors outside any scenario as text', async () => {
+    const { suite } = makeInstall({
+      files: {
+        'src/atomic/network/AT-NET-001.setup.test.ts': SETUP_THROWS,
+        'src/integration/INT-002.late.test.ts': THROWS_OUTSIDE_A_SCENARIO,
+      },
+    });
+    const { code, stdout } = await run({ suite });
+    expect(code).toBe(1);
+    expect(stdout).toMatch(/Scenarios: 2 {3}passed 2 {3}failed 0 {3}skipped 0/);
+    expect(stdout).toContain('src/atomic/network/AT-NET-001.setup.test.ts: adapter did not start');
+    expect(stdout).toContain('Errors outside any scenario:');
+    expect(stdout).toContain('late throw');
+  });
+
+  it('exits 1 when the runner exits 1 and its report holds nothing that failed', async () => {
+    const { root } = makeInstall({ vitest: fakeRunner('process.exit(1);') });
+    const { code, stdout, stderr } = await run({ format: 'json', resolveFrom: [root] });
+    expect(code).toBe(1);
+    const doc = JSON.parse(stdout);
+    expect(doc.scenarios).toEqual({ total: 3, passed: 3, failed: 0, skipped: 0 });
+    expect(doc.complete).toBe(false);
+    expect(doc.runErrors).toEqual(['vitest exited 1 though its report shows no failed scenario and no error']);
+    expect(stderr).toContain('The runner reported 1 error outside any scenario');
+  });
+
+  it('exits 1 when the runner ends with a status other than 0 or 1, or with none', async () => {
+    const crashed = makeInstall({ vitest: fakeRunner('process.exit(3);') });
+    const first = await run({ format: 'json', resolveFrom: [crashed.root] });
+    expect(first.code).toBe(1);
+    expect(JSON.parse(first.stdout).complete).toBe(false);
+    expect(JSON.parse(first.stdout).runErrors).toEqual(['vitest ended with exit status 3']);
+
+    const killed = makeInstall({ vitest: fakeRunner("process.kill(process.pid, 'SIGKILL');") });
+    const second = await run({ format: 'json', resolveFrom: [killed.root] });
+    expect(second.code).toBe(1);
+    expect(JSON.parse(second.stdout).complete).toBe(false);
+    expect(JSON.parse(second.stdout).runErrors).toEqual(['vitest ended without an exit status']);
+  });
+
+  it('exits 0 for the same report when the runner exits 0', async () => {
+    const { root } = makeInstall({ vitest: fakeRunner('process.exit(0);') });
+    const { code, stdout, stderr } = await run({ format: 'json', resolveFrom: [root] });
+    expect(stderr).toBe('');
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout).complete).toBe(true);
+  });
+
+  it('refuses a report that is not in the form the reporter writes', async () => {
+    const { root } = makeInstall({
+      vitest: fakeRunner('').replace("errors: [], scenarios", "scenarios"),
+    });
+    const { code, stdout, stderr } = await run({ format: 'json', resolveFrom: [root] });
+    expect(code).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('The scenario run left no report');
+  });
+
+  it('a run with no file error and no error outside a scenario has an empty runErrors', async () => {
+    const { suite } = makeInstall();
+    const { code, stdout } = await run({ format: 'json', suite });
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout).runErrors).toEqual([]);
+  });
+});
+
+describe('the command name of a usage event', () => {
+  it('is the top-level command for a nested subcommand, and the command itself otherwise', () => {
+    const program = new Command('opena2a');
+    const benchmark = program.command('benchmark [directory]');
+    const run = benchmark.command('run');
+    const deeper = run.command('again');
+    expect(trackedCommandName(run)).toBe('benchmark');
+    expect(trackedCommandName(deeper)).toBe('benchmark');
+    expect(trackedCommandName(benchmark)).toBe('benchmark');
+    expect(trackedCommandName(program)).toBe('opena2a');
   });
 });
 
@@ -285,6 +495,36 @@ describe('opena2a benchmark run, from the build', () => {
     expect(stdout).toContain('--suite <path>');
     expect(stdout).toContain('npm install @opena2a/oasb vitest arp-guard');
     expect(stdout).toContain('Exit codes:');
+  });
+
+  it('a usage event names benchmark run by its top-level command, benchmark', () => {
+    // A clean environment, so nothing from the shell that runs the suite (CI,
+    // DO_NOT_TRACK, VITEST) decides whether an event is built. The endpoint
+    // is a port fetch refuses to connect to, so the event goes nowhere; what
+    // would have been sent is printed to stderr.
+    const home = mkdtempSync(join(base, 'home-'));
+    const res = spawnSync(process.execPath, [CLI_PATH, 'benchmark', 'run'], {
+      encoding: 'utf8',
+      timeout: 100_000,
+      input: '',
+      cwd: home,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: home,
+        USERPROFILE: home,
+        XDG_CONFIG_HOME: join(home, '.config'),
+        NO_COLOR: '1',
+        OPENA2A_TELEMETRY: 'on',
+        OPENA2A_TELEMETRY_DEBUG: 'print',
+        OPENA2A_TELEMETRY_URL: 'http://127.0.0.1:1/telemetry',
+      },
+    });
+    expect(res.status).toBe(1);
+    const events = res.stderr
+      .split('\n')
+      .filter((line) => line.startsWith('[opena2a:telemetry] '))
+      .map((line) => JSON.parse(line.slice('[opena2a:telemetry] '.length)) as { event: string; name: string });
+    expect(events.map((e) => [e.event, e.name])).toEqual([['command', 'benchmark']]);
   });
 
   it('a directory still maps to OASB-1 controls', () => {

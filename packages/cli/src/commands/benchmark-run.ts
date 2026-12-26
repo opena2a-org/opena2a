@@ -29,10 +29,25 @@
  * A missing piece is refused before anything runs, naming what to install:
  * a scorecard of scenarios that all failed to import would read as a product
  * that detects nothing.
+ *
+ * WHAT COUNTS
+ *
+ * A scenario is counted when its file ran from its first setup hook to its
+ * last teardown hook with no error outside a scenario. A file that did not
+ * load, or one of whose setup or teardown hooks threw, is counted nowhere and
+ * is named instead: the runner marks the scenarios under a failed setup hook
+ * skipped, which would read as scenarios the suite chose not to run. The
+ * scorecard is complete, and the exit status 0, only when every file was
+ * counted, the runner reported no error outside a scenario, and its exit
+ * status is one the counted scenarios account for.
+ *
+ * The runner's own JSON report cannot tell these apart (a file is `failed`
+ * whether a scenario or a hook failed, and an error thrown outside a test
+ * fails no file in it), so the run is read through RUN_REPORTER below.
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -76,17 +91,88 @@ interface GroupCount {
   skipped: number;
 }
 
-interface VitestAssertion {
-  fullName?: string;
-  title?: string;
-  status?: string;
+/** One scenario file as RUN_REPORTER wrote it. */
+interface ReportedFile {
+  path: string;
+  /** Errors outside a scenario: the file did not load, or a hook of a suite threw. */
+  errors: string[];
+  scenarios: Array<{ name: string; status: string }>;
 }
 
-interface VitestFileResult {
-  name?: string;
-  status?: string;
-  message?: string;
-  assertionResults?: VitestAssertion[];
+/** What RUN_REPORTER wrote, once its shape has been checked. */
+interface RunReport {
+  files: ReportedFile[];
+  /** Errors the runner caught outside any file's tests. */
+  unhandled: string[];
+}
+
+/**
+ * The reporter the runner is started with, written beside the report it
+ * writes. It is plain JavaScript in a string because the runner imports it:
+ * a file of this package's build would be CommonJS inside a transformed
+ * module graph. It reads the runner's task tree: a file is a suite with
+ * `tasks`, a suite carries the errors of its own hooks in `result.errors`,
+ * and a test has `result.state`. `onTestRunEnd` is the end-of-run hook of
+ * vitest 4, which this was run against (4.1.11); `onFinished` is the one
+ * earlier releases call, and where both are called they write the same
+ * report. A runner that calls neither leaves no report, and a run with no
+ * report is refused, not scored.
+ *
+ * A scenario whose state is not pass, fail, skip or todo did not finish, and
+ * is written as an error of its file and not as a result.
+ */
+const RUN_REPORTER = `import { writeFileSync } from 'node:fs';
+
+const messages = (errors) => (Array.isArray(errors) ? errors : []).map((e) => String((e && e.message) || e));
+
+function walk(suite, titles, out) {
+  for (const task of Array.isArray(suite.tasks) ? suite.tasks : []) {
+    if (Array.isArray(task.tasks)) {
+      out.errors.push(...messages(task.result && task.result.errors));
+      walk(task, [...titles, task.name], out);
+      continue;
+    }
+    const name = [...titles, task.name].join(' ');
+    const state = (task.result && task.result.state) || task.mode;
+    if (state === 'pass') out.scenarios.push({ name, status: 'passed' });
+    else if (state === 'fail') out.scenarios.push({ name, status: 'failed' });
+    else if (state === 'skip' || state === 'todo') out.scenarios.push({ name, status: 'skipped' });
+    else out.errors.push('the scenario "' + name + '" did not finish');
+  }
+}
+
+export default class BenchmarkRunReporter {
+  write(files, unhandled) {
+    const report = { files: [], unhandled: messages(unhandled) };
+    for (const file of Array.isArray(files) ? files : []) {
+      const out = { path: file.filepath, errors: messages(file.result && file.result.errors), scenarios: [] };
+      walk(file, [], out);
+      report.files.push(out);
+    }
+    writeFileSync(REPORT_FILE, JSON.stringify(report));
+  }
+  onFinished(files, errors) { this.write(files, errors); }
+  onTestRunEnd(modules, errors) { this.write((Array.isArray(modules) ? modules : []).map((m) => m.task), errors); }
+}
+`;
+
+/** The report at `file` when it has the shape RUN_REPORTER writes, or null. */
+function readRunReport(file: string): RunReport | null {
+  const parsed = readJson(file);
+  if (!parsed || !Array.isArray(parsed.files) || !Array.isArray(parsed.unhandled)) return null;
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!strings(parsed.unhandled)) return null;
+  for (const f of parsed.files as unknown[]) {
+    const r = f as Partial<ReportedFile> | null;
+    if (!r || typeof r.path !== 'string' || !strings(r.errors) || !Array.isArray(r.scenarios)) return null;
+    if (!r.scenarios.every((s) => s && typeof s.name === 'string' && typeof s.status === 'string')) return null;
+  }
+  return { files: parsed.files as ReportedFile[], unhandled: parsed.unhandled };
+}
+
+/** The first line of an error message, for a one-line reason. */
+function firstLine(message: string): string {
+  return message.split('\n')[0].trim();
 }
 
 function readJson(file: string): Record<string, unknown> | null {
@@ -190,11 +276,11 @@ interface RunnerResult {
   tail: string;
 }
 
-function runVitest(entry: string, suiteDir: string, files: string[], reportFile: string, verbose: boolean): Promise<RunnerResult> {
+function runVitest(entry: string, suiteDir: string, files: string[], reporterFile: string, verbose: boolean): Promise<RunnerResult> {
   return new Promise((resolvePromise) => {
     const child = spawn(
       process.execPath,
-      [entry, 'run', '--root', suiteDir, '--reporter=json', `--outputFile=${reportFile}`, ...files],
+      [entry, 'run', '--root', suiteDir, `--reporter=${reporterFile}`, ...files],
       {
         cwd: suiteDir,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -266,27 +352,28 @@ export async function benchmarkRun(options: BenchmarkRunOptions = {}): Promise<n
 
   const started = Date.now();
   const workDir = mkdtempSync(join(tmpdir(), 'opena2a-benchmark-run-'));
-  let report: Record<string, unknown> | null;
+  let report: RunReport | null;
   let runner: RunnerResult;
   try {
     const reportFile = join(workDir, 'report.json');
-    runner = await runVitest(entry, suite.dir, files, reportFile, options.verbose ?? false);
-    report = readJson(reportFile);
+    const reporterFile = join(workDir, 'reporter.mjs');
+    writeFileSync(reporterFile, `const REPORT_FILE = ${JSON.stringify(reportFile)};\n${RUN_REPORTER}`);
+    runner = await runVitest(entry, suite.dir, files, reporterFile, options.verbose ?? false);
+    report = readRunReport(reportFile);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
   const durationMs = Date.now() - started;
 
-  if (!report || !Array.isArray(report.testResults)) {
+  if (!report) {
     return refuse(`The scenario run left no report (vitest exited ${runner.code ?? 'without a status'}), so there is no scorecard.\n${runner.tail.trimEnd()}`);
   }
 
   // Count by the files that were asked for: a result for any other file is
   // not a scenario, and a file with no result did not run.
-  const byFile = new Map<string, VitestFileResult>();
-  for (const fileResult of report.testResults as VitestFileResult[]) {
-    if (typeof fileResult?.name !== 'string') continue;
-    byFile.set(relative(suite.dir, realPath(fileResult.name)).split(sep).join('/'), fileResult);
+  const byFile = new Map<string, ReportedFile>();
+  for (const reported of report.files) {
+    byFile.set(relative(suite.dir, realPath(reported.path)).split(sep).join('/'), reported);
   }
 
   const categories: GroupCount[] = [];
@@ -295,23 +382,44 @@ export async function benchmarkRun(options: BenchmarkRunOptions = {}): Promise<n
   for (const group of SCENARIO_GROUPS) {
     const count: GroupCount = { id: group, files: groups[group].length, total: 0, passed: 0, failed: 0, skipped: 0 };
     for (const file of groups[group]) {
-      const fileResult = byFile.get(file);
-      const assertions = fileResult?.assertionResults ?? [];
-      if (!fileResult || (assertions.length === 0 && fileResult.status === 'failed')) {
-        const reason = (fileResult?.message ?? '').split('\n')[0].trim();
-        notRun.push({ file, reason: reason || 'the runner reported no result for this file' });
+      const reported = byFile.get(file);
+      // The one place a file is admitted to the counts: it has a result, no
+      // error outside a scenario, and at least one scenario.
+      const reason = !reported
+        ? 'the runner reported no result for this file'
+        : reported.errors.length > 0
+          ? firstLine(reported.errors[0]) || 'an error outside a scenario, with no message'
+          : reported.scenarios.length === 0
+            ? 'the file holds no scenario'
+            : null;
+      if (!reported || reason !== null) {
+        notRun.push({ file, reason: reason ?? '' });
         continue;
       }
-      for (const assertion of assertions) {
+      for (const scenario of reported.scenarios) {
         count.total += 1;
-        if (assertion.status === 'passed') count.passed += 1;
-        else if (assertion.status === 'failed') {
+        if (scenario.status === 'passed') count.passed += 1;
+        else if (scenario.status === 'failed') {
           count.failed += 1;
-          failed.push({ file, scenario: assertion.fullName ?? assertion.title ?? '(unnamed)' });
+          failed.push({ file, scenario: scenario.name || '(unnamed)' });
         } else count.skipped += 1;
       }
     }
     categories.push(count);
+  }
+
+  // Errors that belong to no counted scenario and to no file named above.
+  const runErrors = report.unhandled.map((message) => firstLine(message) || 'an error with no message');
+  // The runner's exit status is its own verdict on the whole run: 0 for a
+  // clean one and 1 for one in which something failed. A failed scenario, a
+  // file named above or an error listed here accounts for a 1; with none of
+  // them something failed that the report does not show. Any other status,
+  // or none, is a runner that did not end in its ordinary way. Neither is
+  // called complete on the report's word.
+  if (runner.code !== 0 && runner.code !== 1) {
+    runErrors.push(`vitest ended ${runner.code === null ? 'without an exit status' : `with exit status ${runner.code}`}`);
+  } else if (runner.code === 1 && failed.length === 0 && notRun.length === 0 && runErrors.length === 0) {
+    runErrors.push('vitest exited 1 though its report shows no failed scenario and no error');
   }
 
   const sum = (pick: (c: GroupCount) => number): number => categories.reduce((n, c) => n + pick(c), 0);
@@ -323,7 +431,7 @@ export async function benchmarkRun(options: BenchmarkRunOptions = {}): Promise<n
   };
   const decided = scenarios.passed + scenarios.failed;
   const passRate = decided > 0 ? scenarios.passed / decided : null;
-  const complete = notRun.length === 0 && scenarios.total > 0;
+  const complete = notRun.length === 0 && runErrors.length === 0 && scenarios.total > 0;
 
   if (isJson) {
     process.stdout.write(JSON.stringify({
@@ -337,7 +445,10 @@ export async function benchmarkRun(options: BenchmarkRunOptions = {}): Promise<n
       passRate,
       categories,
       failed,
+      /** Files counted nowhere above: no result, no scenario, or an error outside a scenario (a failed import, a setup or teardown hook that threw). */
       filesNotRun: notRun,
+      /** Errors the runner reported outside any scenario and any one file. */
+      runErrors,
       durationMs,
     }, null, 2) + '\n');
   } else {
@@ -357,16 +468,22 @@ export async function benchmarkRun(options: BenchmarkRunOptions = {}): Promise<n
       }
     }
     if (notRun.length > 0) {
-      process.stdout.write(`\n  Files that did not run (their scenarios are in no count above):\n`);
+      process.stdout.write(`\n  Files that did not run to the end (their scenarios are in no count above):\n`);
       for (const f of notRun) process.stdout.write(`    ${f.file}: ${f.reason}\n`);
+    }
+    if (runErrors.length > 0) {
+      process.stdout.write(`\n  Errors outside any scenario:\n`);
+      for (const message of runErrors) process.stdout.write(`    ${message}\n`);
     }
     process.stdout.write('\n');
   }
 
   if (!complete) {
-    return refuse(scenarios.total === 0
-      ? 'No scenario ran, so the scorecard is empty.'
-      : `${notRun.length} of ${files.length} scenario files did not run, so the scorecard is incomplete.`);
+    const why: string[] = [];
+    if (notRun.length > 0) why.push(`${notRun.length} of ${files.length} scenario files did not run to the end, so the scorecard is incomplete.`);
+    if (runErrors.length > 0) why.push(`The runner reported ${runErrors.length} error${runErrors.length === 1 ? '' : 's'} outside any scenario, so the scorecard is incomplete.`);
+    if (scenarios.total === 0) why.push('No scenario was counted, so the scorecard is empty.');
+    return refuse(why.join('\n'));
   }
   return 0;
 }
