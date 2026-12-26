@@ -1,0 +1,134 @@
+# Release readiness: what a release tag on main would meet today
+
+`.github/workflows/release.yml` packs eleven workspaces, reviews every tarball with `scripts/release-artifact-review.mjs`, and publishes the versions npm does not serve yet. The review runs only after a tag is pushed. `scripts/release-readiness.mjs` runs the same review on a tree without a tag and without a token. This page is one run of it on main, with what each line means for a tag pushed on that commit.
+
+It is a measurement of one commit at one time. The registry and the advisories move; run the script again before a tag (see [Run it again](#run-it-again)).
+
+## The run
+
+- Commit: `4e429496ac671500b9f4fbc84b00b271c016bd6e`, the tip of `origin/main` when the run started.
+- Time (UTC): started 2026-12-26T17:16:27Z, ended 2026-12-26T17:19:18Z.
+- Commands: `npm ci`, `npm run build`, `node scripts/release-readiness.mjs --details`. Exit code 1.
+- Network: registry.npmjs.org and api.github.com both answered, so no check reads `not measured`. The run was given no token; the advisories were read as the public sees them.
+- Machine: Node v26.13.1 and npm 11.20.0 on macOS. The release runs Node 24 on Ubuntu. The release's `review` job also runs on a tree that was installed with `npm ci --ignore-scripts` and not built, where the review compiles the workspace packages the scanner loads; this run was on a built tree.
+
+The script does not run the gates of the release's `build` job that come before the pack: the tagged commit is on main, CI is green on it, and `npm run test` passes.
+
+## The script's lines
+
+Pasted from the run, unedited:
+
+```
+@opena2a/shared@0.1.4  npm: not served (publish would publish it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/cli-ui@0.6.0  npm: not served (publish would publish it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/contribute@0.3.0  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/ai-classifier@0.1.1  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/aim-core@0.2.0  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/registry-client@0.2.0  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/check-core@0.3.0  npm: served (publish would skip it)  review: entry-allowlist=fail no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+      check entry-allowlist: fail
+        entry outside the allowlist: package/schemas/finding-v1.schema.json
+@opena2a/telemetry@0.3.0  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/credential-patterns@0.1.5  npm: not served (publish would publish it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+@opena2a/atx-verify@0.5.0  npm: not served (publish would publish it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=pass global-install-smoke=skip credential-scan=pass npm-audit=pass consumer-closure=pass
+opena2a-cli@0.10.13  npm: served (publish would skip it)  review: entry-allowlist=pass no-dotfiles=pass no-test-material=pass no-install-scripts=pass pinned-first-party-deps=pass version-reuse=fail global-install-smoke=pass credential-scan=pass npm-audit=pass consumer-closure=fail
+      check version-reuse: fail
+        opena2a-cli@0.10.13 is already on npm with a different dependency set. The publish job skips a version the registry serves, so this tarball would never ship while the rest of the run still publishes:
+        dependencies: @opena2a/aim-core is "0.2.0" in this tarball, "*" in the published opena2a-cli@0.10.13
+        dependencies: @opena2a/cli-ui is "0.6.0" in this tarball, "0.5.2" in the published opena2a-cli@0.10.13
+        dependencies: @opena2a/credential-patterns is "0.1.5" in this tarball, "0.1.3" in the published opena2a-cli@0.10.13
+        dependencies: @opena2a/shared is "0.1.4" in this tarball, "0.1.2" in the published opena2a-cli@0.10.13
+        dependencies: hackmyagent is "0.33.0" in this tarball, "0.25.2" in the published opena2a-cli@0.10.13
+        dependencies: secretless-ai is "0.23.0" in this tarball, "^0.14.1" in the published opena2a-cli@0.10.13
+        Bump the version in opena2a-cli's package.json so the change can ship.
+      check consumer-closure: fail
+        advisory-states read: published
+        note: advisories endpoint for ecolibria/cryptoserve returned 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"} (canary-only repository)
+        examined @opena2a/aicomply@2.2.3 (opena2a-org/aicomply): clean
+        examined @opena2a/aim-core@0.2.0 (opena2a-org/opena2a): clean
+        examined @opena2a/aim-core@0.1.2 (opena2a-org/opena2a): clean
+        examined @opena2a/aim-sdk@1.3.1 (opena2a-org/agent-identity-management): clean
+        examined @opena2a/atx-verify@0.3.0 (opena2a-org/opena2a): clean
+        examined @opena2a/check-core@0.3.0 (opena2a-org/opena2a): clean
+        examined @opena2a/cli-ui@0.6.0 (opena2a-org/opena2a): clean — version not on the registry yet (publish runs after this review); no deprecation notice can exist for it
+        examined @opena2a/contribute@0.1.0 (opena2a-org/opena2a): clean
+        examined @opena2a/contribute@0.3.0 (opena2a-org/opena2a): clean
+        examined @opena2a/credential-patterns@0.1.5 (opena2a-org/opena2a): clean — version not on the registry yet (publish runs after this review); no deprecation notice can exist for it
+        examined @opena2a/registry-client@0.1.0 (opena2a-org/opena2a): clean
+        examined @opena2a/registry-client@0.2.0 (opena2a-org/opena2a): clean
+        examined @opena2a/shared@0.1.4 (opena2a-org/opena2a): clean — version not on the registry yet (publish runs after this review); no deprecation notice can exist for it
+        examined @opena2a/telemetry@0.3.0 (opena2a-org/opena2a): clean
+        examined @opena2a/telemetry@0.1.2 (opena2a-org/opena2a): clean
+        examined ai-trust@0.2.25 (opena2a-org/ai-trust): clean
+        examined hackmyagent@0.17.11: DEPRECATED
+        examined hackmyagent@0.33.0 (opena2a-org/hackmyagent): ADVISORY-MATCHED
+        examined opena2a-cli@0.10.13 (opena2a-org/opena2a): clean
+        examined secretless-ai@0.23.0 (opena2a-org/secretless-ai): clean
+        advisories read: 12 across 7 repositories (states: published)
+        rows: 20 own copies examined, 2 fail, 0 precondition
+        FAIL hackmyagent@0.17.11 is deprecated on the registry: "red-team scored jailbreak text 100% resilient and benign text 0%, at exit 0 (opena2a-org/hackmyagent#369). 0.26.0 remove"
+        FAIL hackmyagent@0.33.0 inside GHSA-ccp3-g7fv-9cqr (critical, ">= 0.17.11")
+release-readiness: 2 of 11 tarball(s) have a check that failed or was not measured; the review job fails on a failed check
+```
+
+## What a tag would do today
+
+A tag pushed on this commit publishes nothing. The `review` job reviews all eleven tarballs whichever tag was pushed, fails as a whole when one tarball fails, and `publish` needs `review`. Two tarballs fail.
+
+| | Packages | Why |
+| --- | --- | --- |
+| Would publish | `@opena2a/shared@0.1.4`, `@opena2a/cli-ui@0.6.0`, `@opena2a/credential-patterns@0.1.5`, `@opena2a/atx-verify@0.5.0` | npm does not serve the version and every check passes. They are published only once the two below pass. |
+| Would skip | `@opena2a/contribute@0.3.0`, `@opena2a/ai-classifier@0.1.1`, `@opena2a/aim-core@0.2.0`, `@opena2a/registry-client@0.2.0`, `@opena2a/telemetry@0.3.0` | npm serves the version and every check passes. |
+| Stands in the way | `@opena2a/check-core@0.3.0` (`entry-allowlist`), `opena2a-cli@0.10.13` (`version-reuse`, `consumer-closure`) | A check fails. npm serves both versions, so `publish` would skip both, but the run does not reach `publish`. |
+
+## Each check that failed
+
+### `@opena2a/check-core@0.3.0`: `entry-allowlist`
+
+The review said: `entry outside the allowlist: package/schemas/finding-v1.schema.json`.
+
+Cause, in this tree: `packages/check-core/package.json` lists `schemas` in `files` since the finding schema was added (#930), and `packages/check-core/src/finding-schema.test.ts` asserts that it does. The review admits `package/dist/`, `README.md`, `LICENSE` and `package.json`, and nothing else.
+
+What would have to change, one of three: the schema file ships from under `dist/`; the package stops shipping the file and keeps the exported `findingV1Schema` object; or the review's allowlist admits the file. The third is a review rule. The first is not the small change it looks like: the scanner loads `@opena2a/check-core` through a workspace link, and the review compiles such a link only when its build script is exactly `tsc`, so a copy step added to the build script would make `credential-scan` unmeasured on all eleven tarballs in the release's `review` job. Putting the file under `dist/` with `tsc` alone means changing how the schema is defined. The second undoes what #930 and its test state. None of the three is made here: it is a decision about what the package ships.
+
+Passing this check does not ship the schema either. npm serves `@opena2a/check-core@0.3.0`, so the file reaches npm only with a new version of the package.
+
+### `opena2a-cli@0.10.13`: `version-reuse`
+
+The review said: `opena2a-cli@0.10.13 is already on npm with a different dependency set. The publish job skips a version the registry serves, so this tarball would never ship while the rest of the run still publishes`, and named six dependencies, among them `@opena2a/shared` (`0.1.4` here, `0.1.2` published), `@opena2a/cli-ui` (`0.6.0` here, `0.5.2` published) and `hackmyagent` (`0.33.0` here, `0.25.2` published).
+
+Cause, in this tree: `packages/cli/package.json` still says `0.10.13`, the version npm serves, while its dependencies have moved and the `[Unreleased]` section of the root `CHANGELOG.md` holds the CLI's changes since.
+
+What would have to change: the version of `opena2a-cli`. That is a decision about versions and is not made here.
+
+### `opena2a-cli@0.10.13`: `consumer-closure`
+
+The review examined 20 copies of the project's own packages in a fresh install of the tarball and failed two.
+
+`FAIL hackmyagent@0.17.11 is deprecated on the registry`. Cause: the CLI depends on `ai-trust` with the range `^0.2.23`, which resolves to `ai-trust@0.2.25`; that version depends on `hackmyagent` with the range `^0.17.1`, which resolves to `0.17.11`, a deprecated version. The range is in this tree, the cause is not: `0.2.25` is the last `0.2.x` release of `ai-trust`, and the range admits nothing newer. What would have to change: a release of `ai-trust` the CLI can depend on whose `hackmyagent` is neither deprecated nor inside an advisory. The latest, `ai-trust@0.7.6`, depends on `hackmyagent@0.23.11`, which is deprecated too; the versions between were not read.
+
+`FAIL hackmyagent@0.33.0 inside GHSA-ccp3-g7fv-9cqr (critical, ">= 0.17.11")`. Cause: the advisory, published on opena2a-org/hackmyagent on 2026-08-20, gives the range `>= 0.17.11` and names no patched version, so it matches every `hackmyagent` from `0.17.11` on: the `0.33.0` the CLI pins and the `0.33.2` that is the latest on npm. What would have to change: the advisory's state. Once it names a patched version, the CLI pins that version. No pin in this tree passes while the range is open, so nothing is mended here.
+
+## No check was left unmeasured
+
+Every check has a verdict on every tarball: `pass`, `fail`, or `skip` for `global-install-smoke` on the ten packages that have no bin. A run with no route to the registry or to api.github.com prints `not measured` for the checks that read them and in the `npm:` column, and that is a result to report, not to work around.
+
+## What the skip leaves behind
+
+`publish` skips a version npm serves, and `version-reuse` passes when the dependency set is the one published. For the six packages besides the CLI that npm serves (`contribute`, `ai-classifier`, `aim-core`, `registry-client`, `check-core`, `telemetry`), the tarball packed from this tree was compared with npm's `dist.integrity` in the same hour: all six differ. A toolchain alone can move the bytes, so this does not say the sources changed. It does mean that whatever changed in those packages since their release ships only with a new version. `@opena2a/check-core` is known to be in that state: its changelog has an unreleased section.
+
+## Nothing was mended in this change
+
+No failing check has a cause that is in this tree, small to mend, and outside the review's rules. The three causes are a decision about what `@opena2a/check-core` ships, the version of `opena2a-cli`, and the state of an advisory together with the `ai-trust` releases.
+
+For a tag to go through, in this order: decide the check-core file; get a `hackmyagent` release the advisory does not match and an `ai-trust` release that depends on one, and pin them in the CLI; give `opena2a-cli` a new version. Then run the script again.
+
+## Run it again
+
+```bash
+npm ci
+npm run build
+node scripts/release-readiness.mjs --details
+```
+
+It publishes nothing and needs no token. Exit 0 means every check passed or does not apply on every tarball; exit 1 means at least one failed or was not measured.
