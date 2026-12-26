@@ -141,6 +141,58 @@ A value of another type than the table gives for its key is not copied. When eve
 
 To see what is sent, set `OPENA2A_CONTRIBUTE_DEBUG=print`: the exact request body is written to stderr, on one line starting with `[opena2a:contribute]`, before the request is made.
 
+## What a run sends
+
+`npm run share-count`, at the root of the repository, counts what this client and the usage events SDK (`@opena2a/telemetry`) queue, send and drop, per kind of event. It starts a stand-in for the receiving endpoint on loopback, points both clients at it, and runs one sequence twice: with sharing switched on, and with it switched off. No real endpoint is called: a request to any address but the stand-in's is refused before it is made and fails the run. The table below is the output of that command, and a test fails when the two differ; `node scripts/share-count.mjs --write` writes it here.
+
+<!-- share-count:start -->
+| Sharing | Client | Kind | Events queued | Requests made | Requests accepted | Events sent | Events accepted | Dropped: queue full | Dropped: refused | Dropped: timed out | Dropped: left out | Dropped: debounced | Dropped: in-flight cap |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| on | contribute | `scan_result` | 111 | 99 | 3 | 110 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | contribute | `scan_ping` | 111 | 5 | 3 | 107 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | contribute | `detection` | 111 | 99 | 3 | 110 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | contribute | `behavior` | 111 | 5 | 3 | 107 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | contribute | `interaction` | 111 | 5 | 3 | 107 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | contribute | `adoption` | 111 | 5 | 3 | 107 | 104 | 3 | 2 | 1 | 1 | - | - |
+| on | usage events | `install` | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | - | 0 | 0 |
+| on | usage events | `start` | 9 | 7 | 2 | 7 | 2 | - | 1 | 4 | - | 1 | 1 |
+| on | usage events | `command` | 9 | 7 | 2 | 7 | 2 | - | 1 | 4 | - | 1 | 1 |
+| on | usage events | `error` | 9 | 7 | 2 | 7 | 2 | - | 1 | 4 | - | 1 | 1 |
+| off | contribute | `scan_result` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | contribute | `scan_ping` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | contribute | `detection` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | contribute | `behavior` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | contribute | `interaction` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | contribute | `adoption` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | - | - |
+| off | usage events | `install` | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | - | 0 | 0 |
+| off | usage events | `start` | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | - | 0 | 0 |
+| off | usage events | `command` | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | - | 0 | 0 |
+| off | usage events | `error` | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | - | 0 | 0 |
+<!-- share-count:end -->
+
+How to read it:
+
+- **Events queued**: events that entered the local queue. The usage events SDK has no queue, so there it is the calls made while the SDK reports telemetry on.
+- **Requests made**: requests that left the process. **Requests accepted**: those the stand-in answered with success.
+- **Events sent**: queued events that were in at least one request. **Events accepted**: those in a request the stand-in accepted.
+- **Dropped** columns: where every other queued event ended. `-` marks a reason the client does not have.
+  - *queue full*: the queue keeps 100 events, and a newer event pushed this one out.
+  - *refused*: the endpoint answered with an error. A contribute event stays queued for the next flush; a usage event is not sent again.
+  - *timed out*: no answer within the client's limit (10 s for a contribute batch, 2 s for a usage event).
+  - *left out*: `toWire` ruled the event out of the batch (here, a tool name with a space in it).
+  - *debounced*: a usage event made within 200 ms of the last one sent.
+  - *in-flight cap*: a usage event made while 4 requests were waiting for an answer.
+
+The sequence, per kind. Contribute: 3 events and an accepted flush; 2 events and a refused flush; 103 events while the endpoint refuses, then an accepted flush; 1 event with a tool name outside the format beside 1 good one; 1 event and a flush that is never answered. Usage events: 1 accepted; 2 back to back; 1 refused; 5 that are never answered.
+
+With sharing on, every queued event is in exactly one of **Events accepted** or a **Dropped** column, and the command fails when one is not. With sharing off, every count is zero, and the command fails when one request is seen.
+
+What the numbers show about the client as it is:
+
+- `scan_result` and `detection` have a helper that flushes once 10 events are queued, so while the endpoint refuses, each further event makes one more request (99 against 5 for the other kinds).
+- `scan_ping`, `behavior`, `interaction` and `adoption` have no helper. A tool queues them with `queueEvent`, which does not read the switch: the tool checks `isContributeEnabled()` first, and so does the command.
+- No call of the usage events SDK makes an `install` event, so its row is zero with sharing on as well.
+
 ## Part of OpenA2A
 
 This is an internal package used by [opena2a-cli](https://github.com/opena2a-org/opena2a), [HackMyAgent](https://github.com/opena2a-org/hackmyagent), and other OpenA2A tools. For the CLI, see the [main repository](https://github.com/opena2a-org/opena2a).
