@@ -141,6 +141,53 @@ A value of another type than the table gives for its key is not copied. When eve
 
 To see what is sent, set `OPENA2A_CONTRIBUTE_DEBUG=print`: the exact request body is written to stderr, on one line starting with `[opena2a:contribute]`, before the request is made.
 
+## What a run sends
+
+What the client queues, sends and drops, per kind of event, with sharing on and with sharing off. The second half of the table is the same count for the usage events of [`@opena2a/telemetry`](../telemetry). The text between the two markers is written by `npm run share-count -- --write` at the repository root, and a test (`scripts/__tests__/share-count.test.mjs`) fails when it differs from a fresh run.
+
+<!-- share-count:start -->
+Measured by `npm run share-count`, against a stand-in for the endpoint on `127.0.0.1`. Each run hands the clients the same 147 events (131 contribution events, 16 usage events): once with sharing switched on, once with it off.
+
+| Sharing | Event | Queued | Requests | Accepted | Dropped: queue full | Dropped: refused | Dropped: timed out | Dropped: not in the format | Dropped: too soon |
+|---------|-------|--------|----------|----------|---------------------|------------------|--------------------|----------------------------|-------------------|
+| on | contribution `scan_result` | 6 | 4 | 2 | 1 | 1 | 1 | 1 | 0 |
+| on | contribution `scan_ping` | 30 | 4 | 27 | 1 | 1 | 1 | 0 | 0 |
+| on | contribution `detection` | 5 | 4 | 2 | 1 | 1 | 1 | 0 | 0 |
+| on | contribution `behavior` | 30 | 4 | 27 | 1 | 1 | 1 | 0 | 0 |
+| on | contribution `interaction` | 30 | 4 | 27 | 1 | 1 | 1 | 0 | 0 |
+| on | contribution `adoption` | 30 | 4 | 27 | 1 | 1 | 1 | 0 | 0 |
+| on | **all contribution events** | **131** | **5** | **112** | **6** | **6** | **6** | **1** | **0** |
+| on | usage `start` | 5 | 3 | 1 | 1 | 1 | 1 | 0 | 1 |
+| on | usage `command` | 6 | 4 | 1 | 1 | 1 | 2 | 0 | 1 |
+| on | usage `error` | 5 | 3 | 1 | 1 | 1 | 1 | 0 | 1 |
+| on | **all usage events** | **16** | **10** | **3** | **3** | **3** | **4** | **0** | **3** |
+| off | contribution `scan_result` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | contribution `scan_ping` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | contribution `detection` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | contribution `behavior` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | contribution `interaction` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | contribution `adoption` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | **all contribution events** | **0** | **0** | **0** | **0** | **0** | **0** | **0** | **0** |
+| off | usage `start` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | usage `command` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | usage `error` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| off | **all usage events** | **0** | **0** | **0** | **0** | **0** | **0** | **0** | **0** |
+
+- **Sharing**: `on` is `contribute.enabled: true` in `~/.opena2a/config.json` with usage events at their default; `off` is `contribute.enabled: false` and usage events turned off with `setOptOut(false)`, which is what `<tool> telemetry off` calls.
+- **Queued**: events handed to the client while it reported sharing on. With sharing off the client takes none.
+- **Requests**: requests that left the process with at least one event of that kind in the body. A contribution request is a batch and carries several kinds, so the `all` row counts each request once; a usage request is one event.
+- **Accepted**: events in a request the stand-in answered with 200.
+- **Dropped: queue full**: a contribution event that was the oldest of 100 in the queue file when another was queued; a usage event made while 4 requests were waiting for an answer.
+- **Dropped: refused**: the stand-in answered 503.
+- **Dropped: timed out**: the stand-in did not answer; a contribution request is given up after 10 s, a usage request after 2 s.
+- **Dropped: not in the format**: a contribution event `toWire` leaves out of the batch; it is removed from the queue when the rest of the batch is accepted.
+- **Dropped: too soon**: a usage event made within 200 ms of the one sent before it.
+
+A contribution event that was refused or timed out stays in the queue file, and the next flush sends it again; the table counts it as dropped by the run that queued it. A usage event is sent once and never again. `contribute.scanResult` and `contribute.detection` send the batch themselves once 10 events are queued; the other kinds have no helper, so the run does what a tool does: it asks `isContributeEnabled()` and calls `queueEvent` only when sharing is on. The telemetry SDK has a function for `start`, `command` and `error`, and none for `install`.
+
+With sharing off the command fails if one request is seen. With sharing on it fails if a queued event is neither accepted nor in a dropped column. A request for any address but the stand-in's fails it in either run.
+<!-- share-count:end -->
+
 ## Part of OpenA2A
 
 This is an internal package used by [opena2a-cli](https://github.com/opena2a-org/opena2a), [HackMyAgent](https://github.com/opena2a-org/hackmyagent), and other OpenA2A tools. For the CLI, see the [main repository](https://github.com/opena2a-org/opena2a).
