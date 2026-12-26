@@ -213,9 +213,11 @@ export async function callHaiku(
 /**
  * Check if LLM intelligence is available.
  *
- * Priority:
- *   1. Claude Code CLI (zero-config, no API key needed)
- *   2. Anthropic API (requires ANTHROPIC_API_KEY + consent)
+ * The stored consent is read first: off or unreadable answers 'none'.
+ *
+ * With consent on, priority:
+ *   1. Claude Code CLI (no API key needed)
+ *   2. Anthropic API (requires ANTHROPIC_API_KEY)
  *   3. None
  *
  * Returns the detected backend and optional API key.
