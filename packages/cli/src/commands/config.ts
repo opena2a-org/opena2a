@@ -11,6 +11,7 @@
  */
 
 import { loadUserConfig, setContributeEnabled, setLlmEnabled } from '@opena2a/shared';
+import { readShareSummary, shareSummaryLines } from '../util/share-record.js';
 
 type Toggle = 'contribute' | 'llm';
 
@@ -47,7 +48,7 @@ export interface ConfigOptions {
   disable?: boolean;
 }
 
-function applyToggle(key: Toggle, value: string | undefined): number {
+async function applyToggle(key: Toggle, value: string | undefined): Promise<number> {
   const labels = TOGGLES[key];
 
   if (value === undefined) {
@@ -55,6 +56,14 @@ function applyToggle(key: Toggle, value: string | undefined): number {
     process.stdout.write(`${labels.status}: ${config[key].enabled ? 'enabled' : 'disabled'}\n`);
     if (config[key].consentedAt) {
       process.stdout.write(`Consented: ${config[key].consentedAt}\n`);
+    }
+    if (key === 'contribute') {
+      // What was shared and what it gave back, read from the history file
+      // on this machine. Reading it sends nothing.
+      const summary = await readShareSummary();
+      if (summary) {
+        process.stdout.write(shareSummaryLines(summary).join('\n') + '\n');
+      }
     }
     return 0;
   }

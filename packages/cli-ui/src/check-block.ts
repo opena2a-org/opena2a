@@ -58,6 +58,16 @@ export interface CheckBlockInput {
   scanStatus?: string;
   /** Number of shared scans the Registry counts for the package in the last 90 days; absent when they carry fewer than three distinct contributor tokens. The Registry does not verify them. */
   communityScans?: number;
+  /**
+   * When this machine last shared a scan of the package, ISO 8601, read by
+   * the caller from its own local record of accepted shares. The block sends
+   * and reads nothing itself. With a value, the Scans row ends with
+   * "includes your scan of <date>", the UTC day of that time. The words are
+   * left out when there is no Scans row, when the value is not a time, when
+   * it is in the future, and when it is more than 90 days old, the span the
+   * count covers.
+   */
+  ownScanSharedAt?: string;
   /** ISO timestamp of the most recent scan. Rendered via `formatScanAge`. */
   lastScannedAt?: string;
   /**
@@ -151,6 +161,24 @@ function revocationDay(raw: string): string {
   return Number.isNaN(t) ? "an unrecorded date" : new Date(t).toISOString().slice(0, 10);
 }
 
+/** The span the Registry's count of shared scans covers. */
+const SHARED_SCANS_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * What a count of shared scans adds when the reader's own machine shared one
+ * of them: "includes your scan of <date>", the UTC day of `sharedAt`. Null
+ * when the count cannot include it: no time given, not a time, a time in the
+ * future, or one older than the 90 days the count covers. Both check blocks
+ * take the words from here. It reads no file and sends nothing: the caller
+ * reads the time from its own local record.
+ */
+export function ownScanNote(sharedAt: string | undefined, now: number = Date.now()): string | null {
+  if (typeof sharedAt !== "string") return null;
+  const t = Date.parse(sharedAt);
+  if (Number.isNaN(t) || t > now || now - t > SHARED_SCANS_WINDOW_MS) return null;
+  return `includes your scan of ${new Date(t).toISOString().slice(0, 10)}`;
+}
+
 export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
   const {
     name,
@@ -161,6 +189,7 @@ export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
     verdict,
     scanStatus,
     communityScans,
+    ownScanSharedAt,
     lastScannedAt,
     publisher,
     permissions,
@@ -239,11 +268,15 @@ export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
     });
   }
 
-  // Community scans — shown when > 0.
+  // Community scans — shown when > 0. When the caller's local record holds a
+  // share of this package inside the span the count covers, the row says so.
   if (typeof communityScans === "number" && communityScans > 0) {
+    const ownNote = ownScanNote(ownScanSharedAt);
     lines.push({
       label: "Scans",
-      value: `${communityScans} shared scan${communityScans === 1 ? "" : "s"} (unverified)`,
+      value:
+        `${communityScans} shared scan${communityScans === 1 ? "" : "s"} (unverified)` +
+        (ownNote ? ` · ${ownNote}` : ""),
       tone: "default",
     });
   }

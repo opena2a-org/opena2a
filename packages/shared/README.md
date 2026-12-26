@@ -19,6 +19,7 @@ This package provides the common foundation used by `opena2a-cli` and other Open
 - **User config** -- `loadUserConfig()` / `saveUserConfig()` manage per-user preferences stored in `~/.opena2a/` (or `$OPENA2A_HOME` when set)
 - **Project store** -- `getProjectStoreDir(project)` resolves `<user home>/projects/<key>`, the per-user directory for project state that must stay out of the project tree
 - **Scan history** -- `loadScanHistory()` / `appendScanEntry()` track past scan results locally
+- **Record of shared scans** -- `recordSharedScan()` notes each scan the Registry accepted and `recordLookups()` counts the lookups it answered, both in `~/.opena2a/history.json`; the file is read on this machine and is never sent
 - **Shared types** -- `AdapterType`, `AdapterResult`, `Finding`, and other interfaces used across adapters
 
 ## Usage
@@ -66,6 +67,10 @@ appendScanEntry({
 | `appendScanEntry(entry)` | Add a scan result to history |
 | `getLastScan()` | Get the most recent scan entry |
 | `getRecentScans()` | Get recent scan entries |
+| `recordSharedScan(entry)` | Write one scan the Registry accepted to the history file: time, package name, version, ecosystem, tool and endpoint. The last 100 are kept, and a total counts every one |
+| `recordLookups(sharedScans)` | Add answered lookups to two counts in the history file: answers, and answers that carried at least one shared scan. No package name is kept |
+| `getSharedScanSummary()` | The number of shared scans, the time of the last one and the two lookup counts |
+| `findSharedScan(name, { ecosystem, registryUrl })` | The time this machine last shared a scan of the package, or `null`. A lookup that names an ecosystem or a Registry matches only a share recorded with the same one. `opena2a detect --registry` reads it for each package it looks up |
 
 ## Part of OpenA2A
 

@@ -262,6 +262,46 @@ describe("renderCheckBlock — optional fields", () => {
     expect(scans(7)).toBe("7 shared scans (unverified)");
   });
 
+  it("says the count includes the reader's own scan when the local record holds one", () => {
+    const sharedAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const scans = renderCheckBlock(base({ communityScans: 4, ownScanSharedAt: sharedAt })).lines.find(
+      (l) => l.label === "Scans",
+    )!;
+    expect(scans.value).toBe(
+      `4 shared scans (unverified) · includes your scan of ${sharedAt.slice(0, 10)}`,
+    );
+  });
+
+  it("leaves the count as it was for a package that is not in the local record", () => {
+    const scans = renderCheckBlock(base({ communityScans: 4 })).lines.find((l) => l.label === "Scans")!;
+    expect(scans.value).toBe("4 shared scans (unverified)");
+  });
+
+  it("adds no row for the reader's own scan when the Registry gives no count", () => {
+    const sharedAt = new Date(Date.now() - 60_000).toISOString();
+    for (const communityScans of [undefined, 0]) {
+      const out = renderCheckBlock(base({ communityScans, ownScanSharedAt: sharedAt }));
+      expect(out.lines.find((l) => l.label === "Scans")).toBeUndefined();
+      expect(JSON.stringify(out)).not.toContain("includes your scan");
+    }
+  });
+
+  it("does not say the count includes a scan it cannot include", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const outside = [
+      new Date(Date.now() - 91 * day).toISOString(), // older than the 90 days the count covers
+      new Date(Date.now() + day).toISOString(), // a time that has not come
+      "not a time",
+      "",
+    ];
+    for (const ownScanSharedAt of outside) {
+      const scans = renderCheckBlock(base({ communityScans: 4, ownScanSharedAt })).lines.find(
+        (l) => l.label === "Scans",
+      )!;
+      expect(scans.value, ownScanSharedAt).toBe("4 shared scans (unverified)");
+    }
+  });
+
   it("does not call the count community scans for 0, 1 or 2 scans", () => {
     for (const n of [0, 1, 2]) {
       expect(JSON.stringify(renderCheckBlock(base({ communityScans: n })))).not.toContain(

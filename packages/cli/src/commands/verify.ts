@@ -14,6 +14,7 @@ import { Spinner } from '../util/spinner.js';
 import { table } from '../util/format.js';
 import { validateRegistryUrl } from '../util/validate-registry-url.js';
 import { getVersion } from '../util/version.js';
+import { recordAnsweredLookups } from '../util/share-record.js';
 
 function clientUserAgent(): string {
   return `opena2a-cli/${getVersion()}`;
@@ -209,6 +210,9 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
       userAgent: clientUserAgent(),
     });
     const data = await client.checkTrust(name, type);
+    // Counted on this machine only: one answered lookup, and whether the
+    // answer carried a shared scan.
+    if (data.found) await recordAnsweredLookups([data.communityScans ?? 0]);
     // The answer carries the version its score was computed for when the
     // registry has one; the client's type does not declare the field.
     const rawVersion = (data as { version?: unknown }).version;

@@ -96,6 +96,34 @@ describe("renderCheckRichBlock — skill", () => {
     expect(out.header.metaLines[4].text).toContain("1 finding");
   });
 
+  it("says the count includes the reader's own scan when the caller's local record holds one", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const meta = (communityScans: number | undefined, ownScanSharedAt?: string) =>
+      renderCheckRichBlock(
+        skillFixture({ header: { ...skillFixture().header, communityScans, ownScanSharedAt } }),
+      )
+        .header.metaLines.map((l) => l.text)
+        .join("\n");
+    const sharedAt = new Date(Date.now() - 3 * day).toISOString();
+
+    expect(meta(4, sharedAt)).toContain(
+      `4 shared scans (unverified) · includes your scan of ${sharedAt.slice(0, 10)} · 1 finding`,
+    );
+    expect(meta(4)).toContain("4 shared scans (unverified) · 1 finding");
+    // A count of none, or no count, cannot include it.
+    expect(meta(0, sharedAt)).not.toContain("includes your scan");
+    expect(meta(undefined, sharedAt)).not.toContain("includes your scan");
+    // Neither can a count over 90 days include a scan older than that, or a
+    // time that is in the future or is not a time.
+    for (const outside of [
+      new Date(Date.now() - 91 * day).toISOString(),
+      new Date(Date.now() + day).toISOString(),
+      "not a time",
+    ]) {
+      expect(meta(4, outside), outside).not.toContain("includes your scan");
+    }
+  });
+
   it("labels the count of shared scans unverified for 0, 1 and 2 scans", () => {
     const meta = (n: number) =>
       renderCheckRichBlock(

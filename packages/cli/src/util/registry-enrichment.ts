@@ -8,6 +8,7 @@
 
 import { getVersion } from './version.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
+import { findOwnShare, ownScanSuffix, recordAnsweredLookups } from './share-record.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,6 +21,13 @@ export interface RegistryEnrichment {
   trustLevel: number;
   verdict: string;
   communityScans: number;
+  /**
+   * When this machine last shared a scan of the package with the Registry
+   * that was asked, ISO 8601, read from the history file on this machine.
+   * Set only when the answer counts a shared scan and that share is inside
+   * the 90 days the count covers. It is never sent.
+   */
+  ownScanSharedAt?: string;
   verified: boolean;
   scanStatus: string;
 }
@@ -105,20 +113,34 @@ export async function enrichFromRegistry(
         group.map((a) => (ecosystem ? { name: a.name, type: a.type, ecosystem } : { name: a.name, type: a.type })),
       );
 
+      const answered: number[] = [];
       for (const result of response.results) {
         if (!result.packageType) continue;
+        answered.push(result.communityScans ?? 0);
         const key = enrichmentKey({ name: result.name, type: result.packageType, ecosystem });
+        const communityScans = result.communityScans ?? 0;
+        // Every answer that counts a shared scan is looked up in the history
+        // file here, so each reader of the answer has the reader's own share
+        // beside the count. A request that names no ecosystem asks for an
+        // npm package. The lookup of the file sends nothing.
+        const ownScanSharedAt = communityScans > 0
+          ? await findOwnShare(result.name, { ecosystem: ecosystem ?? 'npm', registryUrl: baseUrl })
+          : null;
         enrichments.set(key, {
           name: result.name,
           packageType: result.packageType,
           trustScore: result.trustScore,
           trustLevel: result.trustLevel,
           verdict: result.verdict,
-          communityScans: result.communityScans ?? 0,
+          communityScans,
+          ...(ownScanSharedAt ? { ownScanSharedAt } : {}),
           verified: result.verdict === 'verified' || result.trustLevel >= 4,
           scanStatus: result.scanStatus ?? '',
         });
       }
+      // Counted on this machine only: how many packages were answered, and
+      // how many of the answers carried a shared scan.
+      await recordAnsweredLookups(answered);
     } catch {
       // Registry unreachable, timed out, or returned bad data -- skip enrichment
     }
@@ -137,6 +159,7 @@ export function formatTrustScore(score: number): string {
 /**
  * Build a concise trust label for text output.
  * Examples: "Trust: 92/100 | 45 community scans"
+ *           "Trust: 92/100 | 45 community scans · includes your scan of 2026-12-01"
  *           "Trust: 50/100 | listed"
  *           "No registry data"
  */
@@ -149,7 +172,7 @@ export function formatTrustLabel(enrichment: RegistryEnrichment | undefined): st
   const parts = [`Trust: ${score}`];
 
   if (enrichment.communityScans > 0) {
-    parts.push(`${enrichment.communityScans} community scan${enrichment.communityScans !== 1 ? 's' : ''}`);
+    parts.push(`${enrichment.communityScans} community scan${enrichment.communityScans !== 1 ? 's' : ''}` + ownScanSuffix(enrichment.ownScanSharedAt));
   } else if (enrichment.verdict) {
     parts.push(enrichment.verdict);
   }

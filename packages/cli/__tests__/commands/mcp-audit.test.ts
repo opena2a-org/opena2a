@@ -1129,6 +1129,23 @@ describe('mcp-audit', () => {
       expect(registryStub.checkTrust).toHaveBeenCalledTimes(4);
     });
 
+    // The count `opena2a config contribute` prints, kept on this machine
+    // only: the two packages the Registry has a record of are answered
+    // lookups; the missing record and the failed lookup are not.
+    it('counts the lookups the Registry answered in the history file', async () => {
+      answerLikeTheRegistry();
+      const stubbed = registryStub.checkTrust.getMockImplementation()!;
+      registryStub.checkTrust.mockImplementation(async (name: string) => {
+        const data = await stubbed(name);
+        return name === '@modelcontextprotocol/server-filesystem' ? { ...data, communityScans: 3 } : data;
+      });
+
+      await captureStdout(() => mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }));
+
+      const history = JSON.parse(fs.readFileSync(path.join(tempDir, 'home', '.opena2a', 'history.json'), 'utf-8'));
+      expect(history.lookups).toEqual({ answered: 2, withSharedScans: 1 });
+    });
+
     it('tells a missing record, an unscanned record, a server without a package and a failed lookup apart', async () => {
       answerLikeTheRegistry();
 

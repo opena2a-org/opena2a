@@ -1,20 +1,32 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { verify, _internals, VERIFIABLE_PACKAGES } from '../../src/commands/verify.js';
 import type { VerifyOptions } from '../../src/commands/verify.js';
 
 // Mock global fetch
 const mockFetch = vi.fn();
 
+// An answered lookup is counted in ~/.opena2a/history.json, so HOME is a
+// temporary folder for each test.
+let home: string;
+let savedHome: string | undefined;
+
 beforeEach(() => {
   vi.stubGlobal('fetch', mockFetch);
   mockFetch.mockReset();
   vi.restoreAllMocks();
+  savedHome = process.env.HOME;
+  home = mkdtempSync(join(tmpdir(), 'opena2a-verify-'));
+  process.env.HOME = home;
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  if (savedHome === undefined) delete process.env.HOME;
+  else process.env.HOME = savedHome;
+  rmSync(home, { recursive: true, force: true });
 });
 
 function captureStdout(fn: () => Promise<number>): Promise<{ exitCode: number; output: string }> {
@@ -275,6 +287,19 @@ describe('verify ties the trust score to a version', () => {
   }
 
   const answer = { packageId: '11111111-1111-1111-1111-111111111111', name: 'hackmyagent', trustScore: 0.85, verdict: 'trusted' };
+
+  // The count `opena2a config contribute` prints, kept on this machine only.
+  it('counts an answered lookup in the history file, and whether shared scans answered it', async () => {
+    const lookups = () => JSON.parse(readFileSync(join(home, '.opena2a', 'history.json'), 'utf-8')).lookups;
+
+    registry({ ...answer, version: '0.7.2' });
+    await run();
+    expect(lookups()).toEqual({ answered: 1, withSharedScans: 0 });
+
+    registry({ ...answer, version: '0.7.2', communityScans: 5 });
+    await run();
+    expect(lookups()).toEqual({ answered: 2, withSharedScans: 1 });
+  });
 
   it('names the scanned version when it is the installed one', async () => {
     registry({ ...answer, version: '0.7.2' });

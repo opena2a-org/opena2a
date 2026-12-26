@@ -4,7 +4,10 @@
  * and no ecosystem, so a PyPI package and an npm package of one name are told
  * apart only by the request the answer came back on.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const registry = vi.hoisted(() => ({
   batchQuery: vi.fn(),
@@ -19,6 +22,23 @@ vi.mock('@opena2a/registry-client', () => ({
 import { enrichFromRegistry, enrichmentKey, mcpServerAsset } from '../../src/util/registry-enrichment.js';
 
 type Query = { name: string; type: string; ecosystem?: string };
+
+// An answered lookup is counted in ~/.opena2a/history.json, so HOME is a
+// temporary folder for each test.
+let home: string;
+let savedHome: string | undefined;
+
+beforeEach(() => {
+  savedHome = process.env.HOME;
+  home = mkdtempSync(join(tmpdir(), 'opena2a-enrichment-'));
+  process.env.HOME = home;
+});
+
+afterEach(() => {
+  if (savedHome === undefined) delete process.env.HOME;
+  else process.env.HOME = savedHome;
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** An answer for every package asked about, scored by `scoreOf`. */
 function answerAll(scoreOf: (query: Query) => number) {
