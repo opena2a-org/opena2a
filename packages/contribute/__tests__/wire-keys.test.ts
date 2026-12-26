@@ -10,6 +10,7 @@ import {
   CONTRIBUTION_SEVERITIES,
   toWire,
 } from '../src/wire.js';
+import { CONTRIBUTION_ORIGINS, SEND_ORIGIN } from '../src/origin.js';
 import type { ContributionBatch, ContributionEvent } from '../src/types.js';
 
 const originalFetch = globalThis.fetch;
@@ -204,8 +205,11 @@ describe('submitBatch sends only the keys of the contribution format', () => {
   });
 
   it('every key a full batch sends is in CONTRIBUTION_WIRE_KEYS, and every listed key is sent', async () => {
-    const sent = JSON.parse(await sentBody(fullBatch()));
-    expect([...keyPaths(sent)].sort()).toEqual([...CONTRIBUTION_WIRE_KEYS].sort());
+    // `origin` is listed and is sent only while `SEND_ORIGIN` is on;
+    // origin.test.ts covers the switch in both positions.
+    const sent = JSON.parse(await sentBody({ ...fullBatch(), origin: 'user' }));
+    const listed = CONTRIBUTION_WIRE_KEYS.filter((key) => SEND_ORIGIN || key !== 'origin');
+    expect([...keyPaths(sent)].sort()).toEqual([...listed].sort());
   });
 });
 
@@ -329,6 +333,16 @@ describe('the README table and CONTRIBUTION_WIRE_KEYS are one list', () => {
     for (const value of [...CONTRIBUTION_TYPES, ...CONTRIBUTION_VERDICTS, ...CONTRIBUTION_ECOSYSTEMS, ...CONTRIBUTION_SEVERITIES]) {
       expect(readme).toContain(`\`${value}\``);
     }
+  });
+
+  it('the origin row names the four values and says whether the key is sent', () => {
+    const row = formatTable().find((cells) => cells[0] === '`origin`');
+    expect(row).toBeDefined();
+    for (const value of CONTRIBUTION_ORIGINS) {
+      expect(row![2]).toContain(`\`${value}\``);
+    }
+    expect(row![2]).toContain(SEND_ORIGIN ? 'Sent in every batch' : 'Not sent yet');
+    expect(row![2]).toContain(`\`SEND_ORIGIN\` is \`${SEND_ORIGIN}\``);
   });
 });
 
