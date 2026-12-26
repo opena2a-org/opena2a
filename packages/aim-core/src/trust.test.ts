@@ -47,6 +47,42 @@ describe('trust', () => {
     expect(score.overall).toBe(0.1); // auditLog weight = 0.10
   });
 
+  // createIdentity appends an identity_created event by itself. It says an identity exists,
+  // which the identity factor already scores, so it is not what the audit-log factor counts.
+  it('does not score auditLog for a log that holds only identity_created events', () => {
+    createIdentity(tmpDir, 'new-agent');
+    createIdentity(tmpDir, 'new-agent');
+    expect(fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf-8').trim().split('\n')).toHaveLength(2);
+
+    const score = calculateTrust(tmpDir, true);
+    expect(score.factors.auditLog).toBe(0);
+    expect(score.overall).toBe(0.2); // identity alone, as before the event was written
+  });
+
+  it('scores auditLog once the agent logs an event after its identity_created event', () => {
+    createIdentity(tmpDir, 'new-agent');
+    logEvent(tmpDir, { plugin: 'test', action: 'db:read', target: 'customers', result: 'allowed' });
+
+    const score = calculateTrust(tmpDir, true);
+    expect(score.factors.auditLog).toBe(1.0);
+    expect(score.overall).toBe(0.3);
+  });
+
+  it('scores auditLog for an event far into a log that starts with identity_created events', () => {
+    // More creation events than one read of the log holds, then one event of the agent's own.
+    const created = JSON.stringify({ timestamp: new Date().toISOString(), type: 'identity_created', agentId: 'aim_x' });
+    fs.writeFileSync(path.join(tmpDir, 'audit.jsonl'), `${created}\n`.repeat(2000));
+    expect(calculateTrust(tmpDir, true).factors.auditLog).toBe(0);
+
+    logEvent(tmpDir, { plugin: 'test', action: 'act', target: 'é'.repeat(100), result: 'denied' });
+    expect(calculateTrust(tmpDir, true).factors.auditLog).toBe(1.0);
+  });
+
+  it('scores auditLog for a log line that is not JSON, as it did before', () => {
+    fs.writeFileSync(path.join(tmpDir, 'audit.jsonl'), 'not json');
+    expect(calculateTrust(tmpDir, false).factors.auditLog).toBe(1.0);
+  });
+
   it('scores plugin hints', () => {
     const score = calculateTrust(tmpDir, false, {
       secretsManaged: true,

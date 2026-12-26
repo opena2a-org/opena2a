@@ -64,7 +64,7 @@ console.log(trust.factors);
 //      configSigned: 0, skillsVerified: 0, networkControlled: 0, heartbeatMonitored: 0 }
 ```
 
-The identity, the policy file and the audit log give the 45 above. The other five factors are reported by your code through `setTrustHints()`: `aim.setTrustHints({ secretsManaged: true })` adds 15 points to the next `calculateTrust()`, and `configSigned`, `skillsVerified`, `networkControlled` and `heartbeatMonitored` add 10 each.
+The identity, the policy file and the audit log give the 45 above. The audit log counts once it holds an event of your own: the `identity_created` event that creating an identity appends does not raise the score. The other five factors are reported by your code through `setTrustHints()`: `aim.setTrustHints({ secretsManaged: true })` adds 15 points to the next `calculateTrust()`, and `configSigned`, `skillsVerified`, `networkControlled` and `heartbeatMonitored` add 10 each.
 
 Five extended hints add a bonus on top of the eight factors: `sessionsProtected`, `promptsGuarded`, `daemonHardened`, `dlpEnabled` and `runtimeProtected`. Each one adds 1 point, so all five add up to 5 points. They do not appear in `trust.factors`, and the score never exceeds 100. For example, `aim.setTrustHints({ dlpEnabled: true, runtimeProtected: true })` adds 2 points.
 
@@ -88,7 +88,7 @@ Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `g
 
 ## Storage
 
-Identity, audit log and policy live in `dataDir`, which defaults to `$OPENA2A_HOME/aim-core`, or `~/.opena2a/aim-core` when `OPENA2A_HOME` is unset. The identity file holds the private key and is created with mode 600; pass a `dataDir` outside the project tree. The vault (`getVault()`) lives in `vault/` under the same root. A vault an earlier release created at `~/.aim/vault` stays in use until the new directory exists, unless `OPENA2A_HOME` is set.
+Identity, audit log and policy live in `dataDir`, which defaults to `$OPENA2A_HOME/aim-core`, or `~/.opena2a/aim-core` when `OPENA2A_HOME` is unset. The identity file holds the private key and is created with mode 600; pass a `dataDir` outside the project tree. Creating an identity appends one event to the audit log, `audit.jsonl`: its `type` is `identity_created`, its `agentId` and `target` are the new agent ID, its `plugin` is `aim-core`, and it holds no key. The vault (`getVault()`) lives in `vault/` under the same root. A vault an earlier release created at `~/.aim/vault` stays in use until the new directory exists, unless `OPENA2A_HOME` is set.
 
 ## License
 

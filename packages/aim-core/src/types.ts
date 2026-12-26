@@ -38,6 +38,10 @@ export interface AuditEvent {
   target: string;
   /** Result: allowed, denied, error */
   result: 'allowed' | 'denied' | 'error';
+  /** Event type in the vocabulary of AIP section 9 (e.g. "identity_created"), on the events that have one */
+  type?: string;
+  /** ID of the agent the event is about, on the events that have a type */
+  agentId?: string;
   /** Optional metadata */
   metadata?: Record<string, unknown>;
 }
