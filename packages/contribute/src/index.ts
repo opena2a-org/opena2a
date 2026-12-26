@@ -1,4 +1,4 @@
-export type { ContributionEvent, ContributionBatch, SuppressionRow } from './types.js';
+export type { ContributionEvent, ContributionBatch, ContributionOrigin, SuppressionRow } from './types.js';
 export { getContributorToken, peekContributorToken } from './contributor.js';
 export { queueEvent, getQueuedEvents, clearQueue, shouldFlush, buildBatch } from './queue.js';
 export { submitBatch } from './client.js';
@@ -11,6 +11,7 @@ export {
   toWire,
 } from './wire.js';
 export type { DroppedEvent, WireResult } from './wire.js';
+export { CONTRIBUTION_ORIGINS, SEND_ORIGIN, detectOrigin } from './origin.js';
 export { isContributeEnabled } from './config.js';
 
 import { isContributeEnabled } from './config.js';

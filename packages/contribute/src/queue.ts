@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { ContributionEvent, ContributionBatch } from './types.js';
 import { getContributorToken } from './contributor.js';
+import { SEND_ORIGIN, detectOrigin } from './origin.js';
 
 const QUEUE_PATH = join(homedir(), '.opena2a', 'contribute-queue.json');
 const FLUSH_THRESHOLD = 10;
@@ -106,16 +107,22 @@ export function shouldFlush(registryUrl?: string): boolean {
 /**
  * Build a batch of the events queued for `registryUrl` (the default Registry
  * when omitted); `null` when none are queued for it.
+ *
+ * While `SEND_ORIGIN` is on, the batch also says where it was built
+ * (`origin`: `user`, `ci`, `test` or `own`). The same events are batched
+ * whatever the origin is.
  */
 export function buildBatch(registryUrl?: string): ContributionBatch | null {
   const events = getQueuedEvents(normalizeRegistryUrl(registryUrl));
   if (events.length === 0) return null;
 
-  return {
+  const batch: ContributionBatch = {
     contributorToken: getContributorToken(),
     events,
     submittedAt: new Date().toISOString(),
   };
+  if (SEND_ORIGIN) batch.origin = detectOrigin();
+  return batch;
 }
 
 /**
