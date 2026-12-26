@@ -22,6 +22,8 @@ import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
+import { trackedCommandName } from './util/tracked-command.js';
+import type { NamedCommand } from './util/tracked-command.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
 import {
   answerHelpRequest,
@@ -121,14 +123,15 @@ async function main(): Promise<void> {
     })
     // Telemetry tracking — records command start time, fires on postAction.
     // The 'telemetry' subcommand itself is excluded to avoid self-referential
-    // events.
+    // events. The name is the top-level command's (see trackedCommandName):
+    // `benchmark run` is tracked as benchmark, not as run.
     .hook('preAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       if (NON_TRACKED_COMMANDS.has(name)) return;
       telemetryStartedAt.set(name, Date.now());
     })
     .hook('postAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       const startedAt = telemetryStartedAt.get(name);
       if (startedAt === undefined) return;
       telemetryStartedAt.delete(name);
@@ -906,7 +909,7 @@ Output formats:
     });
 
   // Benchmark command (maps a directory to OASB-1 controls, uses hackmyagent programmatic API)
-  program
+  const benchmarkCommand = program
     .command('benchmark [directory]')
     .description('Map a project directory to OASB-1 controls; evaluates only a subset (e.g. 3 of 39 at L1)')
     .option('--dir <path>', 'Target directory')
@@ -922,6 +925,9 @@ before the subcommand; they are also accepted after it:
 
 Example:
   opena2a --format json benchmark ./my-agent
+
+\`benchmark run\` runs the OASB attack-scenario suite instead (see
+opena2a benchmark run --help). A directory named run is written ./run.
 `)
     .action(async (directory: string | undefined, opts) => {
       const { benchmark: runBenchmark } = await import('./commands/benchmark.js');
@@ -929,6 +935,52 @@ Example:
       process.exitCode = await runBenchmark({
         targetDir: opts.dir ?? directory ?? process.cwd(),
         level: opts.level,
+        ci: globalOpts.ci,
+        format: globalOpts.format,
+        verbose: globalOpts.verbose,
+      });
+      printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
+    });
+
+  // benchmark run (the OASB attack-scenario suite from @opena2a/oasb, run with vitest).
+  // A subcommand of benchmark, not a name on the program: `run` is not a known
+  // command name, so a phrase that starts with it still reaches the
+  // natural-language matcher.
+  const benchmarkRunCommand = new Command('run').copyInheritedSettings(benchmarkCommand);
+  benchmarkCommand.addCommand(benchmarkRunCommand);
+  benchmarkRunCommand
+    .description('Run the OASB attack-scenario suite (@opena2a/oasb) against ARP and print how many scenarios passed')
+    .option('--suite <path>', 'A checkout of the suite to run instead of the installed @opena2a/oasb')
+    .addHelpText('after', `
+The suite, vitest (its scenarios are vitest files) and arp-guard (the product
+they drive) are not bundled. Install them where opena2a-cli is installed:
+  npm install @opena2a/oasb vitest arp-guard
+
+Exit codes:
+  0  every scenario file ran from setup to teardown and the scorecard was
+     printed (the pass rate does not change the exit status)
+  1  the suite, vitest or arp-guard is not installed, --suite is not a
+     checkout of the suite, a scenario file did not run to the end (it did
+     not load, or one of its setup or teardown hooks failed), or the runner
+     reported an error outside any scenario; when nothing ran no scorecard
+     is printed
+
+Global options benchmark run reads (opena2a --help lists them all):
+  --format <type>  text (default) or json; --json is shorthand for
+                   --format json
+  --verbose        lists every failed scenario, and sends the runner's own
+                   output to stderr
+
+Examples:
+  opena2a benchmark run
+  opena2a benchmark run --format json
+  opena2a benchmark run --suite ./oasb
+`)
+    .action(async (opts) => {
+      const { benchmarkRun } = await import('./commands/benchmark-run.js');
+      const globalOpts = program.opts();
+      process.exitCode = await benchmarkRun({
+        suite: opts.suite,
         ci: globalOpts.ci,
         format: globalOpts.format,
         verbose: globalOpts.verbose,
@@ -1439,7 +1491,8 @@ Valid actions:
   } catch (err) {
     // Fire an error event for the subcommand, then re-throw so commander's
     // own error handling runs.
-    const cmdName = (err as { command?: { name?: () => string } })?.command?.name?.() || 'unknown';
+    const errCommand = (err as { command?: Partial<NamedCommand> })?.command;
+    const cmdName = (typeof errCommand?.name === 'function' ? trackedCommandName(errCommand as NamedCommand) : '') || 'unknown';
     if (!NON_TRACKED_COMMANDS.has(cmdName)) {
       tele.error(cmdName, (err as { code?: string; name?: string })?.code || (err as { name?: string })?.name || 'UNKNOWN');
     }
