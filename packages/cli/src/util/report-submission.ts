@@ -21,14 +21,23 @@
 import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
 import { getVersion } from './version.js';
+import type { ScanSubmission } from '@opena2a/registry-client' with { 'resolution-mode': 'import' };
 
 // --- Types ---
 
+/**
+ * A finding as a report carries it. The reports the CLI builds name the check
+ * in `findingId`; the scanner's own finding objects, which `detect` passes on,
+ * name it in `checkId`. publishedFindings says which fields are sent.
+ */
 export interface ScanFinding {
-  findingId: string;
+  checkId?: string;
+  findingId?: string;
   severity: string;
   category: string;
-  title: string;
+  /** Whether the check passed. The reports the CLI builds hold failed checks only and leave it out. */
+  passed?: boolean;
+  title?: string;
   description?: string;
   cweId?: number;
   filePath?: string;
@@ -125,11 +134,38 @@ function registryIdentity(report: ScanReport): { projectType?: string; ecosystem
   return ecosystem === undefined ? { projectType: type } : { projectType: type, ecosystem };
 }
 
+/**
+ * The findings as both endpoints receive them: the check id (as `checkId` and
+ * again as `name`), the severity, whether the check passed, an empty
+ * `message`, the category and, when the finding has one, the attack class.
+ * The title, the description, the scanner's message and the file path are not
+ * among them. A finding with no check id is left out.
+ */
+function publishedFindings(findings: ScanFinding[]): ScanSubmission['findings'] {
+  return findings.flatMap(f => {
+    const checkId = f.checkId ?? f.findingId;
+    if (typeof checkId !== 'string' || checkId === '') return [];
+    return [{
+      checkId,
+      name: checkId,
+      severity: f.severity,
+      passed: typeof f.passed === 'boolean' ? f.passed : false,
+      message: '',
+      category: f.category,
+      ...(f.attackClass ? { attackClass: f.attackClass } : {}),
+    }];
+  });
+}
+
 export async function submitScanReport(
   registryUrl: string,
   report: ScanReport,
   verbose?: boolean,
 ): Promise<boolean> {
+  // A report that names no package is neither queued nor published: the JSON
+  // that `scan` and `benchmark` print has no `packageName`.
+  if (!report.packageName) return false;
+
   // A report whose package type or ecosystem is not one registryIdentity
   // knows is neither queued nor published.
   const identity = registryIdentity(report);
@@ -195,27 +231,21 @@ export async function submitScanReport(
       source: 'ci',
     });
 
+    const submission: ScanSubmission = {
+      name: report.packageName,
+      version: report.packageVersion,
+      ...identity,
+      score: report.overallScore,
+      maxScore: 100,
+      tool: report.scannerName || 'opena2a-cli',
+      toolVersion: report.scannerVersion || getVersion(),
+      findings: publishedFindings(report.findings),
+      scanTimestamp: new Date().toISOString(),
+      verdict: report.verdict === 'fail' ? 'fail' : report.verdict === 'warnings' ? 'warn' : 'pass',
+    };
+
     try {
-      const result = await client.publishScan({
-        name: report.packageName,
-        version: report.packageVersion,
-        ...identity,
-        score: report.overallScore,
-        maxScore: 100,
-        tool: report.scannerName || 'opena2a-cli',
-        toolVersion: report.scannerVersion || getVersion(),
-        findings: report.findings.map(f => ({
-          checkId: f.findingId,
-          name: f.title,
-          severity: f.severity,
-          passed: false, // ScanReport only includes failed findings
-          message: f.description || f.title,
-          category: f.category,
-          attackClass: f.attackClass,
-        })),
-        scanTimestamp: new Date().toISOString(),
-        verdict: report.verdict === 'fail' ? 'fail' : report.verdict === 'warnings' ? 'warn' : 'pass',
-      }, signer);
+      const result = await client.publishScan(submission, signer);
 
       if (verbose && result.publishId) {
         process.stderr.write(dim(`Published to registry (${result.publishId.slice(0, 8)})\n`));
@@ -226,7 +256,7 @@ export async function submitScanReport(
     } catch (err) {
       // Fall back to legacy endpoint if unified endpoint returned 404
       if (err instanceof RegistryApiError && err.statusCode === 404) {
-        return submitLegacyScanReport(registryUrl, report, verbose);
+        return submitLegacyScanReport(registryUrl, submission, verbose);
       }
       throw err;
     }
@@ -368,10 +398,11 @@ export async function recordScanAndMaybePrompt(
 
 /**
  * Legacy fallback: POST to /api/v1/trust/scan-report when unified endpoint returns 404.
+ * The body is the one the unified endpoint was given, not the report it was made from.
  */
 async function submitLegacyScanReport(
   registryUrl: string,
-  report: ScanReport,
+  submission: ScanSubmission,
   verbose?: boolean,
 ): Promise<boolean> {
   try {
@@ -382,11 +413,7 @@ async function submitLegacyScanReport(
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
-      body: JSON.stringify({
-        ...report,
-        submittedAt: new Date().toISOString(),
-        clientVersion: getVersion(),
-      }),
+      body: JSON.stringify(submission),
       signal: AbortSignal.timeout(10_000),
     });
 
