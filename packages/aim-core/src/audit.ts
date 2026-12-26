@@ -40,8 +40,9 @@ function appendOwnerOnly(filePath: string, data: string): void {
 /** `prevHash` of the first line of a log that has no line before it. */
 const CHAIN_START = '0'.repeat(64);
 
-const LOCK_FILE = 'audit.lock';
-/** A lock file older than this was left by a writer that stopped before releasing it. */
+/** Every lock file is named `audit.lock.<process id>.<random>`; no name is used twice. */
+const LOCK_PREFIX = 'audit.lock';
+/** A lock file older than this was left by a writer that stopped before removing it. */
 const LOCK_STALE_MS = 10_000;
 /** How long a writer waits for the lock before it gives up. */
 const LOCK_WAIT_MS = 30_000;
@@ -55,53 +56,112 @@ function sleepMs(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** The names of the lock files now in `dataDir`. */
+function lockFileNames(dataDir: string): string[] {
+  return fs.readdirSync(dataDir).filter((name) => name === LOCK_PREFIX || name.startsWith(`${LOCK_PREFIX}.`));
+}
+
+/** Remove one lock file; a file that is gone or cannot be removed is left as it is. */
+function removeLockFile(dataDir: string, name: string): void {
+  try {
+    fs.unlinkSync(path.join(dataDir, name));
+  } catch {
+    // Already gone, or not removable here. One that stays is passed over by
+    // later writers once it is older than LOCK_STALE_MS.
+  }
+}
+
+/**
+ * Try once to take the audit lock of `dataDir`. Returns the function that
+ * releases it, or null when another writer holds it or is taking it.
+ *
+ * A writer holds the lock when three steps succeed in this order:
+ *
+ *   1. it lists the lock files, and each one is older than LOCK_STALE_MS,
+ *      so each was left by a writer that stopped;
+ *   2. it creates a lock file of its own, under a name no other file has;
+ *   3. it lists the lock files again and finds its own and, besides it,
+ *      only files it saw in step 1.
+ *
+ * Two writers cannot both pass step 3. Of two that hold the lock, one did
+ * its second listing later, while the other's file was already there. That
+ * file is in its second listing, so it must have been in its first, where
+ * the file of a writer at work is not old enough to pass step 1.
+ *
+ * No step removes a file that may belong to another writer at work. A writer
+ * removes its own file, by a name only it uses, and, once it holds the lock,
+ * the old files of step 1. So no order of steps among writers that find the
+ * same old lock file lets one of them remove the lock of another.
+ *
+ * This rests on one rule: a writer is done within LOCK_STALE_MS of creating
+ * its lock file. logEvent and verifyAuditLog hold the lock for one short
+ * read and write.
+ */
+function tryAuditLock(dataDir: string): (() => void) | null {
+  // Step 1
+  const old = new Set<string>();
+  for (const name of lockFileNames(dataDir)) {
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(path.join(dataDir, name)).mtimeMs;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; // removed since the listing
+      throw err;
+    }
+    if (Date.now() - mtimeMs <= LOCK_STALE_MS) return null;
+    old.add(name);
+  }
+
+  // Step 2
+  const mine = `${LOCK_PREFIX}.${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
+  fs.closeSync(fs.openSync(path.join(dataDir, mine), 'wx', 0o600));
+
+  // Step 3
+  let names: string[];
+  try {
+    names = lockFileNames(dataDir);
+  } catch (err) {
+    removeLockFile(dataDir, mine);
+    throw err;
+  }
+  if (!names.includes(mine) || names.some((name) => name !== mine && !old.has(name))) {
+    removeLockFile(dataDir, mine);
+    return null;
+  }
+
+  for (const name of old) removeLockFile(dataDir, name);
+  return () => removeLockFile(dataDir, mine);
+}
+
 /**
  * Take the audit lock of `dataDir` and return the function that releases it.
  *
- * The lock is a file created exclusively, so one writer holds it at a time,
- * across processes. With `optional`, a directory that cannot hold a lock file
- * (read-only, for example) gives null instead of an error.
+ * One writer holds the lock at a time, across processes; see tryAuditLock.
+ * A writer that does not get the lock within LOCK_WAIT_MS gives up with an
+ * error. Every try that fails comes to that check before the next one, and
+ * an error from the file system (a directory that cannot hold a lock file,
+ * for example) ends the wait at once. With `optional`, giving up returns
+ * null instead of an error.
  */
 function acquireAuditLock(dataDir: string, optional = false): (() => void) | null {
-  const lockPath = path.join(dataDir, LOCK_FILE);
   const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
+  for (let tries = 1; ; tries++) {
+    let release: (() => void) | null;
     try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      const ino = fs.fstatSync(fd).ino;
-      fs.closeSync(fd);
-      return () => {
-        try {
-          // Remove the lock only while it is still ours: a waiter may have
-          // replaced it after judging it stale.
-          if (fs.statSync(lockPath).ino === ino) fs.unlinkSync(lockPath);
-        } catch {
-          // Already gone
-        }
-      };
+      release = tryAuditLock(dataDir);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
-        if (optional) return null;
-        throw err;
-      }
+      if (optional) return null;
+      throw err;
     }
-
-    try {
-      const before = fs.statSync(lockPath);
-      if (Date.now() - before.mtimeMs > LOCK_STALE_MS) {
-        const now = fs.statSync(lockPath);
-        if (now.ino === before.ino && now.mtimeMs === before.mtimeMs) fs.unlinkSync(lockPath);
-        continue;
-      }
-    } catch {
-      continue; // released between the open and the stat
-    }
+    if (release) return release;
 
     if (Date.now() > deadline) {
       if (optional) return null;
-      throw new Error(`Could not lock the audit log: ${lockPath} is held by another writer`);
+      throw new Error(`Could not lock the audit log in ${dataDir}: another writer holds the lock`);
     }
-    sleepMs(1 + Math.floor(Math.random() * 4));
+    // Wait a random time that grows with the tries, so that writers that
+    // came at the same moment do not keep meeting.
+    sleepMs(1 + Math.floor(Math.random() * Math.min(32, 4 * tries)));
   }
 }
 

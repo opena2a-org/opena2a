@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as ts from 'typescript';
 import { logEvent, readAuditLog, verifyAuditLog } from './audit';
 import { createIdentity } from './identity';
@@ -38,6 +38,42 @@ function writeLines(lines: string[], file = logPath): void {
 function logEvents(count: number, signed = true): void {
   if (signed) createIdentity(dataDir, 'agent');
   for (let i = 1; i <= count; i++) logEvent(dataDir, event(`t${i}`));
+}
+
+/**
+ * A scratch directory that holds this package's audit source compiled to
+ * plain JavaScript, for tests that run it in a process of their own.
+ */
+function compileAuditSource(): string {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-core-audit-writer-'));
+  for (const name of ['audit', 'crypto', 'identity']) {
+    const source = fs.readFileSync(path.join(__dirname, `${name}.ts`), 'utf-8');
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    fs.writeFileSync(path.join(scratch, `${name}.js`), js);
+  }
+  return scratch;
+}
+
+/** The environment of such a process: the compiled copy finds tweetnacl where this package does. */
+function childEnv(): NodeJS.ProcessEnv {
+  const modulesDir = path.dirname(path.dirname(require.resolve('tweetnacl/package.json')));
+  return { ...process.env, NODE_PATH: modulesDir };
+}
+
+/** The lock files now in the data directory. */
+function lockFilesOnDisk(): string[] {
+  return fs.readdirSync(dataDir).filter((name) => name.startsWith('audit.lock'));
+}
+
+/** Leave a lock file in the data directory, dated as if its writer stopped a minute ago. */
+function leaveOldLock(name = 'audit.lock'): string {
+  const lockPath = path.join(dataDir, name);
+  fs.writeFileSync(lockPath, '');
+  const longAgo = new Date(Date.now() - 60_000);
+  fs.utimesSync(lockPath, longAgo, longAgo);
+  return lockPath;
 }
 
 describe('the chained and signed audit line', () => {
@@ -89,16 +125,13 @@ describe('the chained and signed audit line', () => {
 
   it('removes its lock file after each write, and takes over one left by a stopped writer', () => {
     logEvent(dataDir, event('t1'));
-    expect(fs.existsSync(path.join(dataDir, 'audit.lock'))).toBe(false);
+    expect(lockFilesOnDisk()).toEqual([]);
 
-    const lockPath = path.join(dataDir, 'audit.lock');
-    fs.writeFileSync(lockPath, '');
-    const longAgo = new Date(Date.now() - 60_000);
-    fs.utimesSync(lockPath, longAgo, longAgo);
+    leaveOldLock('audit.lock.4242.0123456789abcdef');
 
     logEvent(dataDir, event('t2'));
     expect(linesOnDisk()).toHaveLength(2);
-    expect(fs.existsSync(lockPath)).toBe(false);
+    expect(lockFilesOnDisk()).toEqual([]);
   });
 });
 
@@ -423,15 +456,8 @@ describe('two writers on one log', () => {
     createIdentity(dataDir, 'agent');
 
     // The writer processes run this package's source, compiled to a scratch directory
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-core-audit-writer-'));
+    const scratch = compileAuditSource();
     try {
-      for (const name of ['audit', 'crypto', 'identity']) {
-        const source = fs.readFileSync(path.join(__dirname, `${name}.ts`), 'utf-8');
-        const js = ts.transpileModule(source, {
-          compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-        }).outputText;
-        fs.writeFileSync(path.join(scratch, `${name}.js`), js);
-      }
       fs.writeFileSync(
         path.join(scratch, 'writer.js'),
         [
@@ -442,14 +468,12 @@ describe('two writers on one log', () => {
           '}',
         ].join('\n'),
       );
-      // The compiled copy finds tweetnacl where this package does
-      const modulesDir = path.dirname(path.dirname(require.resolve('tweetnacl/package.json')));
 
       const PER_WRITER = 40;
       const runWriter = (name: string) =>
         new Promise<void>((resolve, reject) => {
           const child = spawn(process.execPath, [path.join(scratch, 'writer.js'), dataDir, name, String(PER_WRITER)], {
-            env: { ...process.env, NODE_PATH: modulesDir },
+            env: childEnv(),
             stdio: ['ignore', 'ignore', 'pipe'],
           });
           let stderr = '';
@@ -467,6 +491,165 @@ describe('two writers on one log', () => {
     expect(records.filter((r) => r.plugin === 'one')).toHaveLength(40);
     expect(records.filter((r) => r.plugin === 'two')).toHaveLength(40);
     expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 80, signed: 80, unsigned: 0 });
+  }, 120_000);
+});
+
+describe('the audit lock', () => {
+  let scratch: string;
+
+  beforeEach(() => {
+    scratch = compileAuditSource();
+  });
+
+  afterEach(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /** Run `lines` as a script beside the compiled source; it is stopped after `timeout` ms. */
+  function runScript(name: string, lines: string[], args: string[], timeout = 20_000) {
+    fs.writeFileSync(path.join(scratch, name), lines.join('\n'));
+    return spawnSync(process.execPath, [path.join(scratch, name), ...args], {
+      env: childEnv(),
+      encoding: 'utf-8',
+      timeout,
+    });
+  }
+
+  // Where chmod takes no write permission away (the superuser, Windows) the
+  // directory stays writable and there is nothing to give up on.
+  const cannotBeReadOnly = process.platform === 'win32' || process.getuid?.() === 0;
+
+  it.skipIf(cannotBeReadOnly)('verifyAuditLog returns in a read-only directory that holds a lock left by a stopped writer', () => {
+    logEvents(2);
+    leaveOldLock();
+    fs.chmodSync(dataDir, 0o555);
+    try {
+      const run = runScript(
+        'verify.js',
+        [
+          "const { verifyAuditLog } = require('./audit.js');",
+          'process.stdout.write(JSON.stringify(verifyAuditLog(process.argv[2])));',
+        ],
+        [dataDir],
+      );
+      expect(run.signal).toBeNull();
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+  }, 60_000);
+
+  it('logEvent returns when the lock left by a stopped writer cannot be removed', () => {
+    logEvents(1);
+    leaveOldLock();
+    const run = runScript(
+      'stuck.js',
+      [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        'const unlink = fs.unlinkSync;',
+        '// No lock file can be removed in this process',
+        'fs.unlinkSync = (p) => {',
+        "  if (path.basename(String(p)).startsWith('audit.lock')) {",
+        "    throw Object.assign(new Error('EACCES: permission denied, unlink'), { code: 'EACCES' });",
+        '  }',
+        '  return unlink(p);',
+        '};',
+        "const { logEvent } = require('./audit.js');",
+        "logEvent(process.argv[2], { plugin: 'test', action: 'act', target: 't2', result: 'allowed' });",
+      ],
+      [dataDir],
+    );
+    expect(run.signal).toBeNull();
+    expect(run.status).toBe(0);
+    expect(linesOnDisk()).toHaveLength(2);
+
+    for (const name of lockFilesOnDisk()) fs.unlinkSync(path.join(dataDir, name));
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+  }, 60_000);
+
+  it('two writers that find the same lock left by a stopped writer do not hold the lock together', async () => {
+    logEvents(1);
+    leaveOldLock();
+    const signals = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-core-audit-signals-'));
+
+    // Writer b stops after it has judged the old lock stale, just before its
+    // next step with a lock file, until writer a is inside the lock. Writer a
+    // stays inside the lock for two seconds, or until b is inside it too.
+    fs.writeFileSync(
+      path.join(scratch, 'racer.js'),
+      [
+        "const fs = require('fs');",
+        "const path = require('path');",
+        'const [dataDir, role, signals] = process.argv.slice(2);',
+        'const open = fs.openSync;',
+        'const unlink = fs.unlinkSync;',
+        "const note = (name) => fs.appendFileSync(path.join(signals, 'order'), name + '\\n');",
+        "const raise = (name) => fs.writeFileSync(path.join(signals, name), '');",
+        'const waitFor = (name, ms) => {',
+        '  const end = Date.now() + ms;',
+        '  while (!fs.existsSync(path.join(signals, name)) && Date.now() < end) {',
+        '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);',
+        '  }',
+        '};',
+        'const base = (p) => path.basename(String(p));',
+        'let stopped = false;',
+        'let inside = false;',
+        'const beforeLockStep = () => {',
+        "  if (role !== 'b' || stopped) return;",
+        '  stopped = true;',
+        "  raise('b-ready');",
+        "  waitFor('a-in', 15000);",
+        '};',
+        'fs.unlinkSync = (p) => {',
+        "  if (base(p).startsWith('audit.lock')) beforeLockStep();",
+        '  return unlink(p);',
+        '};',
+        'fs.openSync = (p, flags, mode) => {',
+        "  if (flags === 'wx' && base(p).startsWith('audit.lock.')) beforeLockStep();",
+        "  if (flags === 'a' && base(p) === 'audit.jsonl' && !inside) {",
+        '    inside = true;',
+        "    note(role + '-in');",
+        "    raise(role + '-in');",
+        "    if (role === 'a') waitFor('b-in', 2000);",
+        '  }',
+        '  return open(p, flags, mode);',
+        '};',
+        "if (role === 'a') waitFor('b-ready', 15000);",
+        "require('./audit.js').logEvent(dataDir, { plugin: role, action: 'act', target: 't', result: 'allowed' });",
+        "note(role + '-out');",
+      ].join('\n'),
+    );
+
+    const runRacer = (role: string) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, [path.join(scratch, 'racer.js'), dataDir, role, signals], {
+          env: childEnv(),
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+        const timer = setTimeout(() => child.kill(), 50_000);
+        child.on('error', reject);
+        child.on('exit', (code) => {
+          clearTimeout(timer);
+          if (code === 0) resolve();
+          else reject(new Error(`writer ${role} exited ${code}: ${stderr}`));
+        });
+      });
+
+    try {
+      await Promise.all([runRacer('a'), runRacer('b')]);
+      const order = fs.readFileSync(path.join(signals, 'order'), 'utf-8').split('\n').filter(Boolean);
+      expect(order).toEqual(['a-in', 'a-out', 'b-in', 'b-out']);
+    } finally {
+      fs.rmSync(signals, { recursive: true, force: true });
+    }
+
+    expect(linesOnDisk().map((l) => (JSON.parse(l) as AuditEvent).seq)).toEqual([1, 2, 3]);
+    expect(lockFilesOnDisk()).toEqual([]);
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 3, signed: 3 });
   }, 120_000);
 });
 

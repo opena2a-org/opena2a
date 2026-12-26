@@ -97,7 +97,7 @@ Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `g
 | `prevHash` | SHA-256 (hex) of the bytes of the previous line; 64 zeros on the first line of a log |
 | `sig` | Ed25519 signature (base64) by the agent key over the line without `sig` |
 
-A line written before the agent has a key carries `seq` and `prevHash` and no `sig`. Reading the last line and appending the new one happen under one lock (`audit.lock` in `dataDir`), so two processes that write to the same log keep one chain. The log rotates at 50 MB and keeps five old files; the first line of a new file carries the hash of the last line of the old one.
+A line written before the agent has a key carries `seq` and `prevHash` and no `sig`. Reading the last line and appending the new one happen under one lock (a file named `audit.lock.*` in `dataDir`, removed after each write), so two processes that write to the same log keep one chain. The log rotates at 50 MB and keeps five old files; the first line of a new file carries the hash of the last line of the old one.
 
 ```typescript
 const check = aim.verifyAuditLog();
