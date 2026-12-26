@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opena2a.org/schemas/finding-v1.schema.json",
+  "title": "Finding (version 1)",
+  "description": "One finding of an OpenA2A tool, in the shape the tools share. A check id is not unique across tools: read `checkId` together with `tool`.",
+  "type": "object",
+  "required": [
+    "tool",
+    "toolVersion",
+    "checkId",
+    "severity"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "tool": {
+      "description": "The tool that made the finding, e.g. `hackmyagent`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "toolVersion": {
+      "description": "The version of that tool, e.g. `1.2.3`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "checkId": {
+      "description": "The id of the check within `tool`. Two tools can use the same id for different checks, so the pair (`tool`, `checkId`) names a check and `checkId` alone does not.",
+      "type": "string",
+      "minLength": 1
+    },
+    "severity": {
+      "description": "How much the finding weighs.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "passed": {
+      "description": "`true`: the check measured its subject and found it clean. `false`: it found a defect. Absent: the source does not say.",
+      "type": "boolean"
+    },
+    "name": {
+      "description": "The check's short name.",
+      "type": "string"
+    },
+    "category": {
+      "description": "The tool's own grouping of the check.",
+      "type": "string"
+    },
+    "family": {
+      "description": "The id family: the part of `checkId` before its closing number, e.g. `CRED` for `CRED-001`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "canonicalClass": {
+      "description": "The class the finding is filed under: one of nine kinds of unwanted behaviour, or `benign`.",
+      "enum": [
+        "exfiltration",
+        "injection",
+        "privilege_escalation",
+        "persistence",
+        "credential_abuse",
+        "lateral_movement",
+        "social_engineering",
+        "policy_violation",
+        "benign",
+        "steganography"
+      ]
+    },
+    "techniqueIds": {
+      "description": "Technique ids: `T-` and four digits, with `.` and three digits for a sub-technique, e.g. `T-3002` or `T-3002.001`.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^T-[0-9]{4}(\\.[0-9]{3})?$"
+      }
+    },
+    "file": {
+      "description": "The file the finding is in, as the tool reported it.",
+      "type": "string",
+      "minLength": 1
+    },
+    "line": {
+      "description": "The line in `file`, counted from 1.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "message": {
+      "description": "What the check found, in one or a few sentences.",
+      "type": "string"
+    }
+  }
+}

@@ -4,6 +4,25 @@ All notable changes to `@opena2a/check-core`.
 
 ## Unreleased
 
+### Added
+- `FindingV1` and `findingV1Schema`: one finding shape for the tools to
+  share, and its JSON Schema (draft 2020-12, `$id`
+  `https://opena2a.org/schemas/finding-v1.schema.json`). Required: `tool`,
+  `toolVersion`, `checkId`, `severity`. Optional: `passed`, `name`,
+  `category`, `family`, `canonicalClass` (one of ten classes),
+  `techniqueIds` (each `T-` and four digits, with `.` and three digits for
+  a sub-technique), `file`, `line`, `message`. `tool` is required because a
+  check id is not unique across tools.
+- `schemas/finding-v1.schema.json`: the same schema as a file in the
+  package.
+- `findingFromScanner`, `findingFromRuleEngine`, `findingFromRegistry`:
+  pure mappings to `FindingV1` from the scanner's finding, the rule
+  engine's `RuleFinding` and the Registry client's `ScanFinding`. Each
+  returns `undefined` when the source has no check id or no severity among
+  `critical`, `high`, `medium`, `low` and `info`.
+- No tool's output changes: `buildCheckOutput`, its key order and
+  `checkJsonSchema` are as they were.
+
 ### Changed
 - The `check --json` field guide, its JSON Schema and the axis note
   describe `scanStatus` with one line per value the Registry serves
