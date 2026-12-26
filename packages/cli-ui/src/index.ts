@@ -50,6 +50,7 @@ export {
 } from "./analyst-render.js";
 export {
   renderCheckBlock,
+  ownScanNote,
   type CheckBlockInput,
   type CheckBlockLine,
   type RenderedCheck,

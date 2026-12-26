@@ -36,6 +36,7 @@ import {
   type ThreatModelArtifactType,
 } from "./threat-model-questions.js";
 import { sanitizeForTerminal } from "./terminal-safe.js";
+import { ownScanNote } from "./check-block.js";
 import { NO_SCAN_RESULT_SHORT_TEXT } from "./no-scan-result-text.js";
 import {
   renderVerdictReasoningBlock,
@@ -96,6 +97,15 @@ export interface RichBlockHeaderSignals {
   /** Downloads/week + trend. Renderer drops the row when undefined. */
   downloads?: { perWeek: number; trend?: "rising" | "steady" | "declining" };
   communityScans?: number;
+  /**
+   * When this machine last shared a scan of the package, ISO 8601, read by
+   * the caller from its own local record of accepted shares. With a value
+   * the count of shared scans is followed by "includes your scan of <date>".
+   * The words are left out when the count is absent or zero, and when the
+   * time is not a time, is in the future or is more than 90 days old. The
+   * block reads no file and sends nothing.
+   */
+  ownScanSharedAt?: string;
   findingsCount?: number;
 }
 
@@ -262,8 +272,10 @@ function buildHeaderMetaLines(input: CheckRichBlockInput): RichBlockMetaLine[] {
     parts5.push(`${formatDownloads(header.downloads.perWeek)} downloads/wk${trend}`);
   }
   if (typeof header.communityScans === "number") {
+    const ownNote = header.communityScans > 0 ? ownScanNote(header.ownScanSharedAt) : null;
     parts5.push(
-      `${header.communityScans} shared scan${header.communityScans === 1 ? "" : "s"} (unverified)`,
+      `${header.communityScans} shared scan${header.communityScans === 1 ? "" : "s"} (unverified)` +
+        (ownNote ? ` · ${ownNote}` : ""),
     );
   }
   if (typeof header.findingsCount === "number") {

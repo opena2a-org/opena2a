@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import { bold, dim, green, yellow, red, cyan, gray } from '../util/colors.js';
 import { getVersion } from '../util/version.js';
+import { recordAnsweredLookups } from '../util/share-record.js';
 import { registryNameFor } from '../util/mcp-registry-name.js';
 import {
   findMcpIdentityFile,
@@ -201,7 +202,7 @@ interface TrustResult {
 }
 
 interface TrustClient {
-  checkTrust(name: string, type?: string): Promise<{ found: boolean; trustScore: number; verdict: string }>;
+  checkTrust(name: string, type?: string): Promise<{ found: boolean; trustScore: number; verdict: string; communityScans?: number }>;
 }
 
 /** One registry client per command run, created by the first lookup and shared by the rest. */
@@ -234,6 +235,9 @@ async function lookupTrust(
     const client = await getClient();
     const data = await client.checkTrust(registryName, 'mcp_server');
     if (!data.found) return { registryName, trustLookup: 'notInRegistry', trustScore: null, verdict: null };
+    // Counted on this machine only: one answered lookup, and whether the
+    // answer carried a shared scan.
+    await recordAnsweredLookups([data.communityScans ?? 0]);
     if (data.verdict === 'listed') return { registryName, trustLookup: 'notScanned', trustScore: null, verdict: data.verdict };
     // trustScore is 0-1 from the registry, convert to 0-100
     if (typeof data.trustScore !== 'number') return { registryName, trustLookup: 'failed', trustScore: null, verdict: null };

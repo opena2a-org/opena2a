@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Added
+- `renderCheckBlock` takes `ownScanSharedAt`, the time the reader's machine
+  last shared a scan of the looked-up package, which the caller reads from
+  its own local record. With it, the Scans row ends with
+  `includes your scan of <date>`. The words are left out when there is no
+  Scans row, and when the time is not a time, is in the future or is more
+  than 90 days old, the span the count covers. The header of
+  `renderCheckRichBlock` takes the same `ownScanSharedAt` and adds the same
+  words after its count of shared scans. `ownScanNote(sharedAt)` returns the
+  words, or `null`, for a caller that prints its own row. The blocks read no
+  file and send nothing. Nothing in this repository calls either block:
+  their callers are the scanners that print a check block, and the words
+  appear there once such a caller passes the time. `opena2a detect
+  --registry` prints the same words on its own rows, from `opena2a-cli`.
 - `escapePathForDisplay`, `escapeForDisplay`, `hasDisplayHazard`,
   `escapeJsonDisplayHazards`, `quotePathForDisplay` and
   `excerptLinesForDisplay` render a name taken from a scanned tree on one

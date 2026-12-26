@@ -22,6 +22,7 @@ import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
 import { getVersion } from './version.js';
 import type { ScanSubmission } from '@opena2a/registry-client' with { 'resolution-mode': 'import' };
+import { recordAcceptedShare } from './share-record.js';
 
 // --- Types ---
 
@@ -247,7 +248,23 @@ export async function submitScanReport(
     try {
       const result = await client.publishScan(submission, signer);
 
-      if (verbose && result.publishId) {
+      // The Registry's answer says whether it took the scan. One it refused
+      // is not reported as shared. One it accepted is written to the history
+      // file on this machine (time, package name, version, ecosystem, tool
+      // and endpoint); that record is never sent and no line is printed.
+      const accepted: unknown = result?.accepted;
+      if (accepted === false) return false;
+      if (accepted === true) {
+        await recordAcceptedShare({
+          packageName: report.packageName,
+          packageVersion: report.packageVersion,
+          ecosystem: identity.ecosystem,
+          tool: report.scannerName || 'opena2a-cli',
+          endpoint: `${registryUrl.replace(/\/+$/, '')}/api/v1/trust/publish`,
+        });
+      }
+
+      if (verbose && result?.publishId) {
         process.stderr.write(dim(`Published to registry (${result.publishId.slice(0, 8)})\n`));
       } else if (verbose) {
         process.stderr.write(dim('Scan report shared with OpenA2A community.\n'));
@@ -418,6 +435,13 @@ async function submitLegacyScanReport(
     });
 
     if (response.ok) {
+      await recordAcceptedShare({
+        packageName: submission.name,
+        packageVersion: submission.version,
+        ecosystem: submission.ecosystem,
+        tool: submission.tool,
+        endpoint: url,
+      });
       if (verbose) {
         process.stderr.write(dim('Scan report shared with OpenA2A community (legacy).\n'));
       }

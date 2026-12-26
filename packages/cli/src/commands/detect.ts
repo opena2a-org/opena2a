@@ -15,6 +15,7 @@ import { bold, dim, green, yellow, red, cyan, orange } from '../util/colors.js';
 import { printable } from '../util/printable.js';
 import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment } from '../util/registry-enrichment.js';
+import { ownScanSuffix } from '../util/share-record.js';
 import { registryPackageFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
 
@@ -52,6 +53,8 @@ export interface McpRegistryData {
   trustLevel: number;
   verdict: string;
   communityScans: number;
+  /** When this machine last shared a scan of the package, from the history file on this machine; absent when it shared none the count can include. */
+  ownScanSharedAt?: string;
   verified: boolean;
 }
 
@@ -772,7 +775,10 @@ function formatMcpTrustLabel(server: DetectedMcpServer): string {
     const score = Math.round(server.registryData.trustScore * 100);
     const parts = [`Trust: ${score}/100`];
     if (server.registryData.communityScans > 0) {
-      parts.push(`${server.registryData.communityScans} shared scan${server.registryData.communityScans !== 1 ? 's' : ''} (unverified)`);
+      parts.push(
+        `${server.registryData.communityScans} shared scan${server.registryData.communityScans !== 1 ? 's' : ''} (unverified)`
+          + ownScanSuffix(server.registryData.ownScanSharedAt),
+      );
     }
     return cyan(` ${parts.join(' | ')}`);
   }
@@ -1471,6 +1477,7 @@ export async function detect(options: DetectOptions): Promise<number> {
             trustLevel: enrichment.trustLevel,
             verdict: enrichment.verdict,
             communityScans: enrichment.communityScans,
+            ...(enrichment.ownScanSharedAt ? { ownScanSharedAt: enrichment.ownScanSharedAt } : {}),
             verified: enrichment.verified,
           };
         }
