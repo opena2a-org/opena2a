@@ -1,6 +1,7 @@
 import * as nacl from 'tweetnacl';
 import * as fs from 'fs';
 import * as path from 'path';
+import { logEvent } from './audit';
 import type { AIMIdentity, StoredIdentity } from './types';
 
 const IDENTITY_FILE = 'identity.json';
@@ -48,7 +49,34 @@ export function createIdentity(dataDir: string, agentName: string): StoredIdenti
   });
   fs.renameSync(tmpPath, identityPath);
 
+  recordIdentityCreated(dataDir, identity.agentId);
+
   return identity;
+}
+
+/**
+ * Append the `identity_created` event of AIP section 9.1 to the audit log in dataDir, so the
+ * log of an identity starts with its creation. The event carries the `type` and `agentId` keys
+ * of that section beside the keys every other event in this log has, with the agent ID as its
+ * target. It holds no key material.
+ *
+ * The identity is already on disk when this runs. A log that cannot be written (a read-only
+ * directory, a full disk) does not undo that or make the new identity unusable, so the failure
+ * is not thrown: the caller gets the identity it asked for, and the next event is tried afresh.
+ */
+function recordIdentityCreated(dataDir: string, agentId: string): void {
+  try {
+    logEvent(dataDir, {
+      type: 'identity_created',
+      agentId,
+      plugin: 'aim-core',
+      action: 'identity_created',
+      target: agentId,
+      result: 'allowed',
+    });
+  } catch {
+    // see above: the identity stands without its first log line
+  }
 }
 
 /** Load an existing identity from disk */

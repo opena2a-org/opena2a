@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { createIdentity, loadIdentity, getOrCreateIdentity, getSecretKey, getPublicKey, hasIdentity } from './identity';
+import { readAuditLog } from './audit';
 
 describe('identity', () => {
   let tmpDir: string;
@@ -13,6 +14,97 @@ describe('identity', () => {
 
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // AIP section 9.1: the audit log of an identity starts with an identity_created event that
+  // has the keys `type`, `agentId` and `timestamp`.
+  describe('identity_created audit event', () => {
+    const rawLines = (): Array<Record<string, unknown>> =>
+      fs
+        .readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf-8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    it('createIdentity appends one identity_created event for the new agent ID', () => {
+      const before = Date.now();
+      const identity = createIdentity(tmpDir, 'test-agent');
+
+      const lines = rawLines();
+      expect(lines).toHaveLength(1);
+      expect(lines[0].type).toBe('identity_created');
+      expect(lines[0].agentId).toBe(identity.agentId);
+      expect(typeof lines[0].timestamp).toBe('string');
+      expect(new Date(lines[0].timestamp as string).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    });
+
+    it('the event also has the keys every other event in the log has', () => {
+      const identity = createIdentity(tmpDir, 'test-agent');
+
+      expect(readAuditLog(tmpDir)).toEqual([
+        {
+          timestamp: expect.any(String),
+          type: 'identity_created',
+          agentId: identity.agentId,
+          plugin: 'aim-core',
+          action: 'identity_created',
+          target: identity.agentId,
+          result: 'allowed',
+        },
+      ]);
+    });
+
+    it('the event holds no key material', () => {
+      const identity = createIdentity(tmpDir, 'test-agent');
+
+      const log = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf-8');
+      expect(log).not.toContain(identity.secretKey);
+      expect(log).not.toContain(identity.publicKey);
+    });
+
+    it('the log is owner-only, like the identity file beside it', () => {
+      createIdentity(tmpDir, 'test-agent');
+
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(path.join(tmpDir, 'audit.jsonl')).mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it('getOrCreateIdentity logs the creation once, and nothing when it loads the stored identity', () => {
+      const first = getOrCreateIdentity(tmpDir, 'test-agent');
+      getOrCreateIdentity(tmpDir, 'test-agent');
+      getOrCreateIdentity(tmpDir, 'another-name');
+
+      const lines = rawLines();
+      expect(lines.map((line) => line.type)).toEqual(['identity_created']);
+      expect(lines[0].agentId).toBe(first.agentId);
+    });
+
+    it('an identity that replaces the stored one gets an event of its own, after the first', () => {
+      const first = createIdentity(tmpDir, 'test-agent');
+      const second = createIdentity(tmpDir, 'test-agent');
+
+      expect(rawLines().map((line) => [line.type, line.agentId])).toEqual([
+        ['identity_created', first.agentId],
+        ['identity_created', second.agentId],
+      ]);
+    });
+
+    it('reading an identity writes no event: hasIdentity and loadIdentity leave no log behind', () => {
+      expect(hasIdentity(tmpDir)).toBe(false);
+      expect(loadIdentity(tmpDir)).toBeNull();
+      expect(fs.existsSync(path.join(tmpDir, 'audit.jsonl'))).toBe(false);
+    });
+
+    it('a log that cannot be written does not stop the identity from being created', () => {
+      // A directory where the log file belongs: every append to it fails.
+      fs.mkdirSync(path.join(tmpDir, 'audit.jsonl'));
+
+      const identity = createIdentity(tmpDir, 'test-agent');
+
+      expect(loadIdentity(tmpDir)?.agentId).toBe(identity.agentId);
+      expect(getSecretKey(tmpDir)).toHaveLength(64);
+    });
   });
 
   describe('hasIdentity', () => {

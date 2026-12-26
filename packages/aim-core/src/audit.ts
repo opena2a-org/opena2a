@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { StringDecoder } from 'string_decoder';
 import type { AuditEvent, AuditEventInput, AuditReadOptions } from './types';
 
 const AUDIT_FILE = 'audit.jsonl';
@@ -134,4 +135,48 @@ export function hasAuditLog(dataDir: string): boolean {
   if (!fs.existsSync(filePath)) return false;
   const stat = fs.statSync(filePath);
   return stat.size > 0;
+}
+
+/** Whether one line of the log is an identity's `identity_created` event. A line that is not JSON is not. */
+function isIdentityCreatedLine(line: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return typeof parsed === 'object' && parsed !== null && (parsed as { type?: unknown }).type === 'identity_created';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the audit log holds an event other than `identity_created`, the event that
+ * createIdentity appends by itself. That one says an identity exists, which the trust score
+ * counts under its own factor; the audit-log factor is for a log that records what the agent
+ * does. The log is read in pieces and the reading stops at the first such event, which in a
+ * log in use is its first or second line.
+ */
+export function hasLoggedActivity(dataDir: string): boolean {
+  let fd: number;
+  try {
+    fd = fs.openSync(path.join(dataDir, AUDIT_FILE), 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const decoder = new StringDecoder('utf8');
+    const chunk = Buffer.alloc(64 * 1024);
+    let pending = '';
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      const lines = (pending + decoder.write(chunk.subarray(0, read))).split('\n');
+      pending = lines.pop() ?? '';
+      if (lines.some((line) => line.trim() !== '' && !isIdentityCreatedLine(line))) return true;
+    }
+    pending += decoder.end();
+    return pending.trim() !== '' && !isIdentityCreatedLine(pending);
+  } catch {
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
 }

@@ -118,7 +118,7 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 
 | Command | What it does |
 |---|---|
-| `opena2a identity create --name X` | Generate an Ed25519 keypair locally. Writes `~/.opena2a/aim-core/identity.json`. |
+| `opena2a identity create --name X` | Generate an Ed25519 keypair locally. Writes `~/.opena2a/aim-core/identity.json` and appends an `identity_created` event, with the new agent ID, to `~/.opena2a/aim-core/audit.jsonl`. |
 | `opena2a identity create --name X --type custom` | The same, and record an agent type for the identity in `~/.opena2a/aim-core/agent-type.json`: `claude`, `gpt`, `gemini`, `langchain`, `crewai`, `autogen`, `semantic-kernel`, `mcp-server`, `a2a-agent` or `custom`. Any other value exits 1 and creates nothing. With `--server` the type is also sent in the registration. The type is informational and is not verified. |
 | `opena2a identity integrate` | Wire up cross-tool bridges so Secretless, HMA, ConfigGuard, Shield, and ARP events flow into one unified audit log. |
 | `opena2a identity audit [--limit N]` | Read back the unified audit log. The query path for incident response. |
