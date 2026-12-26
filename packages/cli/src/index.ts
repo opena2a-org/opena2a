@@ -671,10 +671,12 @@ analysis runs and results can be shared with the community.
   // Identity command (native, uses @opena2a/aim-core)
   program
     .command('identity [subcommand] [args...]')
-    .description('Agent identity management (list, init, create, trust, audit, log, policy, check, sign, verify, integrate, detach, sync, connect, disconnect, tag, mcp, activity, suspend, reactivate, revoke)')
+    .description('Agent identity management (list, init, create, trust, check-trust, audit, log, policy, check, sign, verify, integrate, detach, sync, connect, disconnect, tag, mcp, activity, suspend, reactivate, revoke)')
     .allowUnknownOption(true)
     .helpOption(false)
     .option('--name <name>', 'Agent name (for create)')
+    .option('--type <type>', 'Agent type to record (for create), e.g. custom')
+    .option('--min-score <score>', 'Lowest passing trust score, 0 to 1 (for check-trust)')
     .option('--limit <n>', 'Number of audit events to show')
     .option('--dir <path>', 'Target directory')
     .option('--server <url>', 'AIM server URL (e.g. localhost:8080, cloud)')
@@ -703,6 +705,8 @@ analysis runs and results can be shared with the community.
       process.exitCode = await identity({
         subcommand: subcommand ?? '',
         name: opts.name,
+        type: opts.type,
+        minScore: opts.minScore,
         limit: opts.limit ? parseInt(opts.limit, 10) : undefined,
         dir: opts.dir,
         ci: globalOpts.ci,

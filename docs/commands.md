@@ -119,9 +119,11 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 | Command | What it does |
 |---|---|
 | `opena2a identity create --name X` | Generate an Ed25519 keypair locally. Writes `~/.opena2a/aim-core/identity.json`. |
+| `opena2a identity create --name X --type custom` | The same, and record an agent type for the identity in `~/.opena2a/aim-core/agent-type.json`: `claude`, `gpt`, `gemini`, `langchain`, `crewai`, `autogen`, `semantic-kernel`, `mcp-server`, `a2a-agent` or `custom`. Any other value exits 1 and creates nothing. With `--server` the type is also sent in the registration. The type is informational and is not verified. |
 | `opena2a identity integrate` | Wire up cross-tool bridges so Secretless, HMA, ConfigGuard, Shield, and ARP events flow into one unified audit log. |
 | `opena2a identity audit [--limit N]` | Read back the unified audit log. The query path for incident response. |
 | `opena2a identity trust` | Local 8-factor posture score. |
+| `opena2a identity check-trust --min-score 0.7` | Pipeline gate on that local score, on its 0 to 1 scale. Exits 0 when the score is at or above the minimum, 1 when it is below, and 2 when nothing was compared: no `--min-score` or one outside 0 to 1, no local identity, or a `--name` that is not the local identity's name. It creates no identity and does not read an AIM server's score. |
 | `opena2a identity sign --data X` | Sign arbitrary bytes with the agent's Ed25519 key. |
 | `opena2a runtime tail [-c N]` | Tail the HMA ARP runtime event stream for the current project. |
 | `opena2a secrets ...` | Credential management via Secretless. `secret set`, `secret list`, `run`, `vault revoke`. |

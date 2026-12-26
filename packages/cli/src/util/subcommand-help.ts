@@ -141,9 +141,9 @@ export const SUBCOMMAND_ROUTES: Readonly<Record<string, ReadonlyArray<string>>> 
   guard: ['sign', 'verify', 'status', 'watch', 'diff', 'policy', 'hook', 'resign', 'snapshot', 'harden'],
   runtime: ['start', 'status', 'tail', 'init'],
   identity: [
-    'list', 'show', 'init', 'create', 'trust', 'audit', 'log', 'policy', 'check', 'sign', 'verify',
-    'integrate', 'attach', 'detach', 'sync', 'connect', 'disconnect', 'tag', 'mcp', 'activity',
-    'suspend', 'reactivate', 'revoke',
+    'list', 'show', 'init', 'create', 'trust', 'check-trust', 'audit', 'log', 'policy', 'check',
+    'sign', 'verify', 'integrate', 'attach', 'detach', 'sync', 'connect', 'disconnect', 'tag', 'mcp',
+    'activity', 'suspend', 'reactivate', 'revoke',
   ],
   shield: [
     'init', 'status', 'log', 'selfcheck', 'check', 'policy', 'evaluate', 'recover', 'report',
@@ -452,27 +452,51 @@ export const IDENTITY_HELP: SubcommandHelpRegistry = {
     usage: '<name>',
     options: [
       { flag: '--name <name>', description: 'Identity name, instead of the positional' },
+      {
+        flag: '--type <type>',
+        description:
+          'Agent type to record for the identity: claude, gpt, gemini, langchain, crewai, autogen, semantic-kernel, mcp-server, a2a-agent or custom. Informational; it is not verified',
+      },
     ],
     examples: ['opena2a identity init production-agent'],
   },
   create: {
     summary:
-      'Create a named local agent identity (an Ed25519 key pair). With --server, or when you are logged in, it is also registered on the AIM server.',
+      'Create a named local agent identity (an Ed25519 key pair). With --server, or when you are logged in, it is also registered on the AIM server. --type records an agent type for the identity; an identity that already has another type keeps it, and the command exits 1.',
     usage: '<name>',
     options: [
       { flag: '--name <name>', description: 'Identity name, instead of the positional' },
+      {
+        flag: '--type <type>',
+        description:
+          'Agent type to record for the identity: claude, gpt, gemini, langchain, crewai, autogen, semantic-kernel, mcp-server, a2a-agent or custom. Informational; it is not verified',
+      },
       { flag: '--server <url>', description: 'AIM server URL (e.g. localhost:8080, cloud)' },
       { flag: '--api-key <key>', description: 'AIM API key for that server' },
     ],
     examples: [
       'opena2a identity create production-agent',
       'opena2a identity create --name production-agent',
+      'opena2a identity create --name production-agent --type custom',
     ],
   },
   trust: {
     summary:
       "Show the trust score of the local agent identity with its factor breakdown, and the AIM server's trust data when the identity is registered there.",
     examples: ['opena2a identity trust', 'opena2a identity trust --format json'],
+  },
+  'check-trust': {
+    summary:
+      "Compare the local trust score, the one identity trust shows, with a minimum, to fail a pipeline step. Exits 0 when the score is at or above the minimum and 1 when it is below. Exits 2 when nothing was compared: no --min-score or one outside 0 to 1, no local identity, or a --name that is not the local identity's name. The exit code is the same with --format json. The AIM server's score is not read, and no identity is created.",
+    options: [
+      { flag: '--min-score <score>', description: 'Lowest passing score, a number from 0 to 1 (required)' },
+      { flag: '--name <name>', description: 'Name the local identity must have' },
+      { flag: '--dir <path>', description: 'Project directory whose integrated tools count (default: current directory)' },
+    ],
+    examples: [
+      'opena2a identity check-trust --min-score 0.7',
+      'opena2a identity check-trust --min-score 0.7 --format json',
+    ],
   },
   audit: {
     summary: 'Show recent audit events of the local agent identity.',
