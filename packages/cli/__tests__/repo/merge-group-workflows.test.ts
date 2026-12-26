@@ -872,6 +872,12 @@ describe('review relay refusals on a bound group', () => {
     error: string;
   }
 
+  // The cancelled run stays listed for the head, so its line says that a
+  // later success does not lift it, and what does.
+  const CANCELLED_NOTE =
+    'A cancelled review fails the merge group even when a later run or attempt on the same head succeeded: ' +
+    'push a new commit to the pull request, let the review pass on the new head, and queue it again.';
+
   const RELAY: RelayCase[] = [
     {
       refusal: 'the review runs cannot be read',
@@ -925,7 +931,17 @@ describe('review relay refusals on a bound group', () => {
         s.routes[RUNS_ROUTE] = { body: { total_count: 1, workflow_runs: [run(101, 1)] } };
         s.routes[attemptRoute(101, 1)] = { body: { conclusion: 'cancelled' } };
       },
-      error: `Review run 101 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. https://github.com/${REPO}/actions/runs/101`,
+      error: `Review run 101 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://github.com/${REPO}/actions/runs/101`,
+    },
+    {
+      refusal: 'a run was cancelled and a later run on the same head succeeded',
+      edit: (s) => (s.routes[attemptRoute(101, 1)] = { body: { conclusion: 'cancelled' } }),
+      error: `Review run 101 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://github.com/${REPO}/actions/runs/101`,
+    },
+    {
+      refusal: 'a cancelled attempt was re-run to success',
+      edit: (s) => (s.routes[attemptRoute(102, 1)] = { body: { conclusion: 'cancelled' } }),
+      error: `Review run 102 at ${H}, attempt 1 of 2, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://github.com/${REPO}/actions/runs/102`,
     },
   ];
 

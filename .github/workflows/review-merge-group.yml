@@ -10,6 +10,15 @@
 # H's review verdict only because M changes exactly the files the pull
 # request changes, blob for blob.
 #
+# A cancelled run or attempt counts as one that did not succeed, and it stays
+# listed for H. pr-review.yml cancels its run in progress when a new one
+# starts for the same pull request, so closing and reopening a pull request
+# during a review leaves a cancelled run on a head that did not change. The
+# merge group then fails even when a later run on that head succeeded, and a
+# cancelled attempt re-run to success fails it the same way. The remedy is to
+# push a new commit to the pull request, let the review pass on the new head,
+# and queue it again.
+#
 # The verdict is read from the Actions runs API by workflow path, never from a
 # check run by name, so a same-named job elsewhere cannot stand in for it.
 # This workflow checks out nothing, uses no repository secret and writes
@@ -235,7 +244,10 @@ jobs:
           # pr-review.yml by workflow path. Every run must be completed, and
           # every attempt of every run, read one by one, must have concluded
           # with success: a failed attempt re-run to success on the same head
-          # does not pass. Any read that fails also fails the check.
+          # does not pass. A cancelled run or attempt fails the check too,
+          # even when a later one on the same head succeeded, and the error
+          # line says so with the remedy. Any read that fails also fails the
+          # check.
           H="$bind_head"
           review_path=".github/workflows/pr-review.yml"
           runs=$(gh api "repos/$REPO/actions/workflows/pr-review.yml/runs?head_sha=$H&event=pull_request&per_page=100") || runs=""
@@ -276,6 +288,10 @@ jobs:
               attempt_conclusion=$(printf '%s' "$attempt_read" | jq -r '.conclusion // empty' 2> /dev/null) || attempt_conclusion=""
               if [ -z "$attempt_read" ]; then
                 echo "::error::Review run $run_id at $H, attempt $attempt of $run_attempts, could not be read. $run_url"
+                exit 1
+              fi
+              if [ "$attempt_conclusion" = "cancelled" ]; then
+                echo "::error::Review run $run_id at $H, attempt $attempt of $run_attempts, concluded 'cancelled', not success. A cancelled review fails the merge group even when a later run or attempt on the same head succeeded: push a new commit to the pull request, let the review pass on the new head, and queue it again. $run_url"
                 exit 1
               fi
               if [ "$attempt_conclusion" != "success" ]; then
