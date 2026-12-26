@@ -602,7 +602,7 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
   }
 
   // Look up the trust score of the package the server runs
-  const trust = await lookupTrust(server, trustClientOnce());
+  const trust = await lookupTrust(server, options.ci ? null : trustClientOnce());
 
   // Compute fingerprint
   let fingerprint = '';
