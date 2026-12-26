@@ -54,6 +54,7 @@ appendScanEntry({
 | Export | Description |
 |--------|------------|
 | `loadProjectConfig(dir)` | Load and validate project config from a directory; `null` when no file is found or none validates |
+| `readProjectConfig(dir)` | The first project config file that exists in a directory, as `{ file, config }`; `null` when there is none. Throws `ProjectConfigError`, naming the file and the member, when that file cannot be read, does not parse or breaks the schema |
 | `projectConfigSchema` | Zod schema for project configuration |
 | `loadUserConfig()` | Load user preferences from `~/.opena2a/` |
 | `getUserConfigDir()` | The user home: `$OPENA2A_HOME` when set, otherwise `~/.opena2a` |

@@ -38,6 +38,7 @@ import * as path from 'node:path';
 import { probeEnv } from './child-env.js';
 import type { CredentialMatch } from './credential-patterns.js';
 import { SKIP_DIRS } from './credential-patterns.js';
+import type { PathFilter } from './project-policy.js';
 import { pathFrom, shellPath, shellWord } from './shell-word.js';
 
 const KEY_FILE_SEVERITY: Record<string, 'critical' | 'medium'> = {
@@ -164,14 +165,15 @@ function describeKeyFile(
   };
 }
 
-export function scanCryptoKeyFiles(targetDir: string): CredentialMatch[] {
+export function scanCryptoKeyFiles(targetDir: string, accepts?: PathFilter): CredentialMatch[] {
   const matches: CredentialMatch[] = [];
   walk(targetDir, (full) => {
     const ext = path.extname(full).toLowerCase();
     const severity = KEY_FILE_SEVERITY[ext];
+    if (!severity && !EMBEDDED_KEY_EXTENSIONS.has(ext)) return;
+    if (accepts && !accepts(full)) return;
     const relativePath = path.relative(targetDir, full);
     if (!severity) {
-      if (!EMBEDDED_KEY_EXTENSIONS.has(ext)) return;
       const line = embeddedKeyLine(full);
       if (line === null) return;
       matches.push({

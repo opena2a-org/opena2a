@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { loadProjectConfig, findProjectRoot } from './config.js';
+import { loadProjectConfig, findProjectRoot, ProjectConfigError, readProjectConfig } from './config.js';
 
 let dir: string;
 
@@ -161,6 +161,79 @@ describe('loadProjectConfig', () => {
 
   it('returns null when no config file exists', () => {
     expect(loadProjectConfig(dir)).toBeNull();
+  });
+});
+
+describe('readProjectConfig', () => {
+  const failure = (): ProjectConfigError => {
+    try {
+      readProjectConfig(dir);
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProjectConfigError);
+      return err as ProjectConfigError;
+    }
+    throw new Error('readProjectConfig did not throw');
+  };
+
+  it('returns null when no project file exists', () => {
+    expect(readProjectConfig(dir)).toBeNull();
+    expect(readProjectConfig(join(dir, 'missing'))).toBeNull();
+  });
+
+  it.each([
+    ['.opena2a.yaml', 'version: 1\nscan:\n  exclude: [vendor]\n'],
+    ['.opena2a.yml', 'version: 1\nscan:\n  exclude: [vendor]\n'],
+    ['.opena2a.json', '{"version":1,"scan":{"exclude":["vendor"]}}'],
+    ['opena2a.config.json', '{"version":1,"scan":{"exclude":["vendor"]}}'],
+  ])('reads %s and names it', (file, text) => {
+    writeFileSync(join(dir, file), text);
+
+    const read = readProjectConfig(dir);
+    expect(read?.file).toBe(file);
+    expect(read?.config.scan?.exclude).toEqual(['vendor']);
+  });
+
+  it('names the file and every member that breaks the schema', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude: vendor\n  checks: [credentials, 7]\n');
+
+    const err = failure();
+    expect(err.file).toBe('.opena2a.yaml');
+    expect(err.problems.map(p => p.member)).toEqual(['scan.exclude', 'scan.checks[1]']);
+    expect(err.message).toContain('.opena2a.yaml: scan.exclude: ');
+  });
+
+  it('does not fall through to a later file when the first one is broken', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 2\n');
+    writeFileSync(join(dir, 'opena2a.config.json'), '{"version":1}');
+
+    expect(failure().problems[0]?.member).toBe('version');
+  });
+
+  it('says where YAML stops parsing without quoting the file', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 1\nproject: [private-text\n');
+
+    const err = failure();
+    expect(err.message).toMatch(/^\.opena2a\.yaml: is not valid YAML at line \d+, column \d+$/);
+    expect(err.message).not.toContain('private-text');
+  });
+
+  it('refuses JSON that does not parse without quoting the file', () => {
+    writeFileSync(join(dir, '.opena2a.json'), '{"version":1, private-text');
+
+    expect(failure().message).toBe('.opena2a.json: is not valid JSON');
+  });
+
+  it('refuses an empty file, a directory and a link to nothing', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), '');
+    expect(failure().problems[0]?.member).toBeNull();
+    rmSync(join(dir, '.opena2a.yaml'));
+
+    mkdirSync(join(dir, '.opena2a.yaml'));
+    expect(failure().message).toBe('.opena2a.yaml: is not a regular file');
+    rmSync(join(dir, '.opena2a.yaml'), { recursive: true });
+
+    symlinkSync(join(dir, 'nowhere'), join(dir, '.opena2a.yaml'));
+    expect(failure().message).toBe('.opena2a.yaml: cannot be read (ENOENT)');
   });
 });
 

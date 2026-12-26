@@ -19,6 +19,9 @@ export interface HygieneCheck {
    * `items.length` over parsing `detail` (the user-facing copy). Closes #125.
    */
   items?: string[];
+  /** True when the project file's `scan.checks` leaves the check out. Nothing
+   *  was looked at, so it neither passes nor costs points nor gets advice. */
+  notRun?: true;
 }
 
 export interface ScoreBreakdown {
@@ -169,7 +172,8 @@ export function calculateSecurityScore(
   let configDeduction = 0;
 
   const lockCheck = checks.find(c => c.label === 'Lock file');
-  if (lockCheck?.status !== 'pass') configDeduction += 4;
+  const noLockFile = lockCheck?.status !== 'pass' && !lockCheck?.notRun;
+  if (noLockFile) configDeduction += 4;
 
   const secConfig = checks.find(c => c.label === 'Security config');
   if (secConfig?.status !== 'pass') configDeduction += 3;
@@ -205,7 +209,7 @@ export function calculateSecurityScore(
   configDeduction = Math.min(configDeduction, 15); // category cap
 
   const configDetails: string[] = [];
-  if (lockCheck?.status !== 'pass') configDetails.push('no lock file');
+  if (noLockFile) configDetails.push('no lock file');
   if (secConfig?.status !== 'pass') configDetails.push('no security config');
   if (configBonus > 0) configDetails.push('security config present');
   else if (secConfig?.status === 'pass' && hasHighImpact) configDetails.push('security config present (bonus suppressed by active findings)');
