@@ -35,6 +35,27 @@
  * same class masks one or the other. If the installed scanner does not flag
  * the control, the scan reports `precondition: control not flagged`, never a
  * pass.
+ *
+ * One finding the credential scan clears, and only by proof. The CLI tarball
+ * ships `dist/manifest.json`, the release manifest: a map from the base name
+ * of each built file to the SHA-256 of its bytes. Eleven of those names carry
+ * a credential noun (`contributor-token.js`, `redact-url-password.js`), a
+ * SHA-256 in hex is a 64-character run, and the scanner reads a credential
+ * noun followed by such a run as a hardcoded secret (AST-CRED-003, anchored on
+ * the first run in the file). That is how the release run for `shared-v0.1.4`
+ * failed (2026-12-26). The digest of a file that ships in the same tarball is
+ * not a secret: anyone holding the tarball computes it. So where the scanner
+ * flags a JSON file that declares itself a SHA-256 manifest (`algorithm:
+ * "sha256"` and an `artifacts` object), the review hashes the tarball's own
+ * files and checks EVERY entry: the value must be the SHA-256 of a shipped
+ * file the key names. Only when all of them are does it blank those values in
+ * its scratch copy and scan the batch again, and the verdict is the second
+ * scan's. One entry that is not such a digest and the finding stands as the
+ * scanner made it; more, the check fails on that entry by itself
+ * (`UNPROVEN-DIGEST`), scanner finding or none, for every shipped file that
+ * makes the declaration. No file is passed over by its name or its path, the
+ * file stays in the scan, and what is not a proven digest is judged by the
+ * scanner exactly as before.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -698,6 +719,49 @@ function buildScannerWorkspaceLinks(scanner) {
   return built;
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * The proof that clears a credential finding on a digest manifest, or the
+ * reason there is none.
+ *
+ * `text` is the content of a shipped file the scanner flagged. `digestsOf`
+ * answers, for a name, with the SHA-256 of every shipped file that name names:
+ * the file at that path under `dist`, or the files with that base name (the
+ * release manifest keys by base name, and several files share one).
+ *
+ * Returns null when the file is not a JSON document that declares itself a
+ * SHA-256 manifest; the finding then stands with nothing to add. Otherwise
+ * `{ entries, unproven, residue }`: `unproven` lists the keys whose value is
+ * not the SHA-256 of a shipped file the key names, and `residue` is `text`
+ * with every proven value emptied in place (same lines, same keys), or null
+ * when any entry is unproven or there is no entry at all.
+ */
+function proveDigestManifest(text, digestsOf) {
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!isObject(doc) || doc.algorithm !== 'sha256' || !isObject(doc.artifacts)) return null;
+  const entries = Object.entries(doc.artifacts);
+  const unproven = entries
+    .filter(([key, value]) => !(typeof value === 'string' && SHA256_HEX.test(value) && digestsOf(key).has(value)))
+    .map(([key]) => key);
+  if (entries.length === 0 || unproven.length > 0) return { entries: entries.length, unproven, residue: null };
+  // Emptied pair by pair, each where its own key stands, so a second pair
+  // written under the same key with another value is left for the scanner.
+  const escape = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let residue = text;
+  for (const [key, value] of entries) {
+    const pair = new RegExp(`(${escape(JSON.stringify(key))}\\s*:\\s*")${value}(")`, 'g');
+    residue = residue.replace(pair, '$1$2');
+  }
+  return { entries: entries.length, unproven, residue };
+}
+
 function checkCredentialScan(extractedRoot, scratchRoot) {
   const distRoot = path.join(extractedRoot, 'package', 'dist');
   if (!existsSync(distRoot)) {
@@ -760,6 +824,53 @@ function checkCredentialScan(extractedRoot, scratchRoot) {
   const hits = new Set();
   const batches = Math.ceil(shippedFiles.length / BATCH);
 
+  // The SHA-256 of every shipped file, by the names a manifest key can use for
+  // it: its path under dist, and its base name. Hashed from the extracted
+  // tarball, and only when a flagged file asks.
+  let shippedDigests;
+  const shippedDigestsOf = (name) => {
+    if (!shippedDigests) {
+      shippedDigests = new Map();
+      const add = (key, digest) => shippedDigests.set(key, (shippedDigests.get(key) ?? new Set()).add(digest));
+      for (const f of shippedFiles) {
+        const digest = createHash('sha256').update(readFileSync(f.abs)).digest('hex');
+        add(f.rel, digest);
+        add(path.posix.basename(f.rel), digest);
+      }
+    }
+    return shippedDigests.get(name) ?? new Set();
+  };
+  const proofNotes = [];
+  const unprovenNotes = [];
+
+  // Every shipped file that declares itself a SHA-256 manifest is held to its
+  // declaration before the scanner speaks, and whatever the scanner says: one
+  // value that is not the SHA-256 of a shipped file its key names fails the
+  // check. The scanner alone does not carry this: measured on hackmyagent
+  // 0.33.0, a `manifest.json` holding the planted control's value under the
+  // key of a shipped file is reported with no finding at all. The text never
+  // carries a value: the value may be real.
+  const fullyProven = new Map();
+  for (const f of shippedFiles) {
+    if (statSync(f.abs).size > 16 * 1024 * 1024) continue;
+    const text = readFileSync(f.abs, 'utf8');
+    if (!text.trimStart().startsWith('{')) continue;
+    const proof = proveDigestManifest(text, shippedDigestsOf);
+    if (proof === null) continue;
+    if (proof.residue !== null) {
+      fullyProven.set(f.rel, proof);
+    } else if (proof.entries === 0) {
+      unprovenNotes.push(`${f.rel} declares a sha256 manifest and lists no artifact, so nothing in it is proven a digest; a finding on it stands`);
+    } else {
+      // A key is printed only where it is the name of a shipped file, which
+      // the tarball's listing already shows; any other key may be anything.
+      const named = proof.unproven.slice(0, 5).map((key) => (shippedDigestsOf(key).size > 0 ? key : 'a key that names no shipped file'));
+      hits.add(
+        `UNPROVEN-DIGEST at ${f.rel}: ${proof.unproven.length} of ${proof.entries} value(s) of its artifacts map are not the SHA-256 of a shipped file the key names (${named.join(', ')}${proof.unproven.length > 5 ? ', ...' : ''})`
+      );
+    }
+  }
+
   // One scan of a directory yields one report; the scanner reports ONE location
   // per check id, so a planted control scanned beside a shipped file that
   // carries the same credential class masks it in either direction: the control
@@ -813,20 +924,50 @@ function checkCredentialScan(extractedRoot, scratchRoot) {
       };
     }
 
-    const shipped = scanOnce(scanDir, `shipped files, batch ${b + 1}/${batches}`);
+    let shipped = scanOnce(scanDir, `shipped files, batch ${b + 1}/${batches}`);
     if (shipped.precondition) return { status: 'precondition', detail: shipped.precondition };
+    const flagged = (findings) => findings.filter((f) => !isControl(f) && credClass(f) && f.file != null);
+
+    // A finding on a digest manifest is cleared by proof or not at all (see
+    // the header). Each flagged file is tried once. A file whose every entry
+    // is proven has those values emptied in the scratch copy, and the batch is
+    // scanned again: the whole batch, because the scanner's one location per
+    // check id means the finding just explained may have stood in front of
+    // another. The findings of the last scan are the verdict.
+    const tried = new Set();
+    for (;;) {
+      let emptied = false;
+      for (const file of new Set(flagged(shipped.findings).map((f) => String(f.file)))) {
+        const abs = path.resolve(scanDir, file);
+        const rel = path.relative(scanDir, abs);
+        if (tried.has(abs) || rel.startsWith('..') || path.isAbsolute(rel) || !existsSync(abs) || !statSync(abs).isFile()) continue;
+        tried.add(abs);
+        // Only a manifest proven entry by entry above; any other finding stands.
+        const proof = fullyProven.get(rel.split(path.sep).join('/'));
+        if (!proof) continue;
+        writeFileSync(abs, proof.residue);
+        emptied = true;
+        proofNotes.push(
+          `${rel}: the scanner flagged it; all ${proof.entries} value(s) of its artifacts map are the SHA-256 of a shipped file the key names, computed here from the tarball, so they are not secrets; scanned again with those values emptied`
+        );
+      }
+      if (!emptied) break;
+      shipped = scanOnce(scanDir, `shipped files with proven digests emptied, batch ${b + 1}/${batches}`);
+      if (shipped.precondition) return { status: 'precondition', detail: shipped.precondition };
+    }
+
     // Findings on shipped files: named by checkId and file:line, NEVER by the
     // matched text — this log is public CI output and the finding may be real.
-    for (const f of shipped.findings) {
-      if (!isControl(f) && credClass(f) && f.file != null) hits.add(`${f.checkId} at ${f.file}:${f.line ?? '?'}`);
-    }
+    for (const f of flagged(shipped.findings)) hits.add(`${f.checkId} at ${f.file}:${f.line ?? '?'}`);
   }
 
-  if (hits.size > 0) return { status: 'fail', detail: [...hits] };
+  if (hits.size > 0) return { status: 'fail', detail: [...hits, ...unprovenNotes, ...proofNotes] };
   return {
     status: 'pass',
     detail: [
       ...detail,
+      ...unprovenNotes,
+      ...proofNotes,
       `hackmyagent@${scanner.version} scanned ${shippedFiles.length} shipped file(s) flat in ${batches} batch(es), the planted control scanned apart from each batch`,
       'every control flagged; zero credential-class findings on shipped files',
     ],

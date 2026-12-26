@@ -162,7 +162,9 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
     shape: 'sync',
     maxSimultaneousChildren: 1,
     spawns:
-      'execFileSync(npm pack | tar -czf) to build the own, sibling and poisoned tarballs, ' +
+      'execFileSync(npm pack | tar -czf | tar -tzf) to build and list the own, sibling and ' +
+      'poisoned tarballs, execFileSync(node scripts/generate-release-manifest.mjs) before the ' +
+      'own pack and for each release-manifest fixture, ' +
       'spawnSync(node scripts/release-artifact-review.mjs --tarball) per case (the script ' +
       'runs npm view, npm install into a probe prefix and the installed bin as its own ' +
       'children, one at a time), spawnSync(node -e) once to probe registry.npmjs.org and ' +
