@@ -20,6 +20,7 @@ import { printFooter } from './util/footer.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
+import { startUsageTelemetry } from './util/usage-gate.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
 import { trackedCommandName } from './util/tracked-command.js';
@@ -76,10 +77,14 @@ async function main(): Promise<void> {
   // or `opena2a telemetry off`. See README \u00a7Telemetry. Disclosure surfaces:
   // README, --version line, --help (live state), telemetry subcommand,
   // opena2a.org/telemetry.
+  //
+  // DO_NOT_TRACK turns it off here, in the CLI, whichever SDK version is
+  // installed (see util/usage-gate.ts). `usage` is where the state that is
+  // printed comes from: the help line, the version line, `telemetry`.
   const tele = await import('@opena2a/telemetry');
   const { versionLineParts, runTelemetryCommand, verdictColor, divider, sanitizeForTerminal } =
     await import('@opena2a/cli-ui');
-  await tele.init({ tool: TOOL, version: VERSION });
+  const usage = await startUsageTelemetry(tele, { tool: TOOL, version: VERSION }, process.env);
 
   // Render the CISO-readable block message when the NanoMind classifier
   // refuses a natural-language input at the trust boundary. All
@@ -184,7 +189,7 @@ ${rows([
 ])}
 
 Telemetry:
-${para(telemetryHelpLine(tele.status()))}
+${para(telemetryHelpLine(usage.status()))}
 ${para('Local scans may contribute to the OpenA2A Registry. Disable: --no-contribute')}
 ${para("review and init read the Registry's advisory list, sending no project data. Disable: --no-advisories or OPENA2A_ADVISORIES=off")}
 
@@ -195,7 +200,7 @@ Learn more: https://opena2a.org/docs`;
   // (single parseable line), telemetry disclosure to stderr. Use a manual
   // `option:version` handler rather than Commander's `.version()`, which
   // writes everything to stdout and exits.
-  const vparts = versionLineParts({ tool: 'opena2a', version: VERSION, telemetry: tele.status() });
+  const vparts = versionLineParts({ tool: 'opena2a', version: VERSION, telemetry: usage.status() });
   program.on('option:version', () => {
     process.stdout.write(vparts.stdout + '\n');
     if (vparts.stderr) process.stderr.write(vparts.stderr + '\n');
@@ -288,13 +293,13 @@ Learn more: https://opena2a.org/docs`;
       // creating its salt: printing the status writes nothing.
       const { peekContributorToken } = await import('./util/contributor-token.js');
       if (program.opts().format === 'json') {
-        console.log(JSON.stringify(telemetryJson(action, tele, peekContributorToken), null, 2));
+        console.log(JSON.stringify(telemetryJson(action, usage, peekContributorToken), null, 2));
         return;
       }
       console.log(runTelemetryCommand(action, {
         tool: BRAND,
-        getStatus: tele.status,
-        setOptOut: tele.setOptOut,
+        getStatus: usage.status,
+        setOptOut: usage.setOptOut,
         getContributorToken: peekContributorToken,
       }));
     });
