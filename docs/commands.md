@@ -134,6 +134,68 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 
 Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 
+## Sharing scan results
+
+Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
+
+```text
+Share package scan results with the OpenA2A Registry? Sharing is off until
+you turn it on.
+
+Sent in batches while sharing is on. A batch holds these fields:
+  the batch: a token made on this device, the events, the time the batch was
+    built
+  the events: the kind of event, the name of the tool, the version of the
+    tool, the time of the event, the package scanned, the scan summary, the
+    detection summary, the behavior summary, the adoption summary
+  the package scanned: its name, its version, its ecosystem
+  the scan summary: the number of checks run, the number of checks passed,
+    the number of critical failures, the number of high failures, the number
+    of medium failures, the number of low failures, the score, the verdict,
+    how long the scan took, the exit code of the run, the score before it
+    was clamped, whether the clamp changed the score, the suppressed checks,
+    the out-of-scope checks
+  the suppressed checks: the id of the check, its name, its category, its
+    severity, how many times it matched, what set it aside
+  the out-of-scope checks: the id of the check, its name, its category, its
+    severity, how many times it matched, what set it aside
+  the detection summary: the number of agents found, the number of MCP
+    servers found, the names of the frameworks found
+  the behavior summary: the number of interactions seen, the share that
+    succeeded, the number of anomalies seen, the names of the protocols seen
+  the adoption summary: the kind of secret backend in use
+
+Sent as well by opena2a detect and opena2a scan --json, for each scan they
+share:
+  the published scan: the name of the package, its version, its package
+    type, its ecosystem, the score, the highest possible score, the name of
+    the scanner, the version of the scanner, the findings, the time of
+    sending, the verdict
+  the findings: the id of the check, its title, its severity, that it did
+    not pass, its description, its category, its attack class
+When the Registry answers that request with 404, the two commands send the
+whole scan report in its place, with every field the scanner gave each
+finding.
+
+Not sent: a batch key that is not listed above; the results of opena2a
+review, identity and scan-soul; any scan result while sharing is off, unless
+that scan is run with --contribute.
+
+The token is made the first time a scan is shared: a SHA-256 hash of the
+hostname, the user name and a random value kept in
+~/.opena2a/contributor-salt. Every batch from this device and user carries
+the same token, so the Registry can link them to each other.
+
+This one choice covers opena2a-cli, hackmyagent and ai-trust on this
+machine.
+
+What you get: the shared scan counts and trust levels that check, detect
+--registry and mcp audit show come from scans like these.
+
+Turn on:  opena2a config contribute on
+Turn off: opena2a config contribute off
+```
+
 ## Self-host or AIM Cloud
 
 `opena2a-cli` needs no server. Without one, `opena2a review` and `opena2a init` still read the list of published advisories from the OpenA2A Registry (`GET /api/v1/trust/advisories?since=<date 30 days ago>&limit=100`, waiting at most 5 seconds) and compare it with the project's dependencies on your machine. That request names the date and the count and nothing about the project; set `OPENA2A_ADVISORIES=off` to skip it, and the advisories are then reported as not checked. Usage telemetry is also on by default; CI and `DO_NOT_TRACK=1` turn it off. Each command you run, other than `opena2a telemetry` and `opena2a help`, sends OpenA2A an event that names the command, says whether it succeeded and how long it took (or, when an error stopped it, the error's code), and carries the CLI version, the operating system platform and the Node.js major version; it carries nothing about the project. Each event carries an install ID that identifies the machine, so the data is personal data. `opena2a --help` says whether telemetry is on; `OPENA2A_TELEMETRY=off` turns it off for one run and `opena2a telemetry off` for every run. The optional server path:

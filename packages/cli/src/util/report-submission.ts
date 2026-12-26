@@ -15,9 +15,11 @@
  * 4. Other users see advisories via `opena2a init` and `opena2a verify`
  *
  * Contribution prompting is delayed until after the user has run 3+ scans,
- * so they see value before being asked to share.
+ * so they see value before being asked to share. The prompt is the consent
+ * text of @opena2a/cli-ui, which lists what is sent key by key.
  */
 
+import { readFileSync } from 'node:fs';
 import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
 import { getVersion } from './version.js';
@@ -253,6 +255,24 @@ export async function isContributeEnabled(): Promise<boolean> {
 }
 
 /**
+ * The saved contribution choice, as the user config file holds it: `true`
+ * when `contribute.enabled` is on, `false` when it is saved as off, and
+ * `undefined` when the file or the key is missing, which shares nothing.
+ * Reads the file and writes nothing, so `opena2a --help` can call it.
+ */
+export async function readContributeChoice(): Promise<boolean | undefined> {
+  try {
+    const mod = await loadShared();
+    const saved = JSON.parse(readFileSync(mod.getUserConfigPath(), 'utf-8'))?.contribute?.enabled;
+    if (saved === false) return false;
+    // Any other value counts the way isContributeEnabled counts it.
+    return saved ? true : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The registry every command should talk to.
  *
  * Canonical host, defined once. Each command used to carry its own
@@ -357,7 +377,7 @@ export async function recordScanAndMaybePrompt(
     // scan count is still recorded so the prompt fires on a later interactive run.
     const machineReadable = opts.machineReadable === true || !process.stdout.isTTY;
     if (!machineReadable && mod.shouldPromptContribute()) {
-      printContributePrompt();
+      await printContributePrompt();
       // Mark as shown so it doesn't repeat every scan
       mod.dismissContributePrompt();
     }
@@ -402,11 +422,24 @@ async function submitLegacyScanReport(
   }
 }
 
-function printContributePrompt(): void {
-  process.stderr.write('\n');
-  process.stderr.write(cyan('  Your scans help the community detect unsafe tools.\n'));
-  process.stderr.write(dim('  Share scan summaries with the OpenA2A registry?\n'));
-  process.stderr.write(dim('  Enable:  ') + yellow('opena2a config contribute --enable') + '\n');
-  process.stderr.write(dim('  Details: https://opena2a.org/telemetry\n'));
-  process.stderr.write('\n');
+/**
+ * Print the consent text of @opena2a/cli-ui to stderr: what sharing sends,
+ * what it does not, the token, the tools the choice covers, what comes back
+ * and the two commands that change the choice. The text is the one
+ * `docs/commands.md` shows under "Sharing scan results". It asks nothing, so
+ * the scan that prints it does not wait.
+ */
+async function printContributePrompt(): Promise<void> {
+  // cli-ui is an ES module and this package is CommonJS, so it is imported here.
+  const { contributionConsentLines } = await import('@opena2a/cli-ui');
+  const lines = contributionConsentLines({ command: 'opena2a' });
+  const firstBreak = lines.indexOf('');
+  const out = lines.map((line, i) => {
+    if (line === '') return '';
+    // The question the text opens with, then the rest of it.
+    if (i < firstBreak) return `  ${cyan(line)}`;
+    const step = /^(Turn on: {2}|Turn off: )(.*)$/.exec(line);
+    return step ? `  ${dim(step[1])}${yellow(step[2])}` : `  ${dim(line)}`;
+  });
+  process.stderr.write(`\n${out.join('\n')}\n\n`);
 }

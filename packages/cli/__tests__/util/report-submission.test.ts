@@ -285,3 +285,61 @@ describe('isGovernanceReport', () => {
     }
   });
 });
+
+// The consent text lists what a published scan carries from a table of
+// phrases in @opena2a/cli-ui. This holds the table to the body that is sent.
+describe('the published scan and the phrases of the consent text', () => {
+  beforeEach(() => {
+    registry.publishScan.mockClear();
+    queue.scanResult.mockClear();
+  });
+
+  /** Every key of a published body that holds a value, by its path. */
+  function paths(body: Record<string, unknown>): string[] {
+    const out = new Set<string>();
+    for (const [key, value] of Object.entries(body)) {
+      if (value === undefined) continue;
+      out.add(key);
+      if (!Array.isArray(value)) continue;
+      for (const row of value as Array<Record<string, unknown>>) {
+        for (const [member, held] of Object.entries(row)) {
+          if (held !== undefined) out.add(`${key}[].${member}`);
+        }
+      }
+    }
+    return [...out];
+  }
+
+  it('a report with every field publishes exactly the keys that have a phrase', async () => {
+    const { PUBLISHED_SCAN_KEY_PHRASES } = await import('@opena2a/cli-ui');
+    const full: ScanReport = {
+      ...report({ packageName: '@modelcontextprotocol/server-filesystem', packageType: 'mcp_server', ecosystem: 'npm' }),
+      packageVersion: '1.2.3',
+      findings: [{
+        findingId: 'HMA-001',
+        severity: 'medium',
+        category: 'config',
+        title: 'A finding',
+        description: 'What the check found',
+        cweId: 200,
+        filePath: 'src/index.ts',
+        lineNumber: 4,
+        autoFixable: true,
+        attackClass: 'prompt-injection',
+      }],
+      mcpTools: ['read_file'],
+      a2aCapabilities: ['streaming'],
+    };
+
+    expect(await submitScanReport(REGISTRY_URL, full)).toBe(true);
+    expect(paths(published()).sort()).toEqual(PUBLISHED_SCAN_KEY_PHRASES.map(([key]) => key).sort());
+  });
+
+  it('a report with the fewest fields publishes no key without a phrase', async () => {
+    const { PUBLISHED_SCAN_KEY_PHRASES } = await import('@opena2a/cli-ui');
+    const phrased = new Set(PUBLISHED_SCAN_KEY_PHRASES.map(([key]) => key));
+
+    expect(await submitScanReport(REGISTRY_URL, report({ packageName: 'express' }))).toBe(true);
+    for (const key of paths(published())) expect(phrased.has(key), key).toBe(true);
+  });
+});
