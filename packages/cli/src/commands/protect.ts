@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { bold, green, yellow, red, cyan, dim, gray, white } from '../util/colors.js';
 import { Spinner } from '../util/spinner.js';
 import { severityLabel, formatDuration, table } from '../util/format.js';
+import { ensurePythonOsImport } from '../util/python-os-import.js';
 
 // --- Types ---
 
@@ -1100,6 +1101,15 @@ function replaceInSource(credential: CredentialMatch): boolean {
   }
 
   if (newContent === content) return false; // nothing changed
+
+  if (ext === '.py') {
+    // The rewritten line calls os.environ.get: without `import os` it stops
+    // the program with NameError. A file too broken to place the import in
+    // with certainty is left as it was.
+    const withImport = ensurePythonOsImport(newContent);
+    if (withImport === null) return false;
+    newContent = withImport;
+  }
 
   fs.writeFileSync(credential.filePath, newContent, 'utf-8');
   return true;

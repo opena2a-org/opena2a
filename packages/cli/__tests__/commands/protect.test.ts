@@ -220,6 +220,62 @@ describe('protect command', () => {
     expect(content).not.toContain(fakeKey);
   });
 
+  it('adds import os to a .py file that lacks it', async () => {
+    const rewritten = "os.environ.get('GOOGLE_API_KEY')";
+    // One project per cell, so that each run names its variable GOOGLE_API_KEY.
+    const runCell = async (cell: string, file: string, source: (key: string) => string, fill: string) => {
+      const dir = path.join(tempDir, cell);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"name": "test"}');
+      const fakeKey = 'AIza' + fill.repeat(35);
+      fs.writeFileSync(path.join(dir, file), source(fakeKey));
+
+      await protect({ targetDir: dir, ci: true, skipVerify: true });
+
+      const content = fs.readFileSync(path.join(dir, file), 'utf-8');
+      expect(content, cell).not.toContain(fakeKey);
+      return content;
+    };
+    const importLines = (content: string) => content.split('\n').filter((line) => line === 'import os');
+
+    // No import: one `import os` line, above the rewritten line.
+    const bare = await runCell('bare', 'app.py', (key) => `key = "${key}"\nprint(key)\n`, 'G');
+    expect(bare).toBe(`import os\nkey = ${rewritten}\nprint(key)\n`);
+    expect(importLines(bare)).toHaveLength(1);
+
+    // `import os` already there: still exactly one, and nothing else moves.
+    const present = await runCell('present', 'app.py', (key) => `import sys\nimport os\n\nkey = "${key}"\n`, 'H');
+    expect(present).toBe(`import sys\nimport os\n\nkey = ${rewritten}\n`);
+    expect(importLines(present)).toHaveLength(1);
+
+    // A shebang, a docstring and a __future__ import: `import os` follows all
+    // three, and still comes before the first other statement.
+    const prologue = [
+      '#!/usr/bin/env python3',
+      '"' + '""Reads the key.',
+      '',
+      'Nothing here is code: import os',
+      '"' + '""',
+      'from __future__ import annotations',
+      '',
+    ].join('\n');
+    const headed = await runCell('headed', 'app.py', (key) => `${prologue}\nimport sys\n\nkey = "${key}"\n`, 'I');
+    expect(headed).toBe(`${prologue}import os\n\nimport sys\n\nkey = ${rewritten}\n`);
+    expect(importLines(headed)).toHaveLength(1);
+    const lines = headed.split('\n');
+    const at = lines.indexOf('import os');
+    expect(at).toBeGreaterThan(lines.indexOf('#!/usr/bin/env python3'));
+    expect(at).toBeGreaterThan(lines.lastIndexOf('"' + '""'));
+    expect(at).toBeGreaterThan(lines.indexOf('from __future__ import annotations'));
+    expect(at).toBeLessThan(lines.indexOf('import sys'));
+
+    // Go is not touched by this: a .go file without "os" gets the reference
+    // and no import, byte for byte what it got before.
+    const goSource = (value: string) => `package main\n\nimport "fmt"\n\nfunc main() {\n\tkey := ${value}\n\tfmt.Println(key)\n}\n`;
+    const gone = await runCell('go', 'main.go', (key) => goSource(`"${key}"`), 'J');
+    expect(gone).toBe(goSource('os.Getenv("GOOGLE_API_KEY")'));
+  });
+
   it('creates .env.example with migrated variables', async () => {
     const fakeKey = 'AIza' + 'F'.repeat(35);
     fs.writeFileSync(
