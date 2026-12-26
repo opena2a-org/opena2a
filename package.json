@@ -14,7 +14,8 @@
     "lint:sast": "eslint 'packages/*/src/**/*.ts' 'packages/*/__tests__/**/*.ts'",
     "clean": "turbo run clean",
     "typecheck": "turbo run typecheck",
-    "audit:consumer": "node scripts/audit-consumer-resolution.mjs"
+    "audit:consumer": "node scripts/audit-consumer-resolution.mjs",
+    "share-count": "npm run --silent build -w @opena2a/contribute -w @opena2a/telemetry && node scripts/share-count.mjs"
   },
   "devDependencies": {
     "@typescript-eslint/parser": "8.67.0",
