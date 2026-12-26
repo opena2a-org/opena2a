@@ -12,6 +12,12 @@
  * IDs + same severity histogram. Timestamps and "fix" command strings
  * differ legitimately (different binary names) and are normalized out.
  *
+ * A fixture whose manifest declares `byte-identical-to-hma` is held to more:
+ * the two stdouts must match byte for byte. Only the value of the report's
+ * top-level `timestamp` is masked, because it differs between any two runs of
+ * one binary. A command string that names a different binary is a difference
+ * there; a fixture whose output carries one is `structurally-equivalent`.
+ *
  * The parity assertion is only meaningful when BOTH sides run the SAME
  * hackmyagent build: it isolates the opena2a WRAPPER's behavior, holding the
  * HMA scanner constant. Historically the reference was hardcoded to a sibling
@@ -129,6 +135,7 @@ function consumerSurfaces(corpus: CorpusManifest): string[] {
 }
 
 interface ScanResult {
+  stdout: Buffer;
   score: number;
   findings: string[];
   severities: Record<string, number>;
@@ -148,14 +155,13 @@ function runScan(cli: 'opena2a' | 'hma', target: string): ScanResult {
       ? [OPENA2A_CLI, 'scan', target, '--json']
       : [HMA_CLI, 'secure', target, '--json'];
   const r = spawnSync(process.execPath, args, {
-    encoding: 'utf8',
     env,
     maxBuffer: 16 * 1024 * 1024,
   });
-  if (!r.stdout) {
-    return { score: -1, findings: [`__${cli}_exit_${r.status}__`], severities: {} };
+  if (!r.stdout?.length) {
+    return { stdout: Buffer.alloc(0), score: -1, findings: [`__${cli}_exit_${r.status}__`], severities: {} };
   }
-  const data = JSON.parse(r.stdout);
+  const data = JSON.parse(r.stdout.toString('utf8'));
   const fails = (data.allFindings ?? data.findings ?? []).filter(
     (f: { passed?: boolean }) => f.passed === false,
   ) as { checkId: string; severity: string }[];
@@ -165,6 +171,7 @@ function runScan(cli: 'opena2a' | 'hma', target: string): ScanResult {
     return acc;
   }, {});
   return {
+    stdout: r.stdout,
     score: typeof data.score === 'number' ? data.score : -1,
     findings,
     severities,
@@ -184,6 +191,35 @@ function findingsEqual(a: string[], b: string[]): boolean {
   return a.every((id, i) => id === b[i]);
 }
 
+/**
+ * The report's own `timestamp`: the one at the first indent level of the
+ * pretty-printed JSON. One nested in a finding is deeper and stays compared.
+ */
+const RUN_TIMESTAMP = /^( {2}"timestamp": ")[^"\n]*(",?)$/m;
+
+/**
+ * Where two stdouts first differ, or null when they are the same bytes once
+ * the run timestamp is masked. latin1 maps every byte to one character, so
+ * string equality here is byte equality.
+ */
+function firstByteDifference(opena2a: Buffer, hma: Buffer): string | null {
+  const mask = (b: Buffer) => b.toString('latin1').replace(RUN_TIMESTAMP, '$1<run>$2');
+  const a = mask(opena2a);
+  const b = mask(hma);
+  if (a === b) return null;
+  const aLines = a.split('\n');
+  const bLines = b.split('\n');
+  let i = 0;
+  while (aLines[i] === bLines[i]) i++;
+  const show = (line: string | undefined) =>
+    line === undefined
+      ? '<end of output>'
+      : JSON.stringify(Buffer.from(line, 'latin1').toString('utf8').slice(0, 160));
+  return `line ${i + 1}: opena2a=${show(aLines[i])} hma=${show(bLines[i])}`;
+}
+
+// The golden records the structural comparison for every parity value; the byte
+// comparison is made live and never baked.
 function renderGolden(opena2a: ScanResult, hma: ScanResult): string {
   const sevSorted = (s: Record<string, number>) =>
     JSON.stringify(Object.fromEntries(Object.entries(s).sort()));
@@ -222,16 +258,8 @@ function diffFixture(
   }
   // Apply parity contract.
   if (expected.parity === 'byte-identical-to-hma') {
-    // Stricter: identical score + identical findings + identical severities.
-    if (opena2a.score !== hma.score) {
-      reasons.push(`score mismatch: opena2a=${opena2a.score} hma=${hma.score}`);
-    }
-    if (!findingsEqual(opena2a.findings, hma.findings)) {
-      reasons.push(`findings drift: count differs or IDs differ`);
-    }
-    if (!severitiesEqual(opena2a.severities, hma.severities)) {
-      reasons.push(`severities drift`);
-    }
+    const difference = firstByteDifference(opena2a.stdout, hma.stdout);
+    if (difference) reasons.push(`output bytes differ at ${difference}`);
   } else if (expected.parity === 'structurally-equivalent') {
     // Same score + same finding ID set + same severity histogram (timestamp /
     // fix-string differences are normalized out by ignoring those fields).
