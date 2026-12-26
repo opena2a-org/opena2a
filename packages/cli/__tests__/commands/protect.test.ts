@@ -202,6 +202,64 @@ describe('protect command', () => {
     expect(content).not.toContain(fakeKey);
   });
 
+  it('keeps the text around a credential in a JavaScript string', async () => {
+    const key = (letter: string): string => 'AIza' + letter.repeat(35);
+    const ref = 'process.env.GOOGLE_API_KEY';
+    // Each cell is a project of its own, so its first key is GOOGLE_API_KEY.
+    const afterProtect = async (name: string, source: string): Promise<string> => {
+      const dir = fs.mkdtempSync(path.join(tempDir, 'cell-'));
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"name": "test"}');
+      fs.writeFileSync(path.join(dir, name), source);
+      await protect({ targetDir: dir, ci: true, skipVerify: true });
+      return fs.readFileSync(path.join(dir, name), 'utf-8');
+    };
+
+    // Prefix: the text before the key stays, in a template literal.
+    expect(await afterProtect('prefix.ts', 'const auth = "Bearer ' + key('T') + '";\n'))
+      .toBe('const auth = `Bearer ${' + ref + '}`;\n');
+
+    // Suffix: the text after the key stays.
+    expect(await afterProtect('suffix.js', "const query = '" + key('U') + "&alt=json';\n"))
+      .toBe('const query = `${' + ref + '}&alt=json`;\n');
+
+    // Both sides, with quotes and `$` sequences that a careless replace would expand.
+    expect(await afterProtect('both.mjs', 'const note = "it\'s $& ' + key('V') + ' $\' $$ done";\n'))
+      .toBe('const note = `it\'s $& ${' + ref + '} $\' $$ done`;\n');
+
+    // The string that is only the key becomes the bare reference, as before.
+    expect(await afterProtect('plain.ts', 'const apiKey = "' + key('W') + '";\n'))
+      .toBe('const apiKey = ' + ref + ';\n');
+
+    // Two strings in one file, one plain and one with a prefix.
+    expect(await afterProtect(
+      'two.ts',
+      'const apiKey = "' + key('Y') + '";\nconst auth = "Bearer ' + key('Z') + '";\n',
+    )).toBe('const apiKey = ' + ref + ';\nconst auth = `Bearer ${' + ref + '_2}`;\n');
+
+    // The string that holds the key is the one rewritten, not a span that
+    // starts at the closing quote of a neighbour.
+    expect(await afterProtect(
+      'neighbours.ts',
+      'const a = "x"; const auth = \'Bearer ' + key('a') + '\'; const b = "y"; // don\'t\n',
+    )).toBe('const a = "x"; const auth = `Bearer ${' + ref + '}`; const b = "y"; // don\'t\n');
+
+    // Quotes in a comment, a regular expression and a template literal open
+    // no string: only the string that holds the key changes.
+    const lead = '// don\'t share\nconst clean = s.replace(/["\']/g, \'\');\nconst label = `key "x"`;\n';
+    expect(await afterProtect('lead.ts', lead + 'const auth = "Bearer ' + key('c') + '";\n'))
+      .toBe(lead + 'const auth = `Bearer ${' + ref + '}`;\n');
+
+    // Text that would mean something else in a template literal: file unchanged.
+    for (const [name, text] of [
+      ['backslash.ts', 'Bearer\\t'],
+      ['backtick.ts', 'see `docs` '],
+      ['placeholder.ts', '${user}: '],
+    ]) {
+      const source = 'const auth = "' + text + key('b') + '";\n';
+      expect(await afterProtect(name, source)).toBe(source);
+    }
+  });
+
   it('replaces credential with env var reference in .py file', async () => {
     const fakeKey = 'AIza' + 'E'.repeat(35);
     fs.writeFileSync(
