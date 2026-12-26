@@ -47,7 +47,7 @@ const {
 
 const { getShieldStatus } = await import('../../src/shield/status.js');
 
-const { collectSignals, identifySession } =
+const { collectSignals, identifySession, detectAgent } =
   await import('../../src/shield/session.js');
 
 // ---------------------------------------------------------------------------
@@ -522,12 +522,31 @@ describe('Shield E2E Integration', () => {
       expect(session!.agent).toBe('cursor');
     });
 
-    it('detects VS Code / Copilot session from VSCODE_PID env var', () => {
-      process.env['VSCODE_PID'] = '99999';
+    it('attributes a session with only VSCODE_PID to vscode, the editor, and to no assistant', () => {
+      // Signals given directly, so the test runner's own environment plays no part.
+      const signals = [
+        { type: 'env' as const, name: 'VSCODE_PID', value: '99999', confidence: 0.7 },
+        { type: 'pid' as const, name: 'PPID', value: '1', confidence: 0.4 },
+      ];
+      expect(detectAgent(signals)?.agent).toBe('vscode');
+    });
 
-      const session = identifySession();
-      expect(session).not.toBeNull();
-      expect(session!.agent).toBe('copilot');
+    it('attributes a VS Code session to an assistant only when a signal of that assistant is present', () => {
+      const vscode = { type: 'env' as const, name: 'VSCODE_PID', value: '99999', confidence: 0.7 };
+      const copilot = { type: 'env' as const, name: 'GITHUB_COPILOT', value: '1', confidence: 0.9 };
+      const cursor = { type: 'env' as const, name: 'CURSOR', value: '1', confidence: 0.9 };
+      expect(detectAgent([vscode, copilot])?.agent).toBe('copilot');
+      expect(detectAgent([vscode, cursor])?.agent).toBe('cursor');
+      expect(detectAgent([vscode])?.agent).toBe('vscode');
+    });
+
+    it('collects an assistant signal the table names and the collector did not name itself', () => {
+      process.env['GITHUB_COPILOT'] = '1';
+      try {
+        expect(collectSignals().find(sig => sig.name === 'GITHUB_COPILOT')?.value).toBe('1');
+      } finally {
+        delete process.env['GITHUB_COPILOT'];
+      }
     });
 
     it('returns null when no AI coding assistant is detected', () => {

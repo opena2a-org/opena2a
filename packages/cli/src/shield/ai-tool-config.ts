@@ -11,6 +11,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { instructionTargets } from '../util/assistants.js';
 
 const SHIELD_MARKER = '<!-- opena2a-shield:managed -->';
 
@@ -35,6 +36,15 @@ This project is protected by OpenA2A Shield.
 export interface AiToolConfigResult {
   toolsConfigured: string[];
   toolsSkipped: string[];
+  /** Names of the assistants looked for, so a run that found none can say which. */
+  lookedFor: string[];
+}
+
+/** The instruction file of one assistant of util/assistants.ts, in a project. */
+function instructionPath(targetDir: string, assistantId: string): string {
+  const target = instructionTargets().find(t => t.assistant.id === assistantId);
+  if (!target) throw new Error(`no instruction file is known for "${assistantId}"`);
+  return join(targetDir, target.file);
 }
 
 /**
@@ -42,8 +52,7 @@ export interface AiToolConfigResult {
  * Appends to CLAUDE.md if marker is not already present.
  */
 export function configureClaudeCodeForShield(targetDir: string): boolean {
-  const claudeMdPath = join(targetDir, 'CLAUDE.md');
-  return appendShieldSection(claudeMdPath);
+  return appendShieldSection(instructionPath(targetDir, 'claude-code'));
 }
 
 /**
@@ -51,8 +60,7 @@ export function configureClaudeCodeForShield(targetDir: string): boolean {
  * Appends to .cursorrules if marker is not already present.
  */
 export function configureCursorForShield(targetDir: string): boolean {
-  const cursorPath = join(targetDir, '.cursorrules');
-  return appendShieldSection(cursorPath);
+  return appendShieldSection(instructionPath(targetDir, 'cursor'));
 }
 
 /**
@@ -60,8 +68,7 @@ export function configureCursorForShield(targetDir: string): boolean {
  * Appends to .windsurfrules if marker is not already present.
  */
 export function configureWindsurfForShield(targetDir: string): boolean {
-  const windsurfPath = join(targetDir, '.windsurfrules');
-  return appendShieldSection(windsurfPath);
+  return appendShieldSection(instructionPath(targetDir, 'windsurf'));
 }
 
 /**
@@ -69,8 +76,7 @@ export function configureWindsurfForShield(targetDir: string): boolean {
  * Appends to .github/copilot-instructions.md if marker is not already present.
  */
 export function configureCopilotForShield(targetDir: string): boolean {
-  const copilotPath = join(targetDir, '.github', 'copilot-instructions.md');
-  return appendShieldSection(copilotPath);
+  return appendShieldSection(instructionPath(targetDir, 'copilot'));
 }
 
 /**
@@ -78,8 +84,7 @@ export function configureCopilotForShield(targetDir: string): boolean {
  * Appends to .clinerules if marker is not already present.
  */
 export function configureClineForShield(targetDir: string): boolean {
-  const clinePath = join(targetDir, '.clinerules');
-  return appendShieldSection(clinePath);
+  return appendShieldSection(instructionPath(targetDir, 'cline'));
 }
 
 /**
@@ -133,55 +138,29 @@ export function hasShieldMarker(filePath: string): boolean {
 }
 
 /**
- * Configure all detected AI tools with Shield context.
- * Only configures tools that have existing config files (except CLAUDE.md which is always created).
+ * Write the Shield section to the instruction file of each detected assistant.
+ *
+ * An assistant is detected when the environment scan named it
+ * (`detectedAssistants`) or when its instruction file is already in the
+ * project. No assistant is written to by default: a project where none is
+ * detected gets no file, and `lookedFor` names the assistants that were
+ * looked for. The assistants and their files come from util/assistants.ts.
  */
 export function configureAiTools(targetDir: string, detectedAssistants: string[]): AiToolConfigResult {
   const toolsConfigured: string[] = [];
   const toolsSkipped: string[] = [];
+  const targets = instructionTargets();
 
-  // Always configure Claude Code (it's the primary target)
-  if (configureClaudeCodeForShield(targetDir)) {
-    toolsConfigured.push('Claude Code (CLAUDE.md)');
-  } else {
-    toolsSkipped.push('Claude Code (already configured)');
-  }
+  for (const { assistant, file } of targets) {
+    const filePath = join(targetDir, file);
+    if (!detectedAssistants.includes(assistant.name) && !existsSync(filePath)) continue;
 
-  // Configure Cursor if detected or .cursorrules exists
-  if (detectedAssistants.includes('Cursor') || existsSync(join(targetDir, '.cursorrules'))) {
-    if (configureCursorForShield(targetDir)) {
-      toolsConfigured.push('Cursor (.cursorrules)');
+    if (appendShieldSection(filePath)) {
+      toolsConfigured.push(`${assistant.name} (${file})`);
     } else {
-      toolsSkipped.push('Cursor (already configured)');
+      toolsSkipped.push(`${assistant.name} (already configured)`);
     }
   }
 
-  // Configure Windsurf if detected or .windsurfrules exists
-  if (detectedAssistants.includes('Windsurf') || existsSync(join(targetDir, '.windsurfrules'))) {
-    if (configureWindsurfForShield(targetDir)) {
-      toolsConfigured.push('Windsurf (.windsurfrules)');
-    } else {
-      toolsSkipped.push('Windsurf (already configured)');
-    }
-  }
-
-  // Configure Copilot if .github/copilot-instructions.md exists
-  if (existsSync(join(targetDir, '.github', 'copilot-instructions.md'))) {
-    if (configureCopilotForShield(targetDir)) {
-      toolsConfigured.push('GitHub Copilot (.github/copilot-instructions.md)');
-    } else {
-      toolsSkipped.push('GitHub Copilot (already configured)');
-    }
-  }
-
-  // Configure Cline if detected or .clinerules exists
-  if (detectedAssistants.includes('Cline') || existsSync(join(targetDir, '.clinerules'))) {
-    if (configureClineForShield(targetDir)) {
-      toolsConfigured.push('Cline (.clinerules)');
-    } else {
-      toolsSkipped.push('Cline (already configured)');
-    }
-  }
-
-  return { toolsConfigured, toolsSkipped };
+  return { toolsConfigured, toolsSkipped, lookedFor: targets.map(t => t.assistant.name) };
 }

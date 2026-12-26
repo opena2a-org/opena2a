@@ -201,7 +201,7 @@ describe('shield init orchestration', () => {
       aiTools: true,
     });
 
-    // AI tool config should run (Claude Code always configured)
+    // AI tool config should run (the scan reports Claude Code)
     expect(result.aiToolsConfigured).toBe(true);
     const step = result.steps.find(s => s.name === 'AI tool config');
     expect(step?.status).toBe('done');
@@ -210,6 +210,39 @@ describe('shield init orchestration', () => {
     const claudeMd = path.join(tempDir, 'CLAUDE.md');
     expect(fs.existsSync(claudeMd)).toBe(true);
     expect(fs.readFileSync(claudeMd, 'utf-8')).toContain('<!-- opena2a-shield:managed -->');
+  });
+
+  it('creates no CLAUDE.md in a project that has only .cursorrules', async () => {
+    const { detectEnvironment } = await import('../../src/shield/detect.js');
+    const scan = vi.mocked(detectEnvironment)();
+    // What the scan reports for this project: Cursor, by its instruction file.
+    vi.mocked(detectEnvironment).mockReturnValueOnce({
+      ...scan,
+      assistants: [{ name: 'Cursor', detected: true, method: 'config', detail: 'Cursor config found: .cursorrules', configPaths: [] }],
+    });
+    fs.writeFileSync(path.join(tempDir, '.cursorrules'), 'existing rules\n');
+
+    const { result } = await shieldInit({ targetDir: tempDir, ci: false, format: 'json', aiTools: true });
+
+    expect(result.aiToolsConfigured).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, 'CLAUDE.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(tempDir, '.cursorrules'), 'utf-8')).toContain('<!-- opena2a-shield:managed -->');
+  });
+
+  it('writes no instruction file when no assistant is detected, and prints which it looked for', async () => {
+    const { detectEnvironment } = await import('../../src/shield/detect.js');
+    const scan = vi.mocked(detectEnvironment)();
+    vi.mocked(detectEnvironment).mockReturnValueOnce({ ...scan, assistants: [] });
+
+    const { result } = await shieldInit({ targetDir: tempDir, ci: false, format: 'text', aiTools: true });
+
+    const out = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join('');
+    expect(result.aiToolsConfigured).toBe(false);
+    expect(out).toContain('No AI assistant detected, so no instruction file was written');
+    expect(out).toContain('Looked for: Claude Code, Cursor, GitHub Copilot, Windsurf, Cline');
+    for (const file of ['CLAUDE.md', '.cursorrules', '.windsurfrules', '.clinerules', '.github']) {
+      expect(fs.existsSync(path.join(tempDir, file)), file).toBe(false);
+    }
   });
 
   it('returns exit code 1 when credentials are found', async () => {

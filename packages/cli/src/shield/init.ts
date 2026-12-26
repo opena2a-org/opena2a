@@ -421,7 +421,8 @@ export async function shieldInit(options: {
         process.stdout.write(dim(`  Skipped: ${aiToolResult.toolsSkipped.join(', ')}\n`));
       }
       if (aiToolResult.toolsConfigured.length === 0 && aiToolResult.toolsSkipped.length === 0) {
-        process.stdout.write(dim('  No AI tools detected\n'));
+        process.stdout.write(dim('  No AI assistant detected, so no instruction file was written\n'));
+        process.stdout.write(dim(`  Looked for: ${aiToolResult.lookedFor.join(', ')}\n`));
       }
     }
   } else if (!options.aiTools) {

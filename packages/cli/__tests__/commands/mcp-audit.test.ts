@@ -67,12 +67,16 @@ describe('mcp-audit', () => {
   let tempDir: string;
   let userHome: string;
   const previousOpena2aHome = process.env.OPENA2A_HOME;
+  const previousHome = process.env.HOME;
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-mcp-test-'));
     // Signing writes to the per-project user store; keep it out of the real one.
     userHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-mcp-home-'));
     process.env.OPENA2A_HOME = userHome;
+    // os.homedir() reads $HOME on POSIX: the audit reads home MCP configs, so
+    // point it at the empty temporary home, never the developer's own.
+    process.env.HOME = userHome;
     registryStub.checkTrust.mockReset();
     registryStub.checkTrust.mockRejectedValue(new Error('registry not stubbed for this test'));
   });
@@ -82,6 +86,8 @@ describe('mcp-audit', () => {
     fs.rmSync(userHome, { recursive: true, force: true });
     if (previousOpena2aHome === undefined) delete process.env.OPENA2A_HOME;
     else process.env.OPENA2A_HOME = previousOpena2aHome;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
   });
 
   describe('parseConfigFile', () => {
@@ -343,7 +349,7 @@ describe('mcp-audit', () => {
       const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
       const nextSteps = plain.slice(plain.indexOf('Next Steps'));
       expect(nextSteps).toContain('~/.cursor/mcp.json');
-      expect(nextSteps).toContain('~/.claude/mcp.json');
+      expect(nextSteps).not.toContain('~/.claude/mcp.json');
       for (const line of nextSteps.split('\n')) {
         expect(line.length, line).toBeLessThanOrEqual(80);
       }

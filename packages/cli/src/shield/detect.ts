@@ -23,6 +23,14 @@ import type {
 } from './types.js';
 
 import { detectProject } from '../util/detect.js';
+import {
+  ASSISTANTS,
+  envSignalPresent,
+  homeMcpConfigSites,
+  projectMcpConfigSites,
+  serverMapUnderKey,
+  type McpConfigRef,
+} from '../util/assistants.js';
 import { programOnPath, withAbsolutePathDirs, withEmptyWorkDir } from '../util/program-on-path.js';
 
 // ---------------------------------------------------------------------------
@@ -231,72 +239,34 @@ function detectKnownClis(): KnownCli[] {
 // AI assistant detection
 // ---------------------------------------------------------------------------
 
-interface AssistantSpec {
-  name: string;
-  envVars: string[];
-  configDirs: string[];
-  processEnv?: string;
-}
-
-const ASSISTANT_SPECS: AssistantSpec[] = [
-  {
-    name: 'Claude Code',
-    envVars: ['CLAUDE_CODE'],
-    configDirs: [join(homedir(), '.claude')],
-    processEnv: 'TERM_PROGRAM',
-  },
-  {
-    name: 'Cursor',
-    envVars: ['CURSOR'],
-    configDirs: [join(homedir(), '.cursor')],
-  },
-  {
-    name: 'GitHub Copilot',
-    envVars: ['GITHUB_COPILOT'],
-    configDirs: [join(homedir(), '.config', 'github-copilot')],
-  },
-  {
-    name: 'Windsurf',
-    envVars: [],
-    configDirs: [join(homedir(), '.windsurf')],
-  },
-  {
-    name: 'Aider',
-    envVars: ['AIDER'],
-    configDirs: [],
-  },
-];
-
+/**
+ * Assistants `shield` looks for, from util/assistants.ts: every record that
+ * is an assistant (an editor that only hosts assistants is not one). An
+ * assistant is found by an environment signal, by a directory it keeps in the
+ * home directory, or by an instruction or settings file in the project.
+ */
 function detectAssistants(targetDir: string): DetectedAssistant[] {
   const results: DetectedAssistant[] = [];
 
-  for (const spec of ASSISTANT_SPECS) {
+  for (const spec of ASSISTANTS) {
+    if (spec.kind !== 'assistant') continue;
     let detected = false;
     let method: DetectedAssistant['method'] = 'config';
     let detail = '';
     const configPaths: string[] = [];
 
-    // Check process-level env (TERM_PROGRAM for Claude Code)
-    if (spec.name === 'Claude Code' && process.env['TERM_PROGRAM'] === 'claude') {
+    // A signal with a value names the program the terminal runs in
+    // (TERM_PROGRAM=claude); one without is a variable that is set.
+    for (const signal of [...spec.envSignals.filter(s => s.value !== undefined), ...spec.envSignals.filter(s => s.value === undefined)]) {
+      if (!envSignalPresent(signal)) continue;
       detected = true;
-      method = 'process';
-      detail = 'TERM_PROGRAM=claude';
+      method = signal.value !== undefined ? 'process' : 'env';
+      detail = signal.value !== undefined ? `${signal.name}=${signal.value}` : `${signal.name} is set`;
+      break;
     }
 
-    // Check env vars
-    if (!detected) {
-      for (const envVar of spec.envVars) {
-        if (process.env[envVar]) {
-          detected = true;
-          method = 'env';
-          detail = `${envVar} is set`;
-          break;
-        }
-      }
-    }
-
-    // Check config directories
-    for (const dir of spec.configDirs) {
+    // Check config directories in the home directory
+    for (const dir of spec.homeDirs.map(d => join(homedir(), d))) {
       if (existsSync(dir)) {
         if (!detected) {
           detected = true;
@@ -307,19 +277,16 @@ function detectAssistants(targetDir: string): DetectedAssistant[] {
       }
     }
 
-    // Aider: also check for .aider* files in the target directory
-    if (spec.name === 'Aider') {
-      const aiderConfFiles = ['.aider.conf.yml', '.aider.model.settings.yml', '.aider.input.history'];
-      for (const f of aiderConfFiles) {
-        const p = join(targetDir, f);
-        if (existsSync(p)) {
-          if (!detected) {
-            detected = true;
-            method = 'config';
-            detail = `Aider config found: ${f}`;
-          }
-          configPaths.push(p);
+    // Check the assistant's instruction and settings files in the target directory
+    for (const f of [...spec.instructionFiles, ...spec.settingsFiles]) {
+      const p = join(targetDir, f);
+      if (existsSync(p)) {
+        if (!detected) {
+          detected = true;
+          method = 'config';
+          detail = `${spec.name} config found: ${f}`;
         }
+        configPaths.push(p);
       }
     }
 
@@ -335,15 +302,11 @@ function detectAssistants(targetDir: string): DetectedAssistant[] {
 // MCP server detection
 // ---------------------------------------------------------------------------
 
-/** Paths (relative to project and home) that may contain mcpServers config. */
-function mcpConfigPaths(targetDir: string): { label: string; path: string }[] {
+/** Every project and home MCP config in util/assistants.ts, each with the key its servers are under. */
+function mcpConfigPaths(targetDir: string): { label: string; path: string; ref: McpConfigRef }[] {
   return [
-    { label: 'mcp.json', path: join(targetDir, 'mcp.json') },
-    { label: '.mcp.json', path: join(targetDir, '.mcp.json') },
-    { label: '.mcp/config.json', path: join(targetDir, '.mcp', 'config.json') },
-    { label: '.claude/settings.json', path: join(targetDir, '.claude', 'settings.json') },
-    { label: '.cursor/mcp.json', path: join(targetDir, '.cursor', 'mcp.json') },
-    { label: '~/.claude/settings.json', path: join(homedir(), '.claude', 'settings.json') },
+    ...projectMcpConfigSites().map(ref => ({ label: ref.path, path: join(targetDir, ref.path), ref })),
+    ...homeMcpConfigSites().map(ref => ({ label: `~/${ref.path}`, path: join(homedir(), ref.path), ref })),
   ];
 }
 
@@ -364,12 +327,13 @@ function detectMcpServers(targetDir: string): DetectedMcpServer[] {
   const results: DetectedMcpServer[] = [];
   const seen = new Set<string>();
 
-  for (const { label, path: cfgPath } of mcpConfigPaths(targetDir)) {
+  for (const { label, path: cfgPath, ref } of mcpConfigPaths(targetDir)) {
     const data = readJson(cfgPath);
     if (!data) continue;
 
-    const servers = data['mcpServers'] as Record<string, unknown> | undefined;
-    if (!servers || typeof servers !== 'object') continue;
+    // The config's own key (`servers` in .vscode/mcp.json, `mcpServers` elsewhere).
+    const servers = serverMapUnderKey(data, ref);
+    if (!servers) continue;
 
     for (const [name, raw] of Object.entries(servers)) {
       // Deduplicate by server name per source file
