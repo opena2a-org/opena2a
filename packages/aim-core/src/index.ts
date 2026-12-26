@@ -8,6 +8,8 @@ export type {
   AuditEvent,
   AuditEventInput,
   AuditReadOptions,
+  AuditVerifyFailure,
+  AuditVerifyResult,
   CapabilityPolicy,
   CapabilityRule,
   TrustScore,
@@ -18,7 +20,7 @@ export type {
 // Re-export module functions for advanced usage
 export { sign, verify } from './crypto';
 export { createIdentity, loadIdentity, getOrCreateIdentity, hasIdentity } from './identity';
-export { logEvent, readAuditLog, hasAuditLog } from './audit';
+export { logEvent, readAuditLog, hasAuditLog, verifyAuditLog } from './audit';
 export { loadPolicy, savePolicy, checkCapability, hasPolicy } from './policy';
 export { calculateTrust } from './trust';
 
@@ -55,6 +57,7 @@ import type {
   AuditEvent,
   AuditEventInput,
   AuditReadOptions,
+  AuditVerifyResult,
   CapabilityPolicy,
   TrustScore,
   TrustHints,
@@ -174,7 +177,11 @@ export class AIMCore {
     this.cachedPolicy = p;
   }
 
-  /** Log an audit event to the local JSON-lines file and route to reporter */
+  /**
+   * Log an audit event to the local JSON-lines file and route to reporter.
+   * The local line is chained to the one before it (`seq`, `prevHash`) and
+   * signed with the agent key (`sig`) once the agent has one.
+   */
   logEvent(event: AuditEventInput & { outcome?: 'allowed' | 'denied' | 'error' }): AuditEvent {
     // Accept 'outcome' as alias for 'result'
     if (!event.result && event.outcome) {
@@ -190,7 +197,9 @@ export class AIMCore {
     if (this.aggregator) {
       this.aggregator.add(event);
     } else if (this.reporter) {
-      this.reporter.enqueue(logged);
+      // The chain fields describe the local file; the reporter gets the event without them
+      const { seq: _seq, prevHash: _prevHash, sig: _sig, ...reported } = logged;
+      this.reporter.enqueue(reported);
     }
 
     return logged;
@@ -199,6 +208,15 @@ export class AIMCore {
   /** Read audit events from local log */
   readAuditLog(options?: AuditReadOptions): AuditEvent[] {
     return audit.readAuditLog(this.dataDir, options);
+  }
+
+  /**
+   * Check the chain and signatures of the local audit log. Returns the first
+   * line that fails, and counts the lines written before the chain began and
+   * the chained lines written before the agent had a key.
+   */
+  verifyAuditLog(): AuditVerifyResult {
+    return audit.verifyAuditLog(this.dataDir);
   }
 
   /** Calculate the agent's trust score based on current state */
