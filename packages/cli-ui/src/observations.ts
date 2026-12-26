@@ -198,6 +198,12 @@ export interface VerdictFinding {
   checkId?: string;
   file?: string;
   line?: number;
+  /** The action that remediates this finding, as one sentence the Verdict can
+   *  close with ("Run `npm install pkg@1.3.0` to upgrade."). Set it when the
+   *  finding's fix is not `secure --fix` — a matched advisory is fixed by an
+   *  upgrade, which no scanner fix performs. When the lead finding of a
+   *  medium/low verdict carries one, it replaces the `secure --fix` guidance. */
+  remediation?: string;
 }
 
 /**
@@ -314,9 +320,13 @@ export function buildVerdict(
   }
   // medium or low only
   const leadText = lead ? formatLead(lead) : `${total} finding${total > 1 ? 's' : ''}`;
+  // `secure --fix` runs the scanner's own fixes. A lead finding that names its
+  // own remediation (an advisory's upgrade) is not one of them, so the Verdict
+  // closes with that action instead of a command that leaves it in place.
+  const ownRemediation = lead?.remediation?.trim();
   const guidance = remote
     ? 'These are in the package\'s own code — review them before depending on it.'
-    : 'Run `secure --fix` to auto-remediate where possible.';
+    : ownRemediation || 'Run `secure --fix` to auto-remediate where possible.';
   return {
     status: 'needs-fix',
     message: `Usable with caveats. ${leadText}${extraSuffix}. ${guidance}`,
