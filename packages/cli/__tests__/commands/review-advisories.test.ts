@@ -313,6 +313,55 @@ describe('advisory findings, scope and reasons in review and init (#464)', () =>
     expect(overviewVerdict(report)).toBe('Not ready to ship: 1 high finding.');
   });
 
+  // Regression (#555): a matched advisory rated below high, or not rated,
+  // led a Verdict that closed with "Run `secure --fix` to auto-remediate
+  // where possible." That command runs another scanner's fixes; the finding's
+  // own fix in the same run is the upgrade.
+  const FIXED_IN_1_3_0 = [{
+    package: { name: 'vulnerable-package', ecosystem: 'npm' },
+    ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.3.0' }] }],
+  }];
+  const verdictLineOf = (stdout: string) => stdout.split('\n').find(l => /^\s*Verdict\s/.test(l)) ?? '';
+
+  it.each([
+    ['LOW', [{ type: 'ADVISORY', score: 'LOW' }]],
+    ['MODERATE', [{ type: 'ADVISORY', score: 'MODERATE' }]],
+    ['MEDIUM', [{ type: 'ADVISORY', score: 'MEDIUM' }]],
+    ['no', undefined],
+  ])('the Verdict names the upgrade for a leading advisory of %s severity', async (label, severity) => {
+    if (label === 'LOW') {
+      // A low advisory leads only where nothing ranks above it: the missing
+      // .gitignore is a medium finding and the missing lock file a confirmed
+      // low one, so this directory has both files.
+      fs.writeFileSync(path.join(tempDir, '.gitignore'), 'node_modules\n.env\n');
+      fs.writeFileSync(path.join(tempDir, 'package-lock.json'), JSON.stringify({
+        name: 'revfix', version: '1.0.0', lockfileVersion: 3, requires: true,
+        packages: { '': { name: 'revfix', version: '1.0.0', dependencies: { 'vulnerable-package': '1.0.0' } } },
+      }));
+    }
+    mockFetch.mockResolvedValue(listResponse([{ ...ADVISORY, severity, affected: FIXED_IN_1_3_0 }]));
+
+    const { report, stdout } = await runReview();
+    const verdictLine = verdictLineOf(stdout);
+
+    expect(advisoryFinding(report).fix.command).toBe('npm install vulnerable-package@1.3.0');
+    expect(verdictLine).toContain('Usable with caveats. vulnerable-package: Advisory in vulnerable-package');
+    expect(verdictLine).toContain('Run `npm install vulnerable-package@1.3.0` to upgrade.');
+    expect(verdictLine).not.toContain('secure --fix');
+  });
+
+  it('the Verdict gives the upgrade advice for a leading advisory that names no fixed version', async () => {
+    mockFetch.mockResolvedValue(listResponse([{ ...ADVISORY, severity: [{ type: 'ADVISORY', score: 'MODERATE' }] }]));
+
+    const { report, stdout } = await runReview();
+    const verdictLine = verdictLineOf(stdout);
+
+    expect(advisoryFinding(report).fix).toBeNull();
+    expect(verdictLine).toContain('Usable with caveats. vulnerable-package: Advisory in vulnerable-package');
+    expect(verdictLine).toContain('Upgrade vulnerable-package to a version OA2A-2026-0001 does not affect.');
+    expect(verdictLine).not.toContain('secure --fix');
+  });
+
   it('a matched advisory that names a fixed version gets the install and verify commands', async () => {
     mockFetch.mockResolvedValue(listResponse([{
       ...ADVISORY,
