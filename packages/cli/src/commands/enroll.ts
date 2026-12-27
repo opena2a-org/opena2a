@@ -29,6 +29,7 @@ import {
   type ResolvedPolicy,
 } from '../policy/enrollment.js';
 import { describeScanScope } from '../policy/scan-scope.js';
+import type { ProjectConfig } from '@opena2a/shared';
 
 /** With --ci, a policy-reading command exits with this when the machine cannot run under its organization's policy. */
 export const POLICY_EXIT_CODE = 7;
@@ -287,4 +288,42 @@ export async function governPolicy(options: AnnounceOptions): Promise<GovernedRu
   const scope = describeScanScope(policy.policy);
   if (scope) print(scope);
   return { code: 0, resolved: policy };
+}
+
+/** What a command that reads scan policy is called with, as far as its policy goes. */
+export interface PolicyRunOptions {
+  /**
+   * The policy the caller already resolved for this run with governPolicy()
+   * (null: the machine is not enrolled). Undefined: nobody resolved it.
+   */
+  policy?: ProjectConfig | null;
+  /** The directory the command scans. */
+  targetDir?: string;
+  ci?: boolean;
+  format?: string;
+}
+
+/**
+ * The first step of every command that reads scan policy: init, review and
+ * protect each call it before anything else, so no route to them runs
+ * without it. The routes are the subcommand typed in full (index.ts, whose
+ * pre-action step resolves the policy and hands it over), and guided mode
+ * and a natural-language match (index.ts to dispatchCommand in router.ts,
+ * which hand over nothing).
+ *
+ * Handed a policy, it returns that policy: its source line is already
+ * printed. Handed none, it resolves the policy here with governPolicy(),
+ * which prints the source line, tells a suspended or removed machine so, and
+ * returns POLICY_EXIT_CODE under --ci when the machine cannot run under its
+ * organization's policy. A code other than 0 is the command's exit status:
+ * it stops before it reads a file.
+ */
+export async function policyForRun(options: PolicyRunOptions): Promise<{ code: number; policy: ProjectConfig | null }> {
+  if (options.policy !== undefined) return { code: 0, policy: options.policy };
+  const { code, resolved } = await governPolicy({
+    directory: options.targetDir,
+    ci: options.ci === true,
+    json: options.format === 'json',
+  });
+  return { code, policy: resolved?.policy ?? null };
 }

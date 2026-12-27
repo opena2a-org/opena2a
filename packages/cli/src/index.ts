@@ -58,6 +58,9 @@ const NON_TRACKED_COMMANDS = new Set<string>(['telemetry', 'help', 'enroll', 'un
 const POLICY_COMMANDS = new Set<string>(['init', 'review', 'protect']);
 // The policy that pre-action step resolved for this run; each of those
 // commands is handed it and applies it. Null on a machine that is not enrolled.
+// Guided mode and a natural-language match start a command through
+// dispatchCommand, with no pre-action step: the command is handed no policy
+// and resolves it itself, as its first step (policyForRun in commands/enroll.ts).
 let governingPolicy: ProjectConfig | null = null;
 // Per-invocation start times keyed by subcommand name (preAction → postAction).
 const telemetryStartedAt = new Map<string, number>();

@@ -152,8 +152,10 @@ export interface ProtectOptions {
    * The scan policy that governs this run: set on a machine enrolled with an
    * organization's AIM server (policy/enrollment.ts says which source it is
    * from). Its `scan.include` and `scan.exclude` limit the files the
-   * credential checks read, and so the files protect changes. Absent on a
-   * machine that is not enrolled.
+   * credential checks read, and so the files protect changes. Null on a
+   * machine that is not enrolled. A caller that has not resolved it leaves it
+   * undefined, and the command resolves it as its first step (policyForRun
+   * in ./enroll.ts).
    */
   policy?: ProjectConfig | null;
 }
@@ -184,6 +186,7 @@ import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
 import type { ProjectConfig } from '@opena2a/shared';
 import { scanScope, type InScanScope } from '../policy/scan-scope.js';
+import { policyForRun } from './enroll.js';
 import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatusError, DEFAULT_SOCKET_PATH } from '../aap/index.js';
 
 /**
@@ -262,6 +265,14 @@ function reportedLivenessResults(
  * Main protect command. Scans for credentials, migrates to vault, verifies clean.
  */
 export async function protect(options: ProtectOptions): Promise<number> {
+  // First, on every route here: the policy that governs this run (see
+  // policyForRun). A caller that resolved it hands it over; otherwise it is
+  // resolved now, its source is printed, and a machine that may not run
+  // under --ci stops with that exit status.
+  const governed = await policyForRun(options);
+  if (governed.code !== 0) return governed.code;
+  const policy = governed.policy;
+
   const startTime = Date.now();
   const targetDir = path.resolve(options.targetDir);
 
@@ -285,7 +296,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   // On an enrolled machine the governing policy says which files are read:
   // a file it leaves out is not opened, not reported and not changed.
-  const inScope = scanScope(options.policy, targetDir);
+  const inScope = scanScope(policy, targetDir);
   let matches = await scanForCredentials(targetDir, inScope);
 
   // Also scan MCP config files (skipped by walkFiles due to dot-file/JSON filtering)

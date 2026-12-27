@@ -46,7 +46,7 @@ One rule, in this order. The first that applies governs the run:
 
 A server policy replaces the repository file whole. The two are not merged.
 
-On an enrolled machine, `opena2a init`, `opena2a review` and `opena2a protect` resolve the policy by this rule before they do anything else, and their first output line names the source and its hash:
+On an enrolled machine, `opena2a init`, `opena2a review` and `opena2a protect` resolve the policy by this rule as their first step, before they read a file, and the first line they print names the source and its hash:
 
 ```
 Policy: server https://aim.example.com, version 7, sha256:<64 hex characters>
@@ -64,6 +64,8 @@ Policy: last policy fetched from https://aim.example.com, read 2 hours ago (2026
 
 With `--json` these lines go to standard error, so standard output stays one JSON document. On a machine that is not enrolled the commands print no policy line and make no request to an AIM server.
 
+This does not depend on how the command is started. `init` and `protect` can also be started from guided mode (`opena2a` with no argument) or from a phrase the CLI matches to one of them (`opena2a "migrate my credentials"`). There the policy lines come after what guided mode or the match printed and before the command reads a file, the run is held to the same policy, and a suspended or removed machine is told so in the same words. `review` is started as a subcommand only.
+
 An enrolled machine does not fall back to the repository file or the defaults without saying so. When the server gives no usable answer and no policy was fetched earlier, the output names the repository file (or none) as the source, adds `This run is not governed by the organization's policy.`, and with `--ci` the command stops with exit status 7 before it runs.
 
 ### An enrolment file that cannot be read
@@ -74,7 +76,7 @@ A machine whose `enrollment.json` is there and cannot be used (no permission to 
 
 ### What the policy governs
 
-On an enrolled machine, `init`, `review` and `protect` are handed the policy the first line names, whichever source it came from, and apply its `scan` block to their credential checks:
+On an enrolled machine, `init`, `review` and `protect` run under the policy the first line names, whichever source it came from and however the command was started, and apply its `scan` block to their credential checks:
 
 - `scan.include` lists paths relative to the scanned directory. A file is read when it lies under one of them; `./`, the default, is the whole directory.
 - `scan.exclude` lists what is left out. An entry with one segment, such as `vendor`, leaves out every file or folder of that name at any depth. An entry with more, such as `packages/legacy`, leaves out that path under the scanned directory.
