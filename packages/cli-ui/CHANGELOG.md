@@ -10,6 +10,19 @@
   `N shared scans (unverified), includes your scan of <date>`. Without the
   field, or with a time that is older, in the future or not a time, the row
   is as it was. The renderer reads no file and sends nothing.
+- `contributionConsentLines` and `contributionConsentText` return the text
+  that asks whether scan results may be shared with the OpenA2A Registry:
+  each field that is sent, built from one phrase per key
+  (`CONTRIBUTION_KEY_PHRASES` for the contribution format,
+  `PUBLISHED_SCAN_KEY_PHRASES` for a published scan), the command that
+  publishes a scan (`PUBLISHING_COMMANDS`), the commands that scan a
+  directory and add one event to a batch (`DIRECTORY_SCAN_COMMANDS`), what
+  is not sent, the token, the tools the choice covers
+  (`CONTRIBUTION_TOOLS`), what comes back and how to turn sharing on and
+  off. They throw when a key they are given
+  has no phrase. `contributionChoiceLine` and `describeContributionChoice`
+  give the help footer line for the saved choice. Both texts are built
+  here, and opena2a-cli prints them from its next change.
 - `escapePathForDisplay`, `escapeForDisplay`, `hasDisplayHazard`,
   `escapeJsonDisplayHazards`, `quotePathForDisplay` and
   `excerptLinesForDisplay` render a name taken from a scanned tree on one
