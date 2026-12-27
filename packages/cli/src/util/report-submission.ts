@@ -21,6 +21,7 @@
 import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
 import { getVersion } from './version.js';
+import { recordSharedScan, recordLookups } from '@opena2a/shared';
 import type { ScanSubmission } from '@opena2a/registry-client' with { 'resolution-mode': 'import' };
 
 // --- Types ---
@@ -246,6 +247,12 @@ export async function submitScanReport(
 
     try {
       const result = await client.publishScan(submission, signer);
+      // The client checks only that the answer is a JSON object, so an answer
+      // that did not throw is not yet an accepted share: the share is noted
+      // only when the answer says `accepted: true`.
+      if (result.accepted === true) {
+        recordAcceptedShare(submission, `${registryUrl}/api/v1/trust/publish`);
+      }
 
       if (verbose && result.publishId) {
         process.stderr.write(dim(`Published to registry (${result.publishId.slice(0, 8)})\n`));
@@ -271,6 +278,47 @@ export async function submitScanReport(
 async function loadShared(): Promise<any> {
   const shared = await import('@opena2a/shared') as any;
   return 'default' in shared ? shared.default : shared;
+}
+
+// --- Local record of what was shared ---
+
+/**
+ * Note a share the Registry accepted in the history file on this machine
+ * (`~/.opena2a/history.json`): the time, the package name, the package
+ * version, the tool and the URL that accepted it. The record is read by
+ * `opena2a config contribute` and is not sent anywhere; nothing is printed
+ * here. A record that cannot be written does not change the outcome of the
+ * share, and an installed shared package without the function keeps none.
+ */
+function recordAcceptedShare(submission: ScanSubmission, endpoint: string): void {
+  try {
+    if (typeof recordSharedScan !== 'function') return;
+    recordSharedScan({
+      timestamp: submission.scanTimestamp,
+      packageName: submission.name,
+      packageVersion: submission.version,
+      tool: submission.tool,
+      endpoint,
+    });
+  } catch {
+    // The share was accepted whether or not it could be noted here.
+  }
+}
+
+/**
+ * Count Registry lookups in the same file: `answered` lookups the Registry
+ * answered, `withSharedScans` of which counted at least one shared scan.
+ * Two totals are kept, not the names looked up, and they are not sent
+ * anywhere.
+ */
+export function recordRegistryLookups(answered: number, withSharedScans: number): void {
+  if (answered <= 0) return;
+  try {
+    if (typeof recordLookups !== 'function') return;
+    recordLookups(answered, withSharedScans);
+  } catch {
+    // A count that cannot be written is not a reason to fail the lookup.
+  }
 }
 
 export async function isContributeEnabled(): Promise<boolean> {
@@ -418,6 +466,7 @@ async function submitLegacyScanReport(
     });
 
     if (response.ok) {
+      recordAcceptedShare(submission, url);
       if (verbose) {
         process.stderr.write(dim('Scan report shared with OpenA2A community (legacy).\n'));
       }

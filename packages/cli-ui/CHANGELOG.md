@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- `renderCheckBlock` takes `yourScanAt`: the time of the reader's own most
+  recent share of the looked-up package, as the caller read it from the
+  history file on the reader's machine. When the Scans row is shown and the
+  time lies within the 90 days the count covers, the row reads
+  `N shared scans (unverified), includes your scan of <date>`. Without the
+  field, or with a time that is older, in the future or not a time, the row
+  is as it was. The renderer reads no file and sends nothing.
 - `escapePathForDisplay`, `escapeForDisplay`, `hasDisplayHazard`,
   `escapeJsonDisplayHazards`, `quotePathForDisplay` and
   `excerptLinesForDisplay` render a name taken from a scanned tree on one

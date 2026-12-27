@@ -65,6 +65,10 @@ appendScanEntry({
 | `loadScanHistory()` | Load local scan history |
 | `appendScanEntry(entry)` | Add a scan result to history |
 | `getLastScan()` | Get the most recent scan entry |
+| `recordSharedScan(share)` | Add one accepted share to the history file: time, package name, package version, tool, endpoint |
+| `recordLookups(answered, withSharedScans)` | Add to the two lookup totals in the history file |
+| `getLastSharedScan(packageName)` | The most recent listed share of a package, or `null` |
+| `getSharingSummary()` | Shares and lookups counted in the history file |
 | `getRecentScans()` | Get recent scan entries |
 
 ## Part of OpenA2A

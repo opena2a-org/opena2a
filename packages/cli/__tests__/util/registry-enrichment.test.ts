@@ -4,7 +4,10 @@
  * and no ecosystem, so a PyPI package and an npm package of one name are told
  * apart only by the request the answer came back on.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const registry = vi.hoisted(() => ({
   batchQuery: vi.fn(),
@@ -31,8 +34,22 @@ function answerAll(scoreOf: (query: Query) => number) {
 }
 
 describe('enrichFromRegistry', () => {
+  // A lookup is counted in ~/.opena2a/history.json; the count of these
+  // lookups goes to a directory of their own.
+  let home: string;
+  let savedHome: string | undefined;
+
   beforeEach(() => {
     registry.batchQuery.mockReset();
+    savedHome = process.env.HOME;
+    home = mkdtempSync(join(tmpdir(), 'opena2a-enrichment-'));
+    process.env.HOME = home;
+  });
+
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    rmSync(home, { recursive: true, force: true });
   });
 
   it('asks for npm packages by name and type in one request, and files each answer under name:type', async () => {
