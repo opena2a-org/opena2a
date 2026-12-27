@@ -105,8 +105,8 @@ function paragraphBeside(line: number, direction: -1 | 1): string {
 }
 
 const COMMANDS = bashCommands();
-/** The first command of the page: line 7 of the 0.10.13 README. */
-const FIRST = COMMANDS[0];
+/** The first command of the page that starts the CLI: line 7 of the 0.10.13 README. */
+const FIRST = COMMANDS.filter((c) => LAUNCHERS.some((l) => c.text.startsWith(`${l} `)))[0];
 /** The natural-language example: line 39 of the 0.10.13 README. */
 const NATURAL = COMMANDS.filter((c) => /natural language/i.test(c.comment));
 

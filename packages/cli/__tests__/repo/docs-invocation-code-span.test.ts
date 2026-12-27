@@ -421,9 +421,13 @@ const DISCRIMINATION: ReadonlyArray<{
  * Not recomputed when docs/release-readiness.md was added to the walked set: it carries no
  * invocation, so the 60 lines are the ones hashed before. Its two fence pairs are the four
  * lines the fence total grew by.
+ *
+ * Recomputed again when packages/cli/README.md gained `mkdir -p my-agent` above its first
+ * command, so that the command runs from an empty directory: its one occurrence moved from
+ * line 7 to 8 with its text unchanged, and no other file changed.
  */
 const OCCURRENCE_LINES_SHA256 =
-  'c692d441ef557ccdba8583eef85fe97361d4e6155f62430ff38b3621bbc3161a';
+  '95d7c01f52741c4260f7f7c0f882a5019d6f7d4598b5bdd7c079baa5c2e6b3c0';
 
 function occurrenceLinesDigest(sources: readonly Source[]): string {
   const rows: string[] = [];
