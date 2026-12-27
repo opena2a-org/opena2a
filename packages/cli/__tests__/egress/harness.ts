@@ -262,9 +262,29 @@ export async function createHarness(options: { contribute: boolean }): Promise<H
 
 // --- What the tests read from a recording ---
 
-/** The hosts the preload refused: every one that is not loopback. */
+/**
+ * The hosts the preload refused, every one that is not loopback, each as
+ * `<kind> <host>:<port>` (a name lookup has no port: `lookup <host>`).
+ */
 export function outsideHosts(lines: EgressLine[]): string[] {
-  return [...new Set(lines.filter((line) => !line.allowed).map((line) => `${line.kind} ${line.host}`))];
+  return [...new Set(lines.filter((line) => !line.allowed).map((line) => `${line.kind} ${line.host}${line.port === null ? '' : `:${line.port}`}`))];
+}
+
+/**
+ * What `review` asks registry.npmjs.org today, as `outsideHosts` writes it.
+ * `review` starts `npx hackmyagent --version` in the project, and where
+ * hackmyagent is installed neither in the project nor globally, npx asks the
+ * npm registry for it over HTTPS. The preload refuses the request.
+ */
+export const NPM_REGISTRY_REQUEST_OF_REVIEW: readonly string[] = ['connect registry.npmjs.org:443', 'lookup registry.npmjs.org'];
+
+/**
+ * Take the entries listed as known to fail out of what a check found. What
+ * is left fails the test that reads it. An entry is known only when it is in
+ * the list as written, so the list covers nothing beside itself.
+ */
+export function notKnown(found: string[], known: readonly string[]): string[] {
+  return found.filter((entry) => !known.includes(entry));
 }
 
 /** Every string a request carries: its URL (as sent and decoded), each header value, and each string in its body. */

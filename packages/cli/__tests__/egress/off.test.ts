@@ -7,7 +7,10 @@
 // each one that is not loopback (see harness.ts and preload.cjs).
 //
 // Asserted, command by command:
-//   - the preload's file names no host that is not loopback;
+//   - the preload's file names no host that is not loopback. `review` asks
+//     registry.npmjs.org today: that one request is written down as known
+//     (NPM_REGISTRY_REQUEST_OF_REVIEW), with an assertion marked expected to
+//     fail, and any other outside host fails, from `review` too;
 //   - no recorded request has a body;
 //   - the only requests are the advisory read, GET /api/v1/trust/advisories
 //     with the query keys `since` and `limit` (src/util/advisories.ts), and
@@ -22,7 +25,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import {
   CLI_PATH,
+  NPM_REGISTRY_REQUEST_OF_REVIEW,
   createHarness,
+  notKnown,
   outsideHosts,
   plantedValuesSent,
   routeOf,
@@ -54,6 +59,51 @@ const ADVISORY_ROUTE = 'GET /api/v1/trust/advisories';
 const ADVISORY_QUERY_KEYS = ['since', 'limit'];
 const TRUST_QUERY_ROUTE = 'GET /api/v1/trust/query';
 const TRUST_QUERY_KEYS = ['name', 'type', 'includeProfile', 'includeDeps'];
+
+// The outside hosts a command asks today, entry by entry as `outsideHosts`
+// writes them. A command with no entry has none; an outside host that is not
+// in the command's list as written fails.
+const KNOWN_OUTSIDE_HOSTS: Record<string, readonly string[]> = {
+  review: NPM_REGISTRY_REQUEST_OF_REVIEW,
+};
+
+/** The outside hosts of a command's run that are not written down as known for that command. */
+function outsideHostsNotKnown(name: string, lines: EgressLine[]): string[] {
+  return notKnown(outsideHosts(lines), Object.hasOwn(KNOWN_OUTSIDE_HOSTS, name) ? KNOWN_OUTSIDE_HOSTS[name] : []);
+}
+
+// The check itself, on made-up preload lines: each case is a fault the tests
+// of the built CLI below must not let through.
+describe('which outside hosts count as known, on made-up preload lines', () => {
+  const refused = (kind: string, host: string, port: number | null): EgressLine => ({ kind, host, port, allowed: false, pid: 1 });
+  const npmRegistry = refused('connect', 'registry.npmjs.org', 443);
+
+  it('review, the npm registry request alone: nothing else is found', () => {
+    expect(outsideHostsNotKnown('review', [npmRegistry, refused('lookup', 'registry.npmjs.org', null)])).toEqual([]);
+  });
+
+  it('review, another outside host beside the npm registry request: found', () => {
+    const lines = [npmRegistry, refused('connect', 'other.example', 443), refused('lookup', 'other.example', null)];
+    expect(outsideHostsNotKnown('review', lines)).toEqual(['connect other.example:443', 'lookup other.example']);
+  });
+
+  it('review, the npm registry on another port or by datagram: found', () => {
+    const lines = [npmRegistry, refused('connect', 'registry.npmjs.org', 80), refused('datagram', 'registry.npmjs.org', 443)];
+    expect(outsideHostsNotKnown('review', lines)).toEqual(['connect registry.npmjs.org:80', 'datagram registry.npmjs.org:443']);
+  });
+
+  it('a host whose name only holds the npm registry name: found', () => {
+    expect(outsideHostsNotKnown('review', [refused('connect', 'registry.npmjs.org.other.example', 443)])).toEqual(['connect registry.npmjs.org.other.example:443']);
+  });
+
+  it.each(['init', 'detect', 'protect', 'mcp audit --ci', 'mcp audit'])('%s, the npm registry request: found, since only review has it written down', (name) => {
+    expect(outsideHostsNotKnown(name, [npmRegistry])).toEqual(['connect registry.npmjs.org:443']);
+  });
+
+  it('a loopback connection: not an outside host', () => {
+    expect(outsideHostsNotKnown('init', [{ kind: 'connect', host: '127.0.0.1', port: 8080, allowed: true, pid: 1 }])).toEqual([]);
+  });
+});
 
 describe('the built CLI with usage events off and no sharing flag', () => {
   let harness: Harness;
@@ -103,17 +153,13 @@ describe('the built CLI with usage events off and no sharing flag', () => {
     expect(off.init.requests.map(routeOf)).toContain(ADVISORY_ROUTE);
   });
 
-  describe('the preload file names no host that is not loopback', () => {
-    const assertNoOutsideHost = (name: string): void => {
-      expect(outsideHosts(off[name].egress)).toEqual([]);
-      expect(outsideHosts(advisoriesOff[name].egress)).toEqual([]);
-    };
-    it('init', () => assertNoOutsideHost('init'));
-    it.fails('review', () => assertNoOutsideHost('review')); // expected to fail today: review starts `npx hackmyagent --version` in the project, and where hackmyagent is installed neither in the project nor globally, npx asks registry.npmjs.org for it
-    it('detect', () => assertNoOutsideHost('detect'));
-    it('protect', () => assertNoOutsideHost('protect'));
-    it('mcp audit --ci', () => assertNoOutsideHost('mcp audit --ci'));
+  it.each(names)('%s: the preload file names no host that is not loopback, but for the hosts written down as known', (name) => {
+    expect(outsideHostsNotKnown(name, off[name].egress)).toEqual([]);
+    expect(outsideHostsNotKnown(name, advisoriesOff[name].egress)).toEqual([]);
   });
+
+  it.fails('review: the preload file names no host that is not loopback', () => expect(outsideHosts(off.review.egress)).toEqual([])); // expected to fail today: review starts `npx hackmyagent --version` in the project, and where hackmyagent is installed neither in the project nor globally, npx asks registry.npmjs.org for it
+  it.fails('review with OPENA2A_ADVISORIES=off: the preload file names no host that is not loopback', () => expect(outsideHosts(advisoriesOff.review.egress)).toEqual([])); // expected to fail today: the same request of npx to registry.npmjs.org, which the advisory setting does not change
 
   it.each(names)('%s: no recorded request has a body', (name) => {
     expect(off[name].requests.filter((request) => request.body !== '').map(routeOf)).toEqual([]);
@@ -147,7 +193,7 @@ describe('the built CLI with usage events off and no sharing flag', () => {
     });
 
     it('the preload file names no host that is not loopback', () => {
-      expect(outsideHosts(mcpAudit.egress)).toEqual([]);
+      expect(outsideHostsNotKnown('mcp audit', mcpAudit.egress)).toEqual([]);
     });
 
     it('its only requests are GET /api/v1/trust/query, with query keys among name, type, includeProfile and includeDeps, and no body', () => {
