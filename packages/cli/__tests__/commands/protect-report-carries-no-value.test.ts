@@ -21,7 +21,9 @@ import { protect, leftInSource, type MigrationResult, type ProtectOptions } from
  * directory, so it runs in a throwaway HOME with `security` and `secret-tool`
  * stubs that exit 1 first on PATH (the same sandbox as protect.test.ts). No
  * test reaches the developer's keychain, vault or shell profile, and the
- * liveness check's `fetch` is a stub.
+ * liveness check's `fetch` is a stub. protect runs that check only with
+ * --check-liveness, so the cells that read what it reports pass
+ * `checkLiveness: true`.
  *
  * A store that fails used to send the value to a second place: protect
  * appended `export NAME="<value>"` to ~/.zshrc or ~/.bashrc, replaced the
@@ -98,7 +100,7 @@ afterAll(() => {
 // Made-up values, assembled here so that no token-shaped literal is in this
 // file. The first has the shape of a provider API key (CRED-001); the second
 // has the shape of a key the liveness check sends to a provider (DRIFT-001),
-// so the report also carries a `livenessResults` entry for it.
+// so a run with `checkLiveness` also carries a `livenessResults` entry for it.
 const KEY_BODY = 'Zq7mW2'.repeat(8);
 const KEY_VALUE = 'sk-ant-' + 'api03-' + KEY_BODY;
 const DRIFT_BODY = 'Hd4Xy'.repeat(7);
@@ -218,7 +220,7 @@ describe('protect writes no credential value to a stream or a report', () => {
 
     it(`${name}, as JSON: the report names each credential and holds neither value`, async () => {
       const before = readTree(projectDir);
-      const { code, stdout, stderr, html } = await run({ dryRun, ci, format: 'json' });
+      const { code, stdout, stderr, html } = await run({ dryRun, ci, format: 'json', checkLiveness: true });
 
       expect(code).toBe(0);
       expectNoSecret(stdout, 'stdout');
@@ -262,7 +264,8 @@ describe('protect writes no credential value to a stream or a report', () => {
 
     it(`${name}, as text: no stream and no written file holds either value`, async () => {
       const before = readTree(projectDir);
-      const { code, stdout, stderr, html } = await run({ dryRun, ci, format: 'text' });
+      // With the check on, so that the lines it prints are compared as well.
+      const { code, stdout, stderr, html } = await run({ dryRun, ci, format: 'text', checkLiveness: true });
 
       expect(code).toBe(0);
       expectNoSecret(stdout, 'stdout');
@@ -290,7 +293,7 @@ describe('protect writes no credential value to a stream or a report', () => {
     });
 
     for (const dryRun of [true, false]) {
-      const { stdout, stderr } = await run({ dryRun, ci: true, format: 'json' });
+      const { stdout, stderr } = await run({ dryRun, ci: true, format: 'json', checkLiveness: true });
       expectNoSecret(stdout, 'stdout');
       expectNoSecret(stderr, 'stderr');
       const report = JSON.parse(stdout);
@@ -324,7 +327,7 @@ describe('protect writes no credential value to a stream or a report', () => {
     const mcpLine = mcpConfig.split('\n').findIndex((line) => line.includes(mcpValue)) + 1;
     fs.writeFileSync(path.join(projectDir, '.mcp.json'), mcpConfig);
 
-    const { stdout, stderr } = await run({ dryRun: true, ci: true, format: 'json' });
+    const { stdout, stderr } = await run({ dryRun: true, ci: true, format: 'json', checkLiveness: true });
     expectNoSecret(stdout, 'stdout');
     expectNoSecret(stderr, 'stderr');
     expect(stdout.includes(mcpValue) || stdout.includes(mcpBody)).toBe(false);

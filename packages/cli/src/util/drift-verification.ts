@@ -5,7 +5,12 @@
  * this module performs an actual API call to verify whether the credential has
  * drifted capabilities (e.g., Gemini access on a Maps key).
  *
- * Liveness checks are opt-in, non-blocking, and timeout after 5 seconds.
+ * Liveness checks are opt-in, non-blocking, and timeout after 5 seconds:
+ * `opena2a protect` runs them only with --check-liveness. A check sends the
+ * found Google API key in the URL of a GET to generativelanguage.googleapis.com,
+ * and for an AWS key pair a request to sts.amazonaws.com signed with the found
+ * secret; when that one is accepted, a second, signed the same way, goes to
+ * bedrock.us-east-1.amazonaws.com.
  */
 
 import * as crypto from 'crypto';

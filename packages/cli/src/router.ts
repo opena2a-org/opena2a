@@ -111,6 +111,10 @@ export async function dispatchCommand(
       ci: args.includes('--ci') || (globalOptions.ci ?? false),
       format: (globalOptions.format as 'text' | 'json') ?? 'text',
       skipVerify: args.includes('--skip-verify'),
+      // The check sends a found key to its issuer, so it runs only when asked
+      // for. --skip-liveness is accepted, as in `opena2a protect --help`.
+      checkLiveness: args.includes('--check-liveness'),
+      skipLiveness: args.includes('--skip-liveness'),
       grant: grantIdx >= 0 ? args[grantIdx + 1] : undefined,
       atxPath: atxIdx >= 0 ? args[atxIdx + 1] : undefined,
       brokerSocket: brokerSocketIdx >= 0 ? args[brokerSocketIdx + 1] : undefined,
