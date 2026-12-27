@@ -1,0 +1,953 @@
+{
+  "//": "The facts of the cryptography inventory that the source does not state. Read by scripts/generate-cbom.mjs. `uses` is keyed by file, then by `<enclosing function>/<function called>`; a record covers every such call in that function. `protects` says what the result is for; `trustedFor` is one of: a request, a run, a session, until rewritten, a release, years. `namedIn` says where the algorithm is named; `kept: false` says nothing the call makes is read back later; `unknown` says why neither can be told here; none of the three means the data depends on the algorithm and does not name it. `replacement` is one sentence. `libraries` says what a locked version offers, and `read` names the files of that version and the text in them that shows it; a test reads them.",
+  "longest": [
+    {
+      "file": "packages/aim-core/src/identity.ts",
+      "use": "createIdentity/sign.keyPair",
+      "why": "the identity key of an agent has no expiry, and every signature the agent gave out, and its vault, depend on it."
+    },
+    {
+      "file": "packages/aim-core/src/vault/crypto.ts",
+      "use": "deriveVaultKey/box.before",
+      "why": "the key of every credential in the identity vault, which also guards each copy of the vault file for as long as a credential in it is in use."
+    },
+    {
+      "file": "packages/cli/src/shield/events.ts",
+      "use": "sha256/createHash",
+      "why": "the hash chain links every event of the security event log, which is kept as the record of what happened."
+    }
+  ],
+  "libraries": {
+    "tweetnacl@1.0.3": {
+      "offers": "none: its files name no post-quantum or hybrid algorithm",
+      "read": {
+        "nacl-fast.js": {
+          "has": [
+            "nacl.sign.detached",
+            "nacl.secretbox"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/post-quantum@0.2.1": {
+      "offers": "ML-DSA, ML-KEM and SLH-DSA; no hybrid function",
+      "read": {
+        "ml-dsa.js": {
+          "has": [
+            "ml_dsa65"
+          ]
+        },
+        "ml-kem.js": {
+          "has": [
+            "ml_kem768"
+          ]
+        },
+        "slh-dsa.js": {
+          "has": [
+            "slh_dsa_sha2_128f"
+          ]
+        },
+        "package.json": {
+          "has": [
+            "./ml-dsa"
+          ],
+          "lacks": [
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/post-quantum@0.6.1": {
+      "offers": "ML-DSA, ML-KEM, SLH-DSA and Falcon; hybrid ML-KEM with X25519 or a NIST curve",
+      "read": {
+        "ml-dsa.js": {
+          "has": [
+            "ml_dsa65"
+          ]
+        },
+        "ml-kem.js": {
+          "has": [
+            "ml_kem768"
+          ]
+        },
+        "slh-dsa.js": {
+          "has": [
+            "slh_dsa_sha2_128f"
+          ]
+        },
+        "falcon.js": {
+          "has": [
+            "falcon512"
+          ]
+        },
+        "hybrid.js": {
+          "has": [
+            "export const ml_kem768_x25519",
+            "export const ml_kem768_p256",
+            "export const ml_kem1024_p384"
+          ]
+        }
+      }
+    },
+    "@noble/ed25519@2.3.0": {
+      "offers": "none: its files name no post-quantum or hybrid algorithm",
+      "read": {
+        "index.js": {
+          "has": [
+            "getPublicKey"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/ciphers@2.2.0": {
+      "offers": "none: its files name no post-quantum or hybrid algorithm",
+      "read": {
+        "package.json": {
+          "has": [
+            "./chacha.js"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        },
+        "chacha.js": {
+          "has": [
+            "chacha20poly1305"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/hashes@1.6.0": {
+      "offers": "none: its files name no post-quantum or hybrid algorithm",
+      "read": {
+        "package.json": {
+          "has": [
+            "./sha2"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/hashes@2.2.0": {
+      "offers": "none: its files name no post-quantum or hybrid algorithm",
+      "read": {
+        "package.json": {
+          "has": [
+            "./sha2.js"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "@noble/curves@2.2.0": {
+      "offers": "none: it exports no post-quantum or hybrid algorithm",
+      "read": {
+        "package.json": {
+          "has": [
+            "./ed25519.js"
+          ],
+          "lacks": [
+            "ml_dsa",
+            "ml-dsa",
+            "mldsa",
+            "ml_kem",
+            "ml-kem",
+            "mlkem",
+            "slh_dsa",
+            "slh-dsa",
+            "dilithium",
+            "kyber",
+            "hybrid"
+          ]
+        }
+      }
+    },
+    "jose@6.2.2": {
+      "offers": "ML-DSA signatures, where the Web Crypto object of the runtime has them; no hybrid function",
+      "read": {
+        "dist/webapi/lib/signing.js": {
+          "has": [
+            "'ML-DSA-65'"
+          ],
+          "lacks": [
+            "hybrid"
+          ]
+        }
+      }
+    }
+  },
+  "uses": {
+    ".github/workflows/ci.yml": {
+      "MANIFEST.sha256 integrity/sha256sum": {
+        "protects": "the conformance vectors the ATX verifier is tested with",
+        "trustedFor": "a run",
+        "namedIn": "the name of the `MANIFEST.sha256` file",
+        "replacement": "The vectors repository publishes a manifest under another name and the step reads that one."
+      }
+    },
+    ".github/workflows/release.yml": {
+      "Generate release manifest/shasum": {
+        "protects": "the digests of the files of a released opena2a-cli",
+        "trustedFor": "a release",
+        "namedIn": "the `algorithm` member of the manifest",
+        "replacement": "The step writes another digest and names it in `algorithm`, together with the two scripts that write and read the manifest."
+      },
+      "Pack every workspace the publish job will sign/sha256sum": {
+        "protects": "the tarballs of a release between the job that packs them and the jobs that check and publish them",
+        "trustedFor": "a run",
+        "namedIn": "the `sha256` member of an entry of `pack-manifest.json`, and the `manifest_sha256` output",
+        "replacement": "The job that packs and the jobs that check change together, since the digests last for one workflow run."
+      },
+      "Verify transport integrity (does not attest content)/sha256sum": {
+        "protects": "the tarballs of a release between the job that packs them and the jobs that check and publish them",
+        "trustedFor": "a run",
+        "namedIn": "the `sha256` member of an entry of `pack-manifest.json`, and the `manifest_sha256` output",
+        "replacement": "The job that packs and the jobs that check change together, since the digests last for one workflow run."
+      },
+      "Publish packages (idempotent — skips versions already on npm)/npm publish --provenance": {
+        "protects": "the statement of which workflow and commit a published package was built from",
+        "trustedFor": "years",
+        "unknown": "npm and Sigstore write the signature, and its format is not in this repository",
+        "replacement": "npm and Sigstore choose the algorithm, so it changes with the version of npm the step runs and not with this code."
+      }
+    },
+    "packages/aim-core/src/audit.ts": {
+      "logEvent/randomBytes": {
+        "protects": "the name of a rotated log file, so two rotations do not share one",
+        "trustedFor": "a run"
+      }
+    },
+    "packages/aim-core/src/crypto.ts": {
+      "sign/sign.detached": {
+        "protects": "data an agent signs with its identity key",
+        "trustedFor": "years",
+        "why": "a signature is 64 bare bytes, and the identity file and the output of `identity sign` name no algorithm",
+        "replacement": "Cannot be replaced without breaking old records: a member that names the algorithm has to be added beside the signature and the public key first."
+      },
+      "verify/sign.detached.verify": {
+        "protects": "data an agent signed with its identity key",
+        "trustedFor": "years",
+        "why": "a signature is 64 bare bytes, and the identity file and the output of `identity sign` name no algorithm",
+        "replacement": "Cannot be replaced without breaking old records: a member that names the algorithm has to be added beside the signature and the public key first."
+      }
+    },
+    "packages/aim-core/src/dlp/masking.ts": {
+      "maskHash/createHash": {
+        "protects": "a sensitive value in a text, replaced by a short digest of it",
+        "trustedFor": "years",
+        "why": "the `[HASH:<id>:<digest>]` tag does not name the algorithm",
+        "replacement": "Cannot be replaced without breaking old records: a value masked before and after the change would carry two different digests."
+      }
+    },
+    "packages/aim-core/src/identity.ts": {
+      "createIdentity/sign.keyPair": {
+        "protects": "the identity key of an agent, which its signatures and its vault depend on",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      }
+    },
+    "packages/aim-core/src/reporter.ts": {
+      "AIMServerReporter.postBatch/https.request": {
+        "protects": "audit events on their way to an AIM server",
+        "trustedFor": "a request",
+        "kept": false,
+        "why": "the two ends agree on the version and suite for each connection, and nothing of it is stored",
+        "replacement": "Node.js chooses the version, key exchange and suite, so a later Node.js or an option of this call changes them."
+      }
+    },
+    "packages/aim-core/src/vault/audit.ts": {
+      "logVaultEvent/randomBytes": {
+        "protects": "the name of a rotated log file, so two rotations do not share one",
+        "trustedFor": "a run"
+      }
+    },
+    "packages/aim-core/src/vault/crypto.ts": {
+      "ll/lowlevel": {
+        "protects": "the public half of an identity key, converted to agree a key with it",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "no code of this repository calls the exported function that converts it, so nothing stored depends on it",
+        "replacement": "The exported function converts for another algorithm at once."
+      },
+      "ed25519SecretKeyToX25519/hash": {
+        "protects": "the key every credential of the identity vault is encrypted with, at the step that converts the identity key",
+        "trustedFor": "years",
+        "why": "the vault file names the cipher of a credential and not how its key was made; its `formatVersion` of 1 is read by no code",
+        "family": "key derivation",
+        "replacement": "Cannot be replaced without breaking old records: a second `formatVersion` that names the derivation has to be read before a vault can be written with it."
+      },
+      "deriveVaultKey/box.before": {
+        "protects": "the key every credential of the identity vault is encrypted with",
+        "trustedFor": "years",
+        "why": "the vault file names the cipher of a credential and not how its key was made; its `formatVersion` of 1 is read by no code",
+        "replacement": "Cannot be replaced without breaking old records: a second `formatVersion` that names the derivation has to be read before a vault can be written with it."
+      },
+      "generateEphemeralKeypair/box.keyPair": {
+        "protects": "the key every credential of the identity vault is encrypted with, as the second half of the agreement",
+        "trustedFor": "years",
+        "why": "the vault file names the cipher of a credential and not how its key was made; its `formatVersion` of 1 is read by no code",
+        "replacement": "Cannot be replaced without breaking old records: a second `formatVersion` that names the derivation has to be read before a vault can be written with it."
+      },
+      "encrypt/randomBytes": {
+        "protects": "the nonce of a credential in the identity vault",
+        "trustedFor": "years"
+      },
+      "encrypt/secretbox": {
+        "protects": "a credential in the identity vault",
+        "trustedFor": "years",
+        "namedIn": "the `algorithm` member of the stored credential (`xsalsa20-poly1305`)",
+        "replacement": "New credentials are written with another name in `algorithm`, and the reader, which does not look at that member today, picks the cipher from it."
+      },
+      "decrypt/secretbox.open": {
+        "protects": "a credential in the identity vault",
+        "trustedFor": "years",
+        "namedIn": "the `algorithm` member of the stored credential (`xsalsa20-poly1305`)",
+        "replacement": "New credentials are written with another name in `algorithm`, and the reader, which does not look at that member today, picks the cipher from it."
+      }
+    },
+    "packages/aim-core/src/vault/resolution.ts": {
+      "createResolutionRequest/randomBytes": {
+        "protects": "the nonce of a request for a credential",
+        "trustedFor": "a request"
+      },
+      "createResolutionRequest/sign.detached": {
+        "protects": "a request for a credential of the identity vault",
+        "trustedFor": "a request",
+        "kept": false,
+        "why": "a request is refused 30 seconds after it was made, and none is stored",
+        "replacement": "The function that makes the request and the one that checks it change together."
+      },
+      "resolveWithPolicy/sign.detached.verify": {
+        "protects": "a request for a credential of the identity vault",
+        "trustedFor": "a request",
+        "kept": false,
+        "why": "a request is refused 30 seconds after it was made, and none is stored",
+        "replacement": "The function that makes the request and the one that checks it change together."
+      }
+    },
+    "packages/atx-verify/src/atx.ts": {
+      "LocalAtxVerifier.verify/verify": {
+        "protects": "the credential of an agent (ATX), which is accepted only with this signature",
+        "trustedFor": "years",
+        "namedIn": "the `algorithm` member of each signature of the credential",
+        "keyAlgorithm": "Ed25519",
+        "replacement": "A credential can carry a further signature under another `algorithm`, and the verifier needs a branch and a trust anchor for that name."
+      },
+      "LocalAtxVerifier.verify/ml_dsa65.verify": {
+        "protects": "the credential of an agent (ATX) that also declares an ML-DSA-65 signature",
+        "trustedFor": "years",
+        "namedIn": "the `algorithm` member of each signature of the credential; it never counts alone, since an Ed25519 signature over the same bytes is required too",
+        "kind": "hybrid",
+        "replacement": "Another parameter set is a new name in `algorithm`, with a branch and a trust anchor for it in the verifier."
+      },
+      "ed25519FromRawHex/createPublicKey": {
+        "protects": "the public key of an issuer the verifier trusts",
+        "trustedFor": "years",
+        "namedIn": "the `algorithm` member of the trust anchor",
+        "keyAlgorithm": "Ed25519",
+        "replacement": "A trust anchor with another `algorithm` is read by a function for that key type."
+      }
+    },
+    "packages/cli/src/commands/claim.ts": {
+      "generateKeypair/generateKeyPairSync": {
+        "protects": "the key a publisher claims an agent in the Registry with",
+        "trustedFor": "years",
+        "namedIn": "the PEM form of both key files, which names the key type",
+        "replacement": "A new claim is made with another key type, once the Registry accepts it."
+      }
+    },
+    "packages/cli/src/commands/demo.ts": {
+      "generateDemoId/randomBytes": {
+        "protects": "the made-up agent ID of one demo run",
+        "trustedFor": "a run"
+      },
+      "generateKeyPair/randomBytes": {
+        "protects": "the made-up key shown in one demo run",
+        "trustedFor": "a run"
+      },
+      "generateKeyPair/createHash": {
+        "protects": "the made-up key shown in one demo run",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the demo makes it in a temporary directory, and nothing outside reads it",
+        "replacement": "The demo calls another algorithm at once."
+      },
+      "runAimDemo/createHash": {
+        "protects": "the sample files of one demo run",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the demo makes it in a temporary directory, and nothing outside reads it",
+        "replacement": "The demo calls another algorithm at once."
+      },
+      "runDvaaDemo/createHash": {
+        "protects": "the sample files of one demo run",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the demo makes it in a temporary directory, and nothing outside reads it",
+        "replacement": "The demo calls another algorithm at once."
+      }
+    },
+    "packages/cli/src/commands/guard-policy.ts": {
+      "checkPolicyCompliance/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/commands/guard-signing.ts": {
+      "pinFiles/createHash": {
+        "protects": "the record of what a skill or heartbeat file held when it was pinned",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of `pinned_hash` in the pin block",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "verifyFiles/createHash": {
+        "protects": "the record of what a skill or heartbeat file held when it was pinned",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of `pinned_hash` in the pin block",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/commands/guard-snapshots.ts": {
+      "guardResign/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/commands/guard.ts": {
+      "guardSign/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "handleFileChange/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "guardDiff/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "verifyConfigIntegrity/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "checkSignatures/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "signConfigFilesSilent/createHash": {
+        "protects": "the record of what a configuration file held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/commands/harden-skill.ts": {
+      "hardenSingleFile/createHash": {
+        "protects": "the digest of a hardened skill file shown to the user",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the digest is printed and not stored",
+        "replacement": "The command prints another digest at once."
+      },
+      "generateHardenedContent/createHash": {
+        "protects": "the record of what a skill file held when it was hardened",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256-` prefix of the `integrity` line",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/commands/identity.ts": {
+      "handleList/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleCreate/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleServerCreate/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleTrust/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleLog/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleConnect/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleSign/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleAttach/getIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "handleSign/sign": {
+        "protects": "data a user signs with `identity sign`",
+        "trustedFor": "years",
+        "why": "a signature is 64 bare bytes, and the identity file and the output of `identity sign` name no algorithm",
+        "replacement": "Cannot be replaced without breaking old records: a member that names the algorithm has to be added beside the signature and the public key first."
+      },
+      "handleVerify/verify": {
+        "protects": "data a user checks with `identity verify`",
+        "trustedFor": "years",
+        "why": "a signature is 64 bare bytes, and the identity file and the output of `identity sign` name no algorithm",
+        "replacement": "Cannot be replaced without breaking old records: a member that names the algorithm has to be added beside the signature and the public key first."
+      }
+    },
+    "packages/cli/src/commands/mcp-audit.ts": {
+      "computeConfigHash/createHash": {
+        "protects": "the record of what the entry of an MCP server held when it was signed",
+        "trustedFor": "until rewritten",
+        "why": "the `configHash` member is the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: every server has to be signed again, or `configHash` has to name its digest first."
+      },
+      "handleSign/generateKeyPairSync": {
+        "protects": "the identity key of an MCP server",
+        "trustedFor": "until rewritten",
+        "namedIn": "the SPKI form of the public key in the identity file, which names the key type",
+        "replacement": "A server is signed again with another key type, and the verifier reads the type from the stored public key."
+      },
+      "handleSign/sign": {
+        "protects": "the entry of an MCP server at the time it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the SPKI form of the public key in the identity file, which names the key type",
+        "keyAlgorithm": "Ed25519",
+        "replacement": "A server is signed again with another key type, and the verifier reads the type from the stored public key."
+      },
+      "handleSign/createHash": {
+        "protects": "the fingerprint of the key of an MCP server, shown to the user",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the fingerprint is made again each time it is printed, and is not stored",
+        "replacement": "The command prints another fingerprint at once."
+      },
+      "handleVerify/createPublicKey": {
+        "protects": "the public key of an MCP server",
+        "trustedFor": "until rewritten",
+        "namedIn": "the SPKI form of the public key in the identity file, which names the key type",
+        "keyAlgorithm": "Ed25519",
+        "replacement": "A server is signed again with another key type, and the verifier reads the type from the stored public key."
+      },
+      "handleVerify/verify": {
+        "protects": "the entry of an MCP server at the time it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the SPKI form of the public key in the identity file, which names the key type",
+        "keyAlgorithm": "Ed25519",
+        "replacement": "A server is signed again with another key type, and the verifier reads the type from the stored public key."
+      },
+      "handleVerify/createHash": {
+        "protects": "the fingerprint of the key of an MCP server, shown to the user",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the fingerprint is made again each time it is printed, and is not stored",
+        "replacement": "The command prints another fingerprint at once."
+      }
+    },
+    "packages/cli/src/commands/review-findings.ts": {
+      "fingerprintOf/createHash": {
+        "protects": "the identity of a finding, so two reports of one tree can be compared",
+        "trustedFor": "until rewritten",
+        "why": "the `fingerprint` member is the start of the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: a report written before the change would share no finding with one written after it."
+      }
+    },
+    "packages/cli/src/commands/verify.ts": {
+      "computeSha256/createHash": {
+        "protects": "the installed file of a package, compared with the record of the Registry",
+        "trustedFor": "a release",
+        "why": "the `hash` parameter of the Registry query is the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the Registry has to accept a parameter that names the digest first."
+      }
+    },
+    "packages/cli/src/shield/events.ts": {
+      "uuidv7/randomBytes": {
+        "protects": "the ID of a security event",
+        "trustedFor": "years"
+      },
+      "GENESIS_HASH/createHash": {
+        "protects": "the start of the hash chain of the security event log",
+        "trustedFor": "years",
+        "why": "an event holds `prevHash` and `eventHash` as bare digests; its `version` of 1 is not read when the chain is checked",
+        "replacement": "Cannot be replaced without breaking old records: the check of the chain has to pick the digest from the `version` of each event first."
+      },
+      "sha256/createHash": {
+        "protects": "the security event log: each event holds the hash of the one before it",
+        "trustedFor": "years",
+        "why": "an event holds `prevHash` and `eventHash` as bare digests; its `version` of 1 is not read when the chain is checked",
+        "replacement": "Cannot be replaced without breaking old records: the check of the chain has to pick the digest from the `version` of each event first."
+      },
+      "sha256File/createHash": {
+        "protects": "a security event log that was set aside, recorded in the first event of the next one",
+        "trustedFor": "years",
+        "namedIn": "the `archivedSha256` member of the event",
+        "replacement": "Another digest is written under a member with its own name."
+      }
+    },
+    "packages/cli/src/shield/init.ts": {
+      "shieldInit/getOrCreateIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      },
+      "shieldInit/createIdentity": {
+        "protects": "the identity key of the agent, made on first use",
+        "trustedFor": "years",
+        "why": "the identity file holds bare key bytes, and the agent ID is made from the public key",
+        "replacement": "Cannot be replaced without breaking old records: the agent ID is made from the public key, so a new key type gives an agent a new ID."
+      }
+    },
+    "packages/cli/src/shield/integrity.ts": {
+      "computeFileHash/createHash": {
+        "protects": "the record of which security policy the user accepted",
+        "trustedFor": "until rewritten",
+        "why": "the `hash` member of `policy-hash.json` is the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the policy has to be accepted again, or `policy-hash.json` has to name its digest first."
+      },
+      "recordPolicyContent/createHash": {
+        "protects": "the record of which security policy the user accepted",
+        "trustedFor": "until rewritten",
+        "why": "the `hash` member of `policy-hash.json` is the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the policy has to be accepted again, or `policy-hash.json` has to name its digest first."
+      },
+      "runIntegrityChecks/createHash": {
+        "protects": "the digest of the results of one integrity check",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "no code compares the `chainHash` of a report with another",
+        "replacement": "The check reports another digest at once."
+      }
+    },
+    "packages/cli/src/shield/llm.ts": {
+      "cacheKey/createHash": {
+        "protects": "the name of a cached analysis",
+        "trustedFor": "a session",
+        "kept": false,
+        "why": "an analysis that is not found under its name is made again",
+        "replacement": "Another digest gives new names, and a cached analysis under an old name is made again."
+      }
+    },
+    "packages/cli/src/shield/policy-diff.ts": {
+      "sha256/createHash": {
+        "protects": "the record of which security policy the user accepted",
+        "trustedFor": "until rewritten",
+        "why": "the `hash` member of `policy-hash.json` is the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the policy has to be accepted again, or `policy-hash.json` has to name its digest first."
+      }
+    },
+    "packages/cli/src/shield/session.ts": {
+      "computeSessionId/createHash": {
+        "protects": "the ID of a coding session",
+        "trustedFor": "a session",
+        "kept": false,
+        "why": "events carry the ID, and no code makes it again to check one",
+        "replacement": "New sessions get IDs made with another digest."
+      }
+    },
+    "packages/cli/src/shield/signing.ts": {
+      "signArtifact/createHash": {
+        "protects": "the record of what a file of Shield held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "verifyArtifact/createHash": {
+        "protects": "the record of what a file of Shield held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      },
+      "resignArtifact/createHash": {
+        "protects": "the record of what a file of Shield held when it was signed",
+        "trustedFor": "until rewritten",
+        "namedIn": "the `sha256:` prefix of the stored value",
+        "replacement": "New values are written with another prefix, and the comparison picks the digest from the prefix of the stored value."
+      }
+    },
+    "packages/cli/src/util/contributor-token.ts": {
+      "tokenFromSalt/createHash": {
+        "protects": "the pseudonym a machine contributes scans under, in place of its host and user name",
+        "trustedFor": "years",
+        "why": "the token is a bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the same machine would contribute under a second token."
+      },
+      "ensureContributorSalt/randomBytes": {
+        "protects": "the salt of the contributor token",
+        "trustedFor": "years"
+      }
+    },
+    "packages/cli/src/util/drift-verification.ts": {
+      "hmacSha256/createHmac": {
+        "protects": "the signing key derived for an AWS request",
+        "trustedFor": "a request",
+        "namedIn": "the `AWS4-HMAC-SHA256` name in the Authorization header of the request",
+        "replacement": "AWS sets the algorithm of a request, so it changes when AWS accepts another name in that header."
+      },
+      "sha256Hex/createHash": {
+        "protects": "the body and canonical form of a signed AWS request",
+        "trustedFor": "a request",
+        "namedIn": "the `AWS4-HMAC-SHA256` name in the Authorization header of the request",
+        "replacement": "AWS sets the algorithm of a request, so it changes when AWS accepts another name in that header."
+      },
+      "signAwsRequest/createHmac": {
+        "protects": "the signature of an AWS request",
+        "trustedFor": "a request",
+        "namedIn": "the `AWS4-HMAC-SHA256` name in the Authorization header of the request",
+        "replacement": "AWS sets the algorithm of a request, so it changes when AWS accepts another name in that header."
+      },
+      "callBedrockListModels/createHmac": {
+        "protects": "the signature of an AWS request",
+        "trustedFor": "a request",
+        "namedIn": "the `AWS4-HMAC-SHA256` name in the Authorization header of the request",
+        "replacement": "AWS sets the algorithm of a request, so it changes when AWS accepts another name in that header."
+      }
+    },
+    "packages/cli/src/util/env-proxy.ts": {
+      "connectToProxy/tls.connect": {
+        "protects": "the connection to a proxy, and the proxy credentials sent on it",
+        "trustedFor": "a request",
+        "kept": false,
+        "why": "the two ends agree on the version and suite for each connection, and nothing of it is stored",
+        "replacement": "Node.js chooses the version, key exchange and suite, so a later Node.js or an option of this call changes them."
+      },
+      "fetchThroughProxy/tls.connect": {
+        "protects": "a request to a server, inside the tunnel of a proxy",
+        "trustedFor": "a request",
+        "kept": false,
+        "why": "the two ends agree on the version and suite for each connection, and nothing of it is stored",
+        "replacement": "Node.js chooses the version, key exchange and suite, so a later Node.js or an option of this call changes them."
+      }
+    },
+    "packages/cli/src/util/mcp-identity-store.ts": {
+      "projectStoreDir/createHash": {
+        "protects": "the name of the directory that holds the private files of a project",
+        "trustedFor": "years",
+        "why": "the name of the directory is the start of the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the store of a project would be looked for under a second name, so the old one has to be moved or read as well."
+      }
+    },
+    "packages/cli/src/util/rollback-scope.ts": {
+      "sha256/createHash": {
+        "protects": "the record of what a fix wrote, so a rollback does not undo a later edit",
+        "trustedFor": "until rewritten",
+        "why": "the `opena2aPostFix` member holds bare digests",
+        "replacement": "Cannot be replaced without breaking old records: the `opena2aPostFix` member of a backup has to name its digest first."
+      },
+      "scopeBackupToFix/randomBytes": {
+        "protects": "the name of a temporary file, so two writers do not share one",
+        "trustedFor": "a run"
+      }
+    },
+    "packages/cli/src/util/soul-line.ts": {
+      "soulLineDigest/createHash": {
+        "protects": "the set of lines `harden-soul` writes, held as digests",
+        "trustedFor": "a release",
+        "kept": false,
+        "why": "the set of digests and the code that compares them ship in one release",
+        "replacement": "The generated set is written again with another digest in the same release as the code that reads it."
+      }
+    },
+    "packages/contribute/src/contributor.ts": {
+      "tokenFromSalt/createHash": {
+        "protects": "the pseudonym a machine contributes scans under, in place of its host and user name",
+        "trustedFor": "years",
+        "why": "the token is a bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the same machine would contribute under a second token."
+      },
+      "getContributorToken/randomBytes": {
+        "protects": "the salt of the contributor token",
+        "trustedFor": "years"
+      }
+    },
+    "packages/registry-client/src/signer.ts": {
+      "toSecretKey/sign.keyPair.fromSeed": {
+        "protects": "the key a first-party scanner signs its scans with",
+        "trustedFor": "years",
+        "why": "the key is read as 32 or 64 bare bytes",
+        "replacement": "Cannot be replaced without breaking old records: the Registry has to accept a field that names the algorithm first."
+      },
+      "FirstPartySigner.constructor/randomUUID": {
+        "protects": "the nonce of a signed scan, so it is accepted once",
+        "trustedFor": "a request"
+      },
+      "FirstPartySigner.sign/randomUUID": {
+        "protects": "the nonce of a signed scan, so it is accepted once",
+        "trustedFor": "a request"
+      },
+      "FirstPartySigner.constructor/sign.detached": {
+        "protects": "the check that the signing key is whole",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the signature of a fixed text is made and checked in the same call",
+        "replacement": "The check follows the algorithm of the signer."
+      },
+      "FirstPartySigner.constructor/sign.detached.verify": {
+        "protects": "the check that the signing key is whole",
+        "trustedFor": "a run",
+        "kept": false,
+        "why": "the signature of a fixed text is made and checked in the same call",
+        "replacement": "The check follows the algorithm of the signer."
+      },
+      "FirstPartySigner.sign/sign.detached": {
+        "protects": "the claim that a scan sent to the Registry comes from a first-party scanner",
+        "trustedFor": "a request",
+        "why": "the fields sent with a scan name no algorithm",
+        "replacement": "Cannot be replaced without breaking old records: the Registry has to accept a field that names the algorithm first."
+      }
+    },
+    "packages/shared/src/user-config.ts": {
+      "getProjectStoreKey/createHash": {
+        "protects": "the name of the directory that holds the private files of a project",
+        "trustedFor": "years",
+        "why": "the name of the directory is the start of the bare digest",
+        "replacement": "Cannot be replaced without breaking old records: the store of a project would be looked for under a second name, so the old one has to be moved or read as well."
+      }
+    },
+    "packages/telemetry/src/config.ts": {
+      "hashToUuid/createHash": {
+        "protects": "the install ID, in place of the machine ID or host name it is made from",
+        "trustedFor": "years",
+        "why": "the ID has the form of a UUID and does not name the digest",
+        "replacement": "Cannot be replaced without breaking old records: a machine whose configuration file is made again would get a second ID."
+      },
+      "deriveInstallId/randomUUID": {
+        "protects": "the install ID, where the machine gives nothing to make one from",
+        "trustedFor": "years"
+      }
+    },
+    "scripts/generate-release-manifest.mjs": {
+      "sha256OfFile/createHash": {
+        "protects": "the digests of the files of a released opena2a-cli",
+        "trustedFor": "a release",
+        "namedIn": "the `algorithm` member of the manifest",
+        "replacement": "Another digest is written with its name in `algorithm`, together with the release step and the review."
+      }
+    },
+    "scripts/release-artifact-review.mjs": {
+      "shippedDigestsOf/createHash": {
+        "protects": "the digests of the files of a released opena2a-cli",
+        "trustedFor": "a release",
+        "namedIn": "the `algorithm` member of the manifest",
+        "replacement": "The review picks the digest from the `algorithm` of the manifest it reads."
+      },
+      "checkVersionReuse/createHash": {
+        "protects": "the check that a version already on npm has the same bytes",
+        "trustedFor": "a release",
+        "namedIn": "the `sha512-` prefix of the integrity value npm publishes",
+        "replacement": "The comparison picks the digest from the prefix npm publishes."
+      }
+    }
+  }
+}
