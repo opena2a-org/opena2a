@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { ContributionEvent, ContributionBatch } from './types.js';
 import { getContributorToken } from './contributor.js';
+import { opena2aHome } from './home.js';
 
-const QUEUE_PATH = join(homedir(), '.opena2a', 'contribute-queue.json');
+const QUEUE_FILE = 'contribute-queue.json';
 const FLUSH_THRESHOLD = 10;
 const MAX_QUEUE_SIZE = 100;
 
@@ -124,9 +124,10 @@ export function buildBatch(registryUrl?: string): ContributionBatch | null {
  * dropped rather than sent to whichever Registry flushes next.
  */
 function loadQueue(): QueueFile {
-  if (!existsSync(QUEUE_PATH)) return { events: [] };
+  const path = join(opena2aHome(), QUEUE_FILE);
+  if (!existsSync(path)) return { events: [] };
   try {
-    const parsed = JSON.parse(readFileSync(QUEUE_PATH, 'utf-8')) as { events?: unknown };
+    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as { events?: unknown };
     const events = Array.isArray(parsed.events) ? parsed.events : [];
     return {
       events: events.filter(
@@ -141,7 +142,7 @@ function loadQueue(): QueueFile {
 }
 
 function saveQueue(queue: QueueFile): void {
-  const dir = join(homedir(), '.opena2a');
+  const dir = opena2aHome();
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(QUEUE_PATH, JSON.stringify(queue), { mode: 0o600 });
+  writeFileSync(join(dir, QUEUE_FILE), JSON.stringify(queue), { mode: 0o600 });
 }

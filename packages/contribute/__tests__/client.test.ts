@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { submitBatch } from '../src/client.js';
 import type { ContributionBatch } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
+
+useScratchHome();
 
 describe('submitBatch', () => {
   const originalFetch = globalThis.fetch;
