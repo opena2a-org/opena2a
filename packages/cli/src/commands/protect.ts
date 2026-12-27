@@ -1082,12 +1082,12 @@ function replaceInSource(credential: CredentialMatch): boolean {
 
   let newContent: string;
 
-  if (shouldStripQuotes(ext)) {
-    // For programming languages, replace the entire quoted expression
-    // (including surrounding quotes) with the bare env var reference.
-    // Use regex to find the enclosing quoted string so we handle cases
-    // where the matched credential is a substring of the quoted content
-    // (e.g., regex matches 20-char AWS key but string has trailing chars).
+  if (isJavaScriptFamily(ext)) {
+    newContent = rewriteJavaScriptString(content, credential.value, replacement) ?? content;
+  } else if (shouldStripQuotes(ext)) {
+    // For the other programming languages, replace the entire quoted
+    // expression (including surrounding quotes) with the bare env var
+    // reference, also when the string holds more than the credential.
     const escVal = credential.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const dblQuoteRegex = new RegExp(`"[^"]*${escVal}[^"]*"`);
     const sglQuoteRegex = new RegExp(`'[^']*${escVal}[^']*'`);
@@ -1518,6 +1518,63 @@ function isInsideGitWorkTree(dir: string): 'yes' | 'no' | 'unknown' {
     return /not a git repository/i.test(stderr) ? 'no' : 'unknown';
   }
   return out.trim() === 'true' ? 'yes' : 'no';
+}
+
+/** The JavaScript family, where a template literal can hold the reference. */
+function isJavaScriptFamily(ext: string): boolean {
+  return ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext);
+}
+
+/**
+ * Rewrite the first quoted JavaScript string that holds `value`.
+ *
+ * A string that is exactly the credential becomes the bare reference. One
+ * that holds other text, as in "Bearer <key>", becomes a template literal
+ * that keeps that text byte for byte around `${reference}`: replacing the
+ * whole string would drop the prefix and send a request no server accepts.
+ *
+ * Returns null, and the caller leaves the file as it was, when the other text
+ * holds a backtick, a backslash or `${`: inside backticks each can mean
+ * something else than it does between quotes.
+ */
+function rewriteJavaScriptString(content: string, value: string, reference: string): string | null {
+  for (let at = content.indexOf(value); at !== -1; at = content.indexOf(value, at + 1)) {
+    const end = at + value.length;
+    const quotes = enclosingQuotes(content, at, end);
+    if (!quotes) continue;
+    const before = content.slice(quotes.open + 1, at);
+    const after = content.slice(end, quotes.close);
+    if (/[`\\]|\$\{/.test(before + after)) return null;
+    const rewritten = before + after === '' ? reference : `\`${before}\${${reference}}${after}\``;
+    return content.slice(0, quotes.open) + rewritten + content.slice(quotes.close + 1);
+  }
+  // In no quoted string (a template literal, or unquoted): the value alone.
+  return content.replace(value, () => reference);
+}
+
+/**
+ * The '...' or "..." string that holds content[start, end), as the indexes of
+ * its two quotes; null when that span is in no such string. Such a string
+ * ends on the line it starts on, so only that line is read.
+ */
+function enclosingQuotes(content: string, start: number, end: number): { open: number; close: number } | null {
+  let open = -1;
+  for (let i = content.lastIndexOf('\n', start - 1) + 1; i < start; i++) {
+    const c = content[i];
+    if (open === -1) {
+      if (c === '"' || c === "'" || c === '`') open = i;
+    } else if (c === '\\') {
+      i++;
+    } else if (c === content[open]) {
+      open = -1;
+    }
+  }
+  if (open === -1 || content[open] === '`') return null;
+  for (let i = end; i < content.length && content[i] !== '\n'; i++) {
+    if (content[i] === '\\') i++;
+    else if (content[i] === content[open]) return { open, close: i };
+  }
+  return null;
 }
 
 // The file and the vault entry are the reader's to name, so each is a shell

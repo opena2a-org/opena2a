@@ -203,6 +203,51 @@ describe('protect command', () => {
     expect(content).not.toContain(fakeKey);
   });
 
+  it('keeps the text around a credential in a JavaScript string', async () => {
+    const google = 'AIza' + 'F'.repeat(35);
+    const anthropic = 'sk-ant-api03-' + 'G'.repeat(80);
+    const ref = 'process.env.GOOGLE_API_KEY';
+    const cells = [
+      {
+        name: 'prefix.ts',
+        before: `const auth = "Bearer ${google}";\n`,
+        after: `const auth = \`Bearer \${${ref}}\`;\n`,
+      },
+      {
+        name: 'suffix.js',
+        before: `const label = '${google} is the Maps key';\n`,
+        after: `const label = \`\${${ref}} is the Maps key\`;\n`,
+      },
+      {
+        name: 'plain.mjs',
+        before: `const key = "${google}";\n`,
+        after: `const key = ${ref};\n`,
+      },
+      {
+        name: 'both.ts',
+        before: `const key = "${google}";\nconst auth = 'x-api-key ${anthropic}';\n`,
+        after: `const key = ${ref};\nconst auth = \`x-api-key \${process.env.ANTHROPIC_API_KEY}\`;\n`,
+      },
+      {
+        name: 'backslash.ts',
+        before: `const auth = "Bearer\\t${google}";\n`,
+        after: `const auth = "Bearer\\t${google}";\n`,
+      },
+    ];
+
+    for (const cell of cells) {
+      // One project per cell: a second file with a Google key would be GOOGLE_API_KEY_2.
+      const dir = path.join(tempDir, cell.name.replace('.', '-'));
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"name": "test"}');
+      fs.writeFileSync(path.join(dir, cell.name), cell.before);
+
+      await protect({ targetDir: dir, ci: true, skipVerify: true });
+
+      expect(fs.readFileSync(path.join(dir, cell.name), 'utf-8'), cell.name).toBe(cell.after);
+    }
+  });
+
   it('replaces credential with env var reference in .py file', async () => {
     const fakeKey = 'AIza' + 'E'.repeat(35);
     fs.writeFileSync(
