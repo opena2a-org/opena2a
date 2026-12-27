@@ -236,6 +236,155 @@ describe('advisories', () => {
 
       expect(ids(await checkAdvisories(tempDir, 'https://registry.test'))).toEqual(['OA2A-2026-0220', 'OA2A-2026-0221']);
     });
+
+    const semverRange = (events: unknown[]) => [{ type: 'SEMVER', events }];
+    const install = (name: string, version: string) => {
+      const dir = path.join(tempDir, 'node_modules', ...name.split('/'));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
+    };
+
+    // Regression (#553): a declared range was matched whatever version was
+    // installed, so ^2.5.0 installed at 2.5.0 was flagged by an advisory
+    // fixed in 1.3.0.
+    it('compares the installed version of a dependency declared as a range', async () => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+        dependencies: { 'vulnerable-package': '^2.5.0', 'stale-pkg': '^1.0.0', '@scope/scoped-pkg': '~3.1.0' },
+      }));
+      install('vulnerable-package', '2.5.0');
+      install('stale-pkg', '1.2.0');
+      install('@scope/scoped-pkg', '3.1.4');
+      const below = semverRange([{ introduced: '0' }, { fixed: '1.3.0' }]);
+      serve([
+        advisory('OA2A-2026-0230', [{ package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: below }]),
+        advisory('OA2A-2026-0231', [{ package: { name: 'stale-pkg', ecosystem: 'npm' }, ranges: below }]),
+        advisory('OA2A-2026-0232', [{ package: { name: '@scope/scoped-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '3.1.2' }, { fixed: '3.1.5' }]) }]),
+      ]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(ids(result)).toEqual(['OA2A-2026-0231', 'OA2A-2026-0232']);
+      expect(result.matchedPackages).toEqual(['stale-pkg', '@scope/scoped-pkg']);
+      expect(result.affectedDependencies).toEqual([
+        [{ package: 'stale-pkg', ecosystem: 'npm', declared: '1.0.0', installed: '1.2.0', fixed: ['1.3.0'] }],
+        [{ package: '@scope/scoped-pkg', ecosystem: 'npm', declared: '3.1.0', installed: '3.1.4', fixed: ['3.1.5'] }],
+      ]);
+    });
+
+    it('flags a pinned version inside the range when a version outside it is installed', async () => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ dependencies: { 'pinned-pkg': '1.0.0' } }));
+      install('pinned-pkg', '1.3.0');
+      serve([advisory('OA2A-2026-0233', [{ package: { name: 'pinned-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '1.3.0' }]) }])]);
+
+      expect(ids(await checkAdvisories(tempDir, 'https://registry.test'))).toEqual(['OA2A-2026-0233']);
+    });
+
+    // With nothing installed, a declared range is matched by the versions it
+    // allows: ^2.5.0 allows none that an advisory fixed in 1.3.0 affects.
+    it('compares the versions a declared range allows when none is installed', async () => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+        dependencies: {
+          'above-pkg': '^2.5.0', 'inside-pkg': '^1.0.0', 'under-pkg': '~1.0.0', 'open-pkg': '>=1.0.0',
+          'last-pkg': '^2.0.0', 'past-pkg': '>=2.0.1 <3.0.0', 'x-pkg': '1.x', 'tag-pkg': 'latest', 'or-pkg': '^2.5.0 || ^3.0.0',
+        },
+      }));
+      const npm = (name: string, events: unknown[]) => [{ package: { name, ecosystem: 'npm' }, ranges: semverRange(events) }];
+      serve([
+        advisory('OA2A-2026-0240', npm('above-pkg', [{ introduced: '0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0241', npm('inside-pkg', [{ introduced: '1.2.0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0242', npm('under-pkg', [{ introduced: '1.2.0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0243', npm('open-pkg', [{ introduced: '5.0.0' }])),
+        advisory('OA2A-2026-0244', npm('last-pkg', [{ introduced: '0' }, { last_affected: '2.0.0' }])),
+        advisory('OA2A-2026-0245', npm('past-pkg', [{ introduced: '0' }, { last_affected: '2.0.0' }])),
+        advisory('OA2A-2026-0246', npm('x-pkg', [{ introduced: '2.0.0' }, { fixed: '2.1.0' }])),
+        // A range whose bounds are not read cannot rule the dependency out.
+        advisory('OA2A-2026-0247', npm('tag-pkg', [{ introduced: '0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0248', npm('or-pkg', [{ introduced: '0' }, { fixed: '1.3.0' }])),
+      ]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(ids(result)).toEqual(['OA2A-2026-0241', 'OA2A-2026-0243', 'OA2A-2026-0244', 'OA2A-2026-0247', 'OA2A-2026-0248']);
+      expect(result.affectedDependencies.map(d => d[0].declared)).toEqual(['1.0.0', '1.0.0', '2.0.0', null, null]);
+    });
+
+    it('compares the versions a requirements.txt specifier allows', async () => {
+      fs.writeFileSync(path.join(tempDir, 'requirements.txt'), [
+        'above-req>=2.5', 'inside-req[extra] >= 1.0, <2.0 ; python_version >= "3.8"', 'capped-req>=1.0,<1.2',
+        'compat-req~=1.0', 'star-req==1.*', 'bare-req',
+      ].join('\n') + '\n');
+      const pypi = (name: string, events: unknown[]) => [{ package: { name, ecosystem: 'PyPI' }, ranges: [{ type: 'ECOSYSTEM', events }] }];
+      serve([
+        advisory('OA2A-2026-0270', pypi('above-req', [{ introduced: '0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0271', pypi('inside-req', [{ introduced: '1.2.0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0272', pypi('capped-req', [{ introduced: '1.2.0' }, { fixed: '1.3.0' }])),
+        advisory('OA2A-2026-0273', pypi('compat-req', [{ introduced: '0' }, { fixed: '1.0' }])),
+        // A specifier whose bounds are not read cannot rule the requirement out.
+        advisory('OA2A-2026-0274', pypi('star-req', [{ introduced: '0' }, { fixed: '0.5' }])),
+        advisory('OA2A-2026-0275', pypi('bare-req', [{ introduced: '0' }, { fixed: '0.5' }])),
+      ]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(ids(result)).toEqual(['OA2A-2026-0271', 'OA2A-2026-0274', 'OA2A-2026-0275']);
+      expect(result.affectedDependencies.map(d => d[0].declared)).toEqual(['1.0', null, null]);
+    });
+
+    // Regression (#553): matching stopped at the first affected package, so
+    // the others an advisory affects were named nowhere.
+    it('names every dependency an advisory affects, each with its fixed versions', async () => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+        dependencies: { 'vulnerable-package': '1.0.0', 'other-pkg': '^9.0.0', 'safe-pkg': '5.0.0' },
+      }));
+      serve([advisory('OA2A-2026-0250', [
+        { package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '1.3.0' }]) },
+        { package: { name: 'safe-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '2.0.0' }]) },
+        { package: { name: 'absent-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '4.0.0' }]) },
+        { package: { name: 'other-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '9.9.9' }]) },
+      ])]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(ids(result)).toEqual(['OA2A-2026-0250']);
+      expect(result.matchedPackages).toEqual(['vulnerable-package', 'other-pkg']);
+      expect(result.affectedDependencies).toEqual([[
+        { package: 'vulnerable-package', ecosystem: 'npm', declared: '1.0.0', installed: null, fixed: ['1.3.0'] },
+        { package: 'other-pkg', ecosystem: 'npm', declared: '9.0.0', installed: null, fixed: ['9.9.9'] },
+      ]]);
+    });
+
+    it('keeps the npm and the PyPI dependency of one name apart, each with its own fixed version', async () => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ dependencies: { 'shared-name': '1.0.0' } }));
+      fs.writeFileSync(path.join(tempDir, 'requirements.txt'), 'shared-name==1.0.0\n');
+      serve([
+        advisory('OA2A-2026-0260', [
+          { package: { name: 'shared-name', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '1.3.0' }]) },
+          { package: { name: 'shared-name', ecosystem: 'PyPI' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '2.0.0' }] }] },
+        ]),
+        // An entry that names no ecosystem is compared with both.
+        advisory('OA2A-2026-0261', [{ package: { name: 'shared-name', ecosystem: '' }, ranges: semverRange([{ introduced: '0' }, { fixed: '1.3.0' }]) }]),
+        // Two entries for one dependency are one dependency.
+        advisory('OA2A-2026-0262', [
+          { package: { name: 'shared-name', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '0.9.0' }]) },
+          { package: { name: 'shared-name', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '1.0.0' }, { fixed: '1.3.0' }]) },
+        ]),
+      ]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(result.matchedPackages).toEqual(['shared-name']);
+      expect(result.affectedDependencies).toEqual([
+        [
+          { package: 'shared-name', ecosystem: 'npm', declared: '1.0.0', installed: null, fixed: ['1.3.0'] },
+          { package: 'shared-name', ecosystem: 'PyPI', declared: '1.0.0', installed: null, fixed: ['2.0.0'] },
+        ],
+        [
+          { package: 'shared-name', ecosystem: 'npm', declared: '1.0.0', installed: null, fixed: ['1.3.0'] },
+          { package: 'shared-name', ecosystem: 'PyPI', declared: '1.0.0', installed: null, fixed: ['1.3.0'] },
+        ],
+        [{ package: 'shared-name', ecosystem: 'npm', declared: '1.0.0', installed: null, fixed: ['1.3.0'] }],
+      ]);
+    });
   });
 
   // Regression (#420): review and init called the check with no Registry URL,
