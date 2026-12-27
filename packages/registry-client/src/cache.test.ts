@@ -45,4 +45,39 @@ describe("TtlCache", () => {
     vi.advanceTimersByTime(800);
     expect(c.get("x")).toBe("new");
   });
+
+  it("never holds more than its limit: the entry set longest ago goes first", () => {
+    const c = new TtlCache<string>(1000, 2);
+    c.set("a", "1");
+    c.set("b", "2");
+    c.set("c", "3");
+    expect(c.size).toBe(2);
+    expect(c.get("a")).toBeUndefined();
+    expect(c.get("b")).toBe("2");
+    expect(c.get("c")).toBe("3");
+  });
+
+  it("setting a held key again does not push another entry out", () => {
+    const c = new TtlCache<string>(1000, 2);
+    c.set("a", "1");
+    c.set("b", "2");
+    c.set("a", "again");
+    expect(c.size).toBe(2);
+    // "a" is now the newest, so the next new key pushes "b" out.
+    c.set("c", "3");
+    expect(c.get("a")).toBe("again");
+    expect(c.get("b")).toBeUndefined();
+  });
+
+  it("drops expired entries before live ones when it is full", () => {
+    const c = new TtlCache<string>(1000, 2);
+    c.set("old", "1");
+    vi.advanceTimersByTime(600);
+    c.set("live", "2");
+    vi.advanceTimersByTime(600); // "old" has expired, "live" has not
+    c.set("new", "3");
+    expect(c.get("live")).toBe("2");
+    expect(c.get("new")).toBe("3");
+    expect(c.size).toBe(2);
+  });
 });
