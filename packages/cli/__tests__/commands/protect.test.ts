@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { protect } from '../../src/commands/protect.js';
+import { dispatchCommand } from '../../src/router.js';
 
 /**
  * protect stores the credentials it migrates in secretless-ai's SecretStore
@@ -443,6 +444,7 @@ describe('protect command', () => {
         ci: true,
         format: 'json',
         skipVerify: true,
+        checkLiveness: true,
       });
     } finally {
       process.stdout.write = origWrite;
@@ -486,6 +488,7 @@ describe('protect command', () => {
         ci: true,
         format: 'json',
         skipVerify: true,
+        checkLiveness: true,
       });
     } finally {
       process.stdout.write = origWrite;
@@ -568,7 +571,7 @@ describe('protect command', () => {
     expect(fs.existsSync(path.join(tempDir, 'CLAUDE.md'))).toBe(false);
   });
 
-  it('skips liveness verification with --skip-liveness', async () => {
+  it('makes no liveness request with --skip-liveness', async () => {
     const fakeKey = 'AIza' + 'N'.repeat(35);
     fs.writeFileSync(
       path.join(tempDir, 'config.ts'),
@@ -879,5 +882,166 @@ describe('protect command', () => {
       expect(report.keyFiles[0].findingId).toBe('CRED-CERTFILE');
       expect(report.keyFiles[0].severity).toBe('medium');
     });
+  });
+});
+
+/**
+ * protect asks a key's issuer about a found key only when --check-liveness is
+ * passed. The check sends the found Google API key in the URL of a GET to
+ * generativelanguage.googleapis.com, and for an AWS key pair a request to
+ * sts.amazonaws.com signed with the found secret. A run with no flag, a
+ * preview (--dry-run) included, sends neither.
+ *
+ * `fetch` is a stub in every cell, so no cell reaches an outside host.
+ * help-layout.test.ts reads the two flags from `protect --help`.
+ */
+describe('protect asks the issuer only with --check-liveness', () => {
+  const GOOGLE_HOST = 'https://generativelanguage.googleapis.com/';
+  // Built at run time so that no key-shaped literal sits in this file.
+  const planted = 'AI' + 'za' + 'Q'.repeat(35);
+  const NOT_CHECKED = 'Liveness not checked. --check-liveness asks the issuer and sends it the found key.';
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = createTempDir();
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name": "test"}');
+    fs.writeFileSync(path.join(tempDir, 'config.ts'), `const key = "${planted}";\n`);
+    vi.stubGlobal('fetch', mockFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ status: 403 });
+  });
+
+  afterEach(() => {
+    cleanupDir(tempDir);
+    vi.unstubAllGlobals();
+  });
+
+  /** Run `fn` and return what it wrote to stdout. */
+  async function stdoutOf(fn: () => Promise<unknown>): Promise<string> {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write;
+    process.stdout.write = ((chunk: any) => {
+      chunks.push(String(chunk));
+      return true;
+    }) as any;
+    try {
+      await fn();
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    return chunks.join('');
+  }
+
+  /** The URLs `fetch` was called with. */
+  function fetchedUrls(): string[] {
+    return mockFetch.mock.calls.map((call) => String(call[0]));
+  }
+
+  // A preview that stores nothing and changes no file.
+  const PREVIEW = { dryRun: true, ci: true, skipVerify: true, skipSign: true, skipGit: true } as const;
+
+  it('with no flag, fetch is never called and the JSON report has no livenessResults', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json' }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.totalFound).toBe(1);
+    expect(report.results[0].credential.findingId).toBe('DRIFT-001');
+    expect(report).not.toHaveProperty('livenessResults');
+    expect(out).not.toContain('Liveness not checked');
+  });
+
+  it('with no flag, a migration makes no request either', async () => {
+    const out = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ci: true, skipVerify: true, skipSign: true, skipGit: true, format: 'json' }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.migrated).toBe(1);
+    expect(report).not.toHaveProperty('livenessResults');
+  });
+
+  it('with checkLiveness, one request goes to the Google host and holds the found key', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json', checkLiveness: true }));
+
+    const urls = fetchedUrls();
+    expect(urls).toHaveLength(1);
+    expect(urls[0].startsWith(GOOGLE_HOST)).toBe(true);
+    expect(urls[0]).toContain(planted);
+    const report = JSON.parse(out);
+    expect(Object.keys(report.livenessResults)).toEqual(['GOOGLE_API_KEY']);
+    expect(report.livenessResults.GOOGLE_API_KEY).toMatchObject({ findingId: 'DRIFT-001', checked: true, live: false });
+  });
+
+  it('with checkLiveness and skipLiveness, fetch is never called', async () => {
+    const out = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ...PREVIEW, format: 'json', checkLiveness: true, skipLiveness: true }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
+  });
+
+  it('with skipLiveness alone, fetch is never called', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json', skipLiveness: true }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
+  });
+
+  it('text output says once that liveness was not checked, when a Google or AWS key was found', async () => {
+    for (const flags of [{}, { skipLiveness: true }, { checkLiveness: true, skipLiveness: true }]) {
+      const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'text', ...flags }));
+      expect(out.split(NOT_CHECKED), JSON.stringify(flags)).toHaveLength(2);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('text output does not say it when the check ran, nor when no such key was found', async () => {
+    const checked = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ...PREVIEW, format: 'text', checkLiveness: true }),
+    );
+    expect(checked).not.toContain('Liveness not checked');
+    expect(checked).toContain('Drift Verification Results');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // A key of another kind: there is no issuer check for it to skip.
+    mockFetch.mockClear();
+    fs.writeFileSync(path.join(tempDir, 'config.ts'), `const token = "${'gh' + 'p_' + 'aB3dE6gH9'.repeat(4)}";\n`);
+    const other = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'text' }));
+    expect(other).toContain('Found 1 credential(s)');
+    expect(other).not.toContain('Liveness not checked');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('through the router, `protect` alone makes no request and has no livenessResults', async () => {
+    const out = await stdoutOf(() => dispatchCommand('protect', [tempDir, '--dry-run', '--ci'], { format: 'json' }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.totalFound).toBe(1);
+    expect(report).not.toHaveProperty('livenessResults');
+  });
+
+  it('through the router, `protect --check-liveness` makes one request to the Google host', async () => {
+    const out = await stdoutOf(() =>
+      dispatchCommand('protect', [tempDir, '--dry-run', '--ci', '--check-liveness'], { format: 'json' }),
+    );
+
+    const urls = fetchedUrls();
+    expect(urls).toHaveLength(1);
+    expect(urls[0].startsWith(GOOGLE_HOST)).toBe(true);
+    expect(urls[0]).toContain(planted);
+    expect(Object.keys(JSON.parse(out).livenessResults)).toEqual(['GOOGLE_API_KEY']);
+  });
+
+  it('through the router, --skip-liveness beside --check-liveness makes no request', async () => {
+    const out = await stdoutOf(() =>
+      dispatchCommand('protect', [tempDir, '--dry-run', '--ci', '--check-liveness', '--skip-liveness'], { format: 'json' }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
   });
 });

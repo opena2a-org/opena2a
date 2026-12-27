@@ -314,7 +314,8 @@ Learn more: https://opena2a.org/docs`;
     .option('--ci', 'Migrate without prompting (required when stdin is not a terminal)')
     .option('--report <path>', 'Write interactive HTML report')
     .option('--skip-verify', 'Skip verification re-scan')
-    .option('--skip-liveness', 'Skip drift liveness verification (offline/CI)')
+    .option('--check-liveness', 'Ask the issuer whether a found Google API key or AWS key pair is live. Sends the key, or a request signed with it, to that issuer.')
+    .option('--skip-liveness', 'Accepted for older scripts: the check is off unless --check-liveness is passed')
     .option('--skip-sign', 'Skip config signing phase')
     .option('--skip-git', 'Skip git hygiene fixes (.gitignore, .git/info/exclude)')
     .option('--dir <path>', 'Target directory')
@@ -335,6 +336,7 @@ Learn more: https://opena2a.org/docs`;
         ci: opts.ci ?? globalOpts.ci,
         format: globalOpts.format as 'text' | 'json',
         skipVerify: opts.skipVerify,
+        checkLiveness: opts.checkLiveness,
         skipLiveness: opts.skipLiveness,
         skipSign: opts.skipSign,
         skipGit: opts.skipGit,
