@@ -184,7 +184,11 @@ export interface McpCredentialScan {
 }
 
 /** scanMcpCredentials, plus how many dot-named MCP configs it read. */
-export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
+export function scanMcpCredentialsWithCoverage(
+  dir: string,
+  /** When given, a config it returns false for is not opened: the scan policy of the run leaves it out. */
+  inScope?: (filePath: string) => boolean,
+): McpCredentialScan {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>();
   let filesRead = 0;
@@ -192,6 +196,7 @@ export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
+    if (inScope && !inScope(fullPath)) continue;
 
     let rawContent: string;
     try {

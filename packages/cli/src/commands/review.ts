@@ -54,6 +54,8 @@ import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import { hmaCheckCount } from '../util/hma-checks.js';
 import { generateReviewHtml } from '../report/review-html.js';
 import type { EventSeverity, RiskLevel } from '../shield/types.js';
+import type { ProjectConfig } from '@opena2a/shared';
+import { scanScope } from '../policy/scan-scope.js';
 
 // --- Types ---
 
@@ -71,6 +73,13 @@ export interface ReviewOptions {
   quiet?: boolean;
   /** False skips the Registry advisory request (--no-advisories). */
   advisories?: boolean;
+  /**
+   * The scan policy that governs this run: set on a machine enrolled with an
+   * organization's AIM server (policy/enrollment.ts says which source it is
+   * from). Its `scan.include` and `scan.exclude` limit the files the
+   * credential checks read. Absent on a machine that is not enrolled.
+   */
+  policy?: ProjectConfig | null;
 }
 
 /** Output formats review produces, as `review --help` names them (index.ts).
@@ -558,7 +567,8 @@ export async function review(options: ReviewOptions): Promise<number> {
   progress(1, 'Scanning project...');
   // One credential walk per review: Phase 1 scores what it found and Phase 2
   // reports it, so the tree is read once, not once per phase.
-  const credentialScan = await scanCredentialsWithCoverage(targetDir);
+  // On an enrolled machine the governing policy says which files are read.
+  const credentialScan = await scanCredentialsWithCoverage(targetDir, { inScope: scanScope(options.policy, targetDir) });
   const initData = await runInitPhase(
     targetDir, credentialScan.matches, credentialScan.filesScanned, options.advisories === false,
   );

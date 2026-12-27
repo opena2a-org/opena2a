@@ -827,6 +827,9 @@ export interface CredentialScanOptions {
    *  for credentials but is left out of `filesScanned`, so reading it does
    *  not turn "nothing examined" into a clean result. */
   notCounted?: (filePath: string, content: string) => boolean;
+  /** When given, a file it returns false for is not opened: the scan policy
+   *  of the run leaves it out (policy/scan-scope.ts). */
+  inScope?: (filePath: string) => boolean;
 }
 
 export async function scanCredentialsWithCoverage(
@@ -845,6 +848,7 @@ export async function scanCredentialsWithCoverage(
   const knownExampleKeys = await loadKnownExampleKeys();
 
   walkFiles(targetDir, (filePath) => {
+    if (options.inScope && !options.inScope(filePath)) return;
     let content: string;
     try {
       content = fs.readFileSync(filePath, 'utf-8');
@@ -973,6 +977,7 @@ export function scanTemplateEnvLeaks(targetDir: string): TemplateEnvLeak[] {
 /** {@link scanTemplateEnvLeaks}, together with how many template files it read. */
 export function scanTemplateEnvLeaksWithCoverage(
   targetDir: string,
+  inScope?: (filePath: string) => boolean,
 ): { leaks: TemplateEnvLeak[]; filesScanned: number } {
   const leaks: TemplateEnvLeak[] = [];
   let filesScanned = 0;
@@ -996,6 +1001,8 @@ export function scanTemplateEnvLeaksWithCoverage(
         continue;
       }
       if (!entry.isFile() || !TEMPLATE_ENV_FILES.has(entry.name)) continue;
+      // Left out by the scan policy of the run: not opened, not counted.
+      if (inScope && !inScope(full)) continue;
       let content: string;
       try {
         if (fs.statSync(full).size > 1_048_576) continue;

@@ -26,7 +26,9 @@ import {
   resolvePolicy,
   unreadableEnrollmentMessage,
   type Enrollment,
+  type ResolvedPolicy,
 } from '../policy/enrollment.js';
+import { describeScanScope } from '../policy/scan-scope.js';
 
 /** With --ci, a policy-reading command exits with this when the machine cannot run under its organization's policy. */
 export const POLICY_EXIT_CODE = 7;
@@ -254,15 +256,35 @@ export interface AnnounceOptions {
  * stops before the command runs.
  */
 export async function announcePolicy(options: AnnounceOptions): Promise<number> {
+  return (await governPolicy(options)).code;
+}
+
+/** What governPolicy() hands the command that is about to run. */
+export interface GovernedRun {
+  /** 0, or POLICY_EXIT_CODE: the caller stops before the command runs. */
+  code: number;
+  /** The policy that governs the run and its source; null on a machine that is not enrolled. */
+  resolved: ResolvedPolicy | null;
+}
+
+/**
+ * announcePolicy(), together with the policy it announced. The command takes
+ * `resolved.policy` and applies it, so the source the first line names is
+ * the policy the run is held to.
+ */
+export async function governPolicy(options: AnnounceOptions): Promise<GovernedRun> {
   // Only a machine with no enrolment file is "not enrolled": one whose file
   // cannot be read goes on, and resolvePolicy() states the problem.
-  if (readEnrollment().state === 'none') return 0;
+  if (readEnrollment().state === 'none') return { code: 0, resolved: null };
   const policy = await resolvePolicy({ directory: options.directory });
   const print = options.json ? console.error : console.log;
   for (const line of describePolicy(policy)) print(line);
   if (policy.problem && options.ci) {
     console.error(`${policy.problem} Stopping, because --ci was given.`);
-    return POLICY_EXIT_CODE;
+    return { code: POLICY_EXIT_CODE, resolved: policy };
   }
-  return 0;
+  // What the policy just named limits this run to, when it sets a scope.
+  const scope = describeScanScope(policy.policy);
+  if (scope) print(scope);
+  return { code: 0, resolved: policy };
 }

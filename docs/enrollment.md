@@ -50,7 +50,10 @@ On an enrolled machine, `opena2a init`, `opena2a review` and `opena2a protect` r
 
 ```
 Policy: server https://aim.example.com, version 7, sha256:<64 hex characters>
+  Credential checks read: ./; leaving out: vendor.
 ```
+
+The second line is printed when the governing policy has a `scan` block, and says what that block limits the run to (see [What the policy governs](#what-the-policy-governs)).
 
 When the server's answer of this run is not the source, the first line says what is used instead and the next says why:
 
@@ -69,7 +72,16 @@ A machine whose `enrollment.json` is there and cannot be used (no permission to 
 
 `opena2a enroll status` and `opena2a enroll --server URL` print the same reason and exit 1; `enroll` does not enrol over the file. `opena2a unenroll` removes the file and the cached policy and exits 0. It cannot tell the server, which still lists the machine, and it does not remove a machine key kept in the OS keychain. Only a machine with no `enrollment.json` at all is "not enrolled".
 
-What these commands do with the policy today: they resolve it, print its source, and stop under `--ci` as described here. They do not yet apply the fields of the policy document (`scan.include`, `scan.exclude`, `scan.checks`, `protect.backend`, `protect.autoFix`) to what they scan or change, whether the document comes from the server or from the repository file.
+### What the policy governs
+
+On an enrolled machine, `init`, `review` and `protect` are handed the policy the first line names, whichever source it came from, and apply its `scan` block to their credential checks:
+
+- `scan.include` lists paths relative to the scanned directory. A file is read when it lies under one of them; `./`, the default, is the whole directory.
+- `scan.exclude` lists what is left out. An entry with one segment, such as `vendor`, leaves out every file or folder of that name at any depth. An entry with more, such as `packages/legacy`, leaves out that path under the scanned directory.
+
+Entries are names and paths compared segment by segment, not glob patterns: `*` has no special meaning. A file the policy leaves out is not opened by the source-file credential scan, is not reported, is not counted as scanned, and `protect` does not change it. The same holds for the MCP configuration files and the template env files `init` reads, and key and certificate files outside the scope are not reported. The policy narrows these checks; it does not make them enter a folder they skip by their own rules, such as `node_modules` or a test folder.
+
+Not governed by the policy today: the other fields of the policy document (`scan.checks`, `protect.backend`, `protect.autoFix`, `registry`), which no command applies; the checks of `init` and `review` that are not credential checks (git hygiene, configuration signatures, the Shield log, advisories); and the HackMyAgent scan `review` starts. On a machine that is not enrolled these commands do not apply the repository file, as before.
 
 ### A suspended or removed machine
 

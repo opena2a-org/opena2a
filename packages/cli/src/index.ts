@@ -23,6 +23,7 @@ import { telemetryJson } from './util/telemetry-json.js';
 import { startUsageTelemetry } from './util/usage-gate.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
+import type { ProjectConfig } from '@opena2a/shared';
 import { trackedCommandName } from './util/tracked-command.js';
 import type { NamedCommand } from './util/tracked-command.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
@@ -55,6 +56,9 @@ const NON_TRACKED_COMMANDS = new Set<string>(['telemetry', 'help', 'enroll', 'un
 // organization's AIM server (`opena2a enroll`) each resolves the policy
 // before it runs and prints which source governs the run.
 const POLICY_COMMANDS = new Set<string>(['init', 'review', 'protect']);
+// The policy that pre-action step resolved for this run; each of those
+// commands is handed it and applies it. Null on a machine that is not enrolled.
+let governingPolicy: ProjectConfig | null = null;
 // Per-invocation start times keyed by subcommand name (preAction → postAction).
 const telemetryStartedAt = new Map<string, number>();
 
@@ -137,16 +141,17 @@ async function main(): Promise<void> {
     // made, on a machine that is not enrolled.
     .hook('preAction', async (thisCommand, actionCommand) => {
       if (!POLICY_COMMANDS.has(trackedCommandName(actionCommand))) return;
-      const { announcePolicy } = await import('./commands/enroll.js');
+      const { governPolicy } = await import('./commands/enroll.js');
       const opts = thisCommand.opts();
       const own = actionCommand.opts();
       const directory = own.dir ?? actionCommand.args[0];
-      const code = await announcePolicy({
+      const { code, resolved } = await governPolicy({
         directory: typeof directory === 'string' ? directory : undefined,
         ci: opts.ci === true || own.ci === true,
         json: opts.format === 'json',
       });
       if (code !== 0) process.exit(code);
+      governingPolicy = resolved?.policy ?? null;
     })
     // Telemetry tracking — records command start time, fires on postAction.
     // The 'telemetry' subcommand itself is excluded to avoid self-referential
@@ -368,6 +373,7 @@ Learn more: https://opena2a.org/docs`;
         brokerSocket: opts.brokerSocket,
         brokerTokenPath: opts.brokerToken,
         grantAgentId: opts.grantAgentId,
+        policy: governingPolicy,
       });
       printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
     });
@@ -536,6 +542,7 @@ analysis runs and results can be shared with the community.
         format: globalOpts.format,
         verbose: globalOpts.verbose,
         advisories: opts.advisories,
+        policy: governingPolicy,
       });
     });
 
@@ -897,6 +904,7 @@ Output formats:
         verbose: globalOpts.verbose,
         quiet: globalOpts.quiet,
         advisories: opts.advisories,
+        policy: governingPolicy,
       });
       printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
     });
