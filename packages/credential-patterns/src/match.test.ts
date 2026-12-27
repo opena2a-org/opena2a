@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { isKnownExample, findRealMatch } from './match.js';
 import { CREDENTIAL_PATTERNS } from './patterns.js';
 
@@ -537,6 +539,17 @@ describe('isKnownExample — a placeholder word glued to a complete token', () =
     const pattern = CREDENTIAL_PATTERNS.find(p => p.id === 'github-pat')!;
     const line = ['const token = "ghp_', '000000000000000000000000000000000000sample";'].join(''); // FAKE
     expect(findRealMatch(line, pattern)).toBeNull();
+  });
+
+  it('the CHANGELOG names the rules the token part still has to pass: known example, low entropy, localhost demo', () => {
+    // The two tests above are the behaviour: a comment is not read, low
+    // entropy still suppresses. The sentence wraps in the file, so the lines
+    // are joined before the search.
+    const changelog = fs
+      .readFileSync(fileURLToPath(new URL('../CHANGELOG.md', import.meta.url)), 'utf8')
+      .replace(/\s+/g, ' ');
+    expect(changelog).toContain('the other allowlist rules (known example, low entropy, localhost demo)');
+    expect(changelog).not.toContain('low entropy, comment marker');
   });
 
   it('leaves a name-gated pattern alone: the anchored pattern cannot match the value by itself', () => {

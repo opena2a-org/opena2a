@@ -114,7 +114,7 @@ and no pattern was removed. `CREDENTIAL_PATTERNS` grows from 57 to 59 entries.
   a placeholder word that follows a value which is a complete match on its own
   no longer marks that value as a placeholder; the part in front of the word
   still has to pass the other allowlist rules (known example, low entropy,
-  comment marker). For `slack`, `github-pat`, `github-oauth`, `github-app`
+  localhost demo). For `slack`, `github-pat`, `github-oauth`, `github-app`
   and `github-user-to-server`, whose body is a fixed length followed by an
   open run, the token may also end inside the word: when the word begins
   inside the fixed length and runs past it (`xoxb-…-<23 characters>x` then
