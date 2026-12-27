@@ -54,6 +54,9 @@ function runCli(args: string[], telemetry: string): { stdout: string; status: nu
     OPENA2A_TELEMETRY: telemetry,
   };
   delete env.DO_NOT_TRACK;
+  // The user config is read from HOME/.opena2a, not from a directory the
+  // host's environment names.
+  delete env.OPENA2A_HOME;
   const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: 'utf8',
     timeout: 60000,
@@ -102,6 +105,54 @@ describe('telemetryHelpLine', () => {
     const line = telemetryHelpLine({ enabled: false });
     expect(line).toContain('Usage telemetry is off: no events are sent');
     expect(line).not.toContain('is on');
+  });
+});
+
+// The block said "Local scans may contribute to the OpenA2A Registry.
+// Disable: --no-contribute", which reads as on by default while sharing is
+// off until the user turns it on. The line now states the saved choice, in
+// the words ai-trust prints for the same setting, and the step that changes
+// it.
+describe('opena2a --help contribution line (built CLI)', () => {
+  /** The Telemetry block of `--help` on one line, with HOME in the sandbox. */
+  function contributionBlock(): string {
+    const { stdout, status } = runCli(['--help'], 'off');
+    expect(status).toBe(0);
+    return telemetryBlock(stdout).replace(/\s+/g, ' ');
+  }
+
+  function saveChoice(enabled: boolean): void {
+    mkdirSync(join(sandbox, 'home', '.opena2a'), { recursive: true });
+    writeFileSync(
+      join(sandbox, 'home', '.opena2a', 'config.json'),
+      JSON.stringify({ version: 1, contribute: { enabled } }),
+    );
+  }
+
+  it('says scan results are not shared when no choice is saved, and writes no config', () => {
+    const block = contributionBlock();
+    expect(block).toContain(
+      'Community contribution: not set (scan results are not shared). Enable: opena2a config contribute on, or pass --contribute to scan --json for one scan',
+    );
+    expect(block).not.toContain('Local scans may contribute');
+    expect(block).not.toContain('are shared with');
+    expect(existsSync(join(sandbox, 'home', '.opena2a', 'config.json'))).toBe(false);
+  });
+
+  it('says scan results are not shared when the saved choice is off', () => {
+    saveChoice(false);
+    const block = contributionBlock();
+    expect(block).toContain(
+      'Community contribution: disabled. Saved as off, so scan results are not shared. Enable: opena2a config contribute on',
+    );
+    expect(block).not.toContain('are shared with');
+  });
+
+  it('says package scan results are shared when the saved choice is on, and how to turn it off', () => {
+    saveChoice(true);
+    expect(contributionBlock()).toContain(
+      'Community contribution: enabled. Package scan results are shared with the OpenA2A Registry. Keep the results of one scan --json run on this machine: --no-contribute. Disable: opena2a config contribute off',
+    );
   });
 });
 

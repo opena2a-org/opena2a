@@ -19,6 +19,7 @@ import { getVersion } from './util/version.js';
 import { printFooter } from './util/footer.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { telemetryHelpLine } from './util/telemetry-help.js';
+import { readContributeChoice } from './util/report-submission.js';
 import { telemetryJson } from './util/telemetry-json.js';
 import { startUsageTelemetry } from './util/usage-gate.js';
 import { gray } from './util/colors.js';
@@ -82,8 +83,10 @@ async function main(): Promise<void> {
   // installed (see util/usage-gate.ts). `usage` is where the state that is
   // printed comes from: the help line, the version line, `telemetry`.
   const tele = await import('@opena2a/telemetry');
-  const { versionLineParts, runTelemetryCommand, verdictColor, divider, sanitizeForTerminal } =
+  const { versionLineParts, runTelemetryCommand, verdictColor, divider, sanitizeForTerminal, contributionChoiceLine } =
     await import('@opena2a/cli-ui');
+  // The saved contribution choice, read once for the help footer.
+  const contributionChoice = await readContributeChoice();
   const usage = await startUsageTelemetry(tele, { tool: TOOL, version: VERSION }, process.env);
 
   // Render the CISO-readable block message when the NanoMind classifier
@@ -190,7 +193,7 @@ ${rows([
 
 Telemetry:
 ${para(telemetryHelpLine(usage.status()))}
-${para('Local scans may contribute to the OpenA2A Registry. Disable: --no-contribute')}
+${para(contributionChoiceLine({ choice: contributionChoice, command: 'opena2a' }))}
 ${para("review and init read the Registry's advisory list, sending no project data. Disable: --no-advisories or OPENA2A_ADVISORIES=off")}
 
 Learn more: https://opena2a.org/docs`;
