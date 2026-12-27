@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import {
   CI_VENDOR_ENV_VARS,
   CONTRIBUTION_ORIGINS,
@@ -11,7 +11,12 @@ import {
 import { buildBatch, clearQueue, queueEvent } from '../src/queue.js';
 import { submitBatch } from '../src/client.js';
 import { CONTRIBUTION_WIRE_KEYS, toWire } from '../src/wire.js';
+import { opena2aHome } from '../src/home.js';
 import type { ContributionBatch, ContributionEvent } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
+
+// The tests below queue, clear and build batches: each gets an empty home.
+useScratchHome();
 
 const originalFetch = globalThis.fetch;
 
@@ -147,6 +152,14 @@ describe('while SEND_ORIGIN is off', () => {
     expect(Object.keys(batch)).toEqual(['contributorToken', 'events', 'submittedAt']);
   });
 
+  it('the queue these tests write and clear is in an empty home made for the test', () => {
+    expect(basename(opena2aHome())).toMatch(/^contribute-home-/);
+    expect(readdirSync(opena2aHome())).toEqual(['contribute-queue.json']);
+    queueEvent(scanEvent());
+    buildBatch();
+    expect(readdirSync(opena2aHome()).sort()).toEqual(['contribute-queue.json', 'contributor-salt']);
+  });
+
   it('submitBatch leaves origin out of the body of a batch that holds one', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     globalThis.fetch = fetchMock;
@@ -229,6 +242,11 @@ describe('with SEND_ORIGIN on', () => {
     });
   }
 
+  it('the queue these tests write and clear is in an empty home made for the test', () => {
+    expect(basename(opena2aHome())).toMatch(/^contribute-home-/);
+    expect(readdirSync(opena2aHome())).toEqual(['contribute-queue.json']);
+  });
+
   it('contribute.flush sends the origin with the queued events', async () => {
     stubOriginEnv({ CI: 'true' });
     queue.queueEvent(scanEvent());
@@ -276,5 +294,42 @@ describe('origin in the format', () => {
 
   it('toWire reports no dropped event for a batch that holds an origin', () => {
     expect(toWire(batchOf({ origin: 'own' })).dropped).toEqual([]);
+  });
+});
+
+describe('what is written about OPENA2A_OWN_MACHINE', () => {
+  const root = join(__dirname, '..', '..', '..');
+  const readme = readFileSync(join(__dirname, '..', 'README.md'), 'utf-8');
+  const code = readFileSync(join(__dirname, '..', 'src', 'origin.ts'), 'utf-8');
+  const NOT_SET = 'No workflow of this repository sets it.';
+
+  /** Whether a workflow of this repository names the variable. */
+  function aWorkflowSetsIt(): boolean {
+    const dir = join(root, '.github', 'workflows');
+    if (!existsSync(dir)) return false;
+    return readdirSync(dir)
+      .filter((name) => /\.ya?ml$/.test(name))
+      .some((name) => readFileSync(join(dir, name), 'utf-8').includes('OPENA2A_OWN_MACHINE'));
+  }
+
+  it('the README says no workflow sets it exactly while none does', () => {
+    expect(readme.includes(NOT_SET)).toBe(!aWorkflowSetsIt());
+  });
+
+  it('neither the README nor origin.ts says the project sets it while no workflow does', () => {
+    if (aWorkflowSetsIt()) return;
+    for (const [name, text] of [['README.md', readme], ['src/origin.ts', code]] as const) {
+      const flat = text.replace(/^\s*\*\s?/gm, '').replace(/\s+/g, ' ');
+      expect(flat, name).not.toMatch(/\b(project|pipelines|machines) sets? (this|it)\b/i);
+      expect(flat, name).not.toMatch(/\bSet to `1` on\b/);
+    }
+  });
+
+  it('this package reads the variable and sets it nowhere', () => {
+    const src = join(__dirname, '..', 'src');
+    for (const name of readdirSync(src)) {
+      const text = readFileSync(join(src, name), 'utf-8');
+      expect(text, name).not.toMatch(/env(\.OPENA2A_OWN_MACHINE|\[OWN_MACHINE_ENV_VAR\])\s*=[^=]/);
+    }
   });
 });

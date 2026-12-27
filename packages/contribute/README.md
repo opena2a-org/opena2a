@@ -147,7 +147,7 @@ A value of another type than the table gives for its key is not copied. When eve
 
 `origin` says where a batch was built. `detectOrigin()` picks the value from which environment variables are set; the first line that applies gives it:
 
-- `own`: `OPENA2A_OWN_MACHINE` is `1`. The OpenA2A project sets this on its own machines and pipelines. It is read first because those pipelines set CI variables too.
+- `own`: `OPENA2A_OWN_MACHINE` is `1`. The variable is meant for the OpenA2A project's own machines and pipelines. This package only reads it. No workflow of this repository sets it. It is read first because a pipeline that holds it has CI variables set as well.
 - `ci`: `CI` or `CONTINUOUS_INTEGRATION` is set, or one of `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`, `DRONE`, `TEAMCITY_VERSION`, `TF_BUILD`, `CODEBUILD_BUILD_ID`, `APPVEYOR`, `BITBUCKET_BUILD_NUMBER`, `HEROKU_TEST_RUN_ID`, `SEMAPHORE`, `WOODPECKER_CI`, `NETLIFY`, `VERCEL`, `CF_PAGES`.
 - `test`: `VITEST`, `JEST_WORKER_ID` or `NODE_TEST_CONTEXT` is set.
 - `user`: none of these is set.

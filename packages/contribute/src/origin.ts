@@ -33,7 +33,11 @@ export const CONTRIBUTION_ORIGINS: readonly ContributionOrigin[] = Object.freeze
  */
 export const SEND_ORIGIN: boolean = false;
 
-/** Set to `1` on the project's own machines and pipelines. */
+/**
+ * The variable that marks one of the project's own machines or pipelines
+ * when it holds `1`. This package only reads it; whoever runs such a
+ * machine or pipeline is the one to set it.
+ */
 export const OWN_MACHINE_ENV_VAR = 'OPENA2A_OWN_MACHINE';
 
 /**
@@ -89,8 +93,8 @@ function isSet(value: string | undefined): boolean {
  * The origin of a batch built in `env` (this process's environment when
  * omitted). The first that applies:
  *
- *   `own`   `OPENA2A_OWN_MACHINE` is `1`. Read first, because the project's
- *           own pipelines set it next to the CI variables.
+ *   `own`   `OPENA2A_OWN_MACHINE` is `1`. Read first, because a pipeline
+ *           that holds it has CI variables set as well.
  *   `ci`    `CI`, `CONTINUOUS_INTEGRATION` or a variable in
  *           `CI_VENDOR_ENV_VARS` is set.
  *   `test`  a variable in `TEST_RUNNER_ENV_VARS` is set.
