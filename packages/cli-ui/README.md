@@ -92,3 +92,208 @@ test("front door speaks the CLI grammar", async () => {
 - Trust level: green (3, 4), yellow (1, 2), red (0).
 - Verdict: safe → green, warning → yellow, blocked → red, listed → cyan.
 - Check verdict: pass → green (as safe), fail → red (as blocked), unverified → yellow `?`. The printed word carries the meaning with color off.
+
+## Reference
+
+Every name `@opena2a/cli-ui` exports, grouped by topic, with what a function takes and returns as its signature declares it. A `?` marks an optional parameter or field. The `renderNextSteps` listed here is the one the package barrel exports; the grammar's command-list variant is described under [Importing the grammar's `renderNextSteps`](#importing-the-grammars-rendernextsteps).
+
+### Meters and divider
+
+- `scoreMeter(value: number, max?: number): string` — The full-width score meter. Takes a score and an optional maximum, both numbers, and returns a string.
+- `miniMeter(value: number, max?: number): string` — The compact meter. Takes a score and an optional maximum, both numbers, and returns a string.
+- `divider(label?: string): string` — The section divider. Takes an optional label and returns a string.
+
+### Verdict words and colors
+
+- `normalizeVerdict(verdict: string): string` — The verdict word normalizer. Takes a verdict string and returns a string.
+- `verdictColor(verdict: string): (text: string) => string` — The color lookup for a verdict. Takes a verdict string and returns a function from string to string.
+- `Verdict` — The type of a registry verdict word. Values: `"safe" | "warning" | "blocked" | "listed"`.
+- `CheckVerdict` — The type of a check's own verdict word. Values: `"pass" | "fail" | "unverified"`.
+
+### Trust levels and scores
+
+- `trustLevelLabel(level: number): string` — The name lookup for a trust level. Takes a level as a number and returns a string.
+- `trustLevelColor(level: number): ChalkInstance` — The color lookup for a trust level. Takes a level as a number and returns a chalk color.
+- `trustLevelLegend(currentLevel: number): string` — The trust ladder. Takes the current level as a number and returns a string.
+- `scoreColor(value: number): (text: string) => string` — The color lookup for a score. Takes a score as a number and returns a function from string to string.
+- `TrustLevel` — The type of a trust level. Values: `0 | 1 | 2 | 3 | 4`.
+
+### Scan age and scan-result texts
+
+- `formatScanAge(lastScannedAt?: string): string | null` — The age text of a scan. Takes an optional timestamp string and returns a string or `null`.
+- `NO_SCAN_RESULT_TEXT: "not scanned, no score"` — The text for a version with no scan result, a string constant.
+- `NO_SCAN_RESULT_SHORT_TEXT: "not scanned"` — The short text for a version with no scan result, a string constant.
+
+### Observations block
+
+- `renderObservationsBlock(input: ObservationsInput): RenderedObservations` — The observations block renderer. Takes one `ObservationsInput` and returns one `RenderedObservations`.
+- `buildCategorySummaries(findings: CategorizableFinding[]): CategorySummary[]` — The category summary builder. Takes an array of `CategorizableFinding` and returns an array of `CategorySummary`.
+- `buildVerdict(severity: { critical: number; high: number; medium: number; low: number }, surface: SurfaceSummary, findings?: VerdictFinding[], compositeScore?: number): { status: VerdictStatus; message: string }` — The scan verdict builder. Takes the four severity counts, a `SurfaceSummary`, an optional array of `VerdictFinding` and an optional composite score, and returns a status with its message.
+- `classifyCategory(finding: CategorizableFinding): string | null` — The category lookup for one finding. Takes a `CategorizableFinding` and returns a category label or `null`.
+- `ALL_CATEGORY_LABELS: string[]` — The category labels, an array of strings.
+- `ObservationsInput` — What `renderObservationsBlock` takes. Fields: `surfaces`, `checks`, `categories`, `verdict`, `artifacts?`, `verbose?`, `width?`.
+- `RenderedObservations` — What `renderObservationsBlock` returns. Fields: `lines`, `artifactLines`, `verdict`.
+- `SurfaceSummary` — The `surfaces` of an `ObservationsInput`, and the second argument of `buildVerdict`. Fields: `kind`, `filesScanned?`, `artifactsCompiled?`, `detected?`, `remote?`.
+- `ChecksSummary` — The `checks` of an `ObservationsInput`. Fields: `staticCount`, `semanticCount`, `skipped?`.
+- `CategorySummary` — One of the `categories` of an `ObservationsInput`, and what `buildCategorySummaries` returns an array of. Fields: `name`, `counts`, `clear`.
+- `ArtifactLine` — One of the `artifacts` of an `ObservationsInput`. Fields: `path`, `type`, `intent`, `capabilityLabels`, `constraintCount`, `weakConstraintCount`.
+- `CategorizableFinding` — A finding as `classifyCategory` and `buildCategorySummaries` take it. Fields: `checkId?`, `name?`, `category?`, `passed`, `severity`.
+- `VerdictFinding` — A finding as `buildVerdict` takes it. Fields: `severity`, `name?`, `checkId?`, `file?`, `line?`, `remediation?`.
+- `VerdictStatus` — The type of the `status` that `buildVerdict` returns. Values: `"safe" | "needs-fix" | "unsafe" | "unknown"`.
+- `RenderedLine` — A line of text with its tone. Fields: `text`, `tone`.
+
+### Analyst findings
+
+- `isRenderableAnalystFinding(af: AnalystFindingLike): boolean` — The renderability test for an analyst finding. Takes an `AnalystFindingLike` and returns a boolean.
+- `formatAnalystDescription(raw: string, opts?: { verbose: boolean; maxLen?: number }): FormattedDescription` — The description formatter. Takes the raw text and optional options (`verbose`, and an optional `maxLen`) and returns a `FormattedDescription`.
+- `capAnalystThreatLevel(rawLevel: string | undefined, confidence: number): { level: string; capped: boolean }` — The threat level cap. Takes a level (a string or `undefined`) and a confidence number, and returns the level with a `capped` boolean.
+- `formatAnalystConfidence(confidence: number): { label: string; numeric: boolean }` — The confidence formatter. Takes a confidence number and returns a label with a `numeric` boolean.
+- `LOW_CONFIDENCE_CAP: 0.8` — The low-confidence cap, a number constant.
+- `AnalystFindingLike` — A finding as `isRenderableAnalystFinding` takes it. Fields: `confidence`, `taskType`, `result`.
+- `FormattedDescription` — What `formatAnalystDescription` returns. Fields: `text`, `truncated`.
+
+### Check block
+
+- `renderCheckBlock(input: CheckBlockInput): RenderedCheck` — The check block renderer. Takes one `CheckBlockInput` and returns one `RenderedCheck`.
+- `CheckBlockInput` — What `renderCheckBlock` takes. Fields: `name`, `packageType?`, `version?`, `trustLevel`, `trustScore`, `verdict`, `scanStatus?`, `communityScans?`, `yourScanAt?`, `lastScannedAt?`, `publisher?`, `permissions?`, `revocation?`.
+- `RenderedCheck` — What `renderCheckBlock` returns. Fields: `header`, `verdict`, `lines`, `meterShown`.
+- `CheckBlockLine` — One of the `lines` of a `RenderedCheck`. Fields: `label`, `value`, `tone`.
+- `CheckTone` — The type of the `tone` of a `CheckBlockLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+- `CheckRevocation` — The type of the `revocation` of a `CheckBlockInput`. Values: `{ state: "listed"; source: string; listedAt: string } | { state: "not-listed"; source: string } | { state: "not-checked"; reason?: string }`.
+
+### Not-found block
+
+- `renderNotFoundBlock(input: NotFoundBlockInput): RenderedNotFound` — The not-found block renderer. Takes one `NotFoundBlockInput` and returns one `RenderedNotFound`.
+- `NotFoundBlockInput` — What `renderNotFoundBlock` takes. Fields: `pkg`, `ecosystem?`, `suggestions?`, `skillFallback?`, `errorHint?`.
+- `RenderedNotFound` — What `renderNotFoundBlock` returns. Fields: `header`, `lines`.
+- `NotFoundBlockLine` — One of the `lines` of a `RenderedNotFound`. Fields: `label?`, `value`, `tone`.
+- `NotFoundTone` — The type of the `tone` of a `NotFoundBlockLine`. Values: `"default" | "warning" | "critical" | "dim" | "good"`.
+
+### Next-steps block
+
+- `renderNextSteps(input: NextStepsInput): RenderedNextSteps` — The next-steps block renderer. Takes one `NextStepsInput` and returns one `RenderedNextSteps`.
+- `NextStepsInput` — What `renderNextSteps` takes. Fields: `ctas`.
+- `RenderedNextSteps` — What `renderNextSteps` returns. Fields: `lines`.
+- `NextStepsCta` — One of the `ctas` of a `NextStepsInput`. Fields: `label`, `command`, `primary?`.
+- `NextStepsLine` — One of the `lines` of a `RenderedNextSteps`. Fields: `bullet`, `label`, `command`, `tone`.
+- `NextStepsTone` — The type of the `tone` of a `NextStepsLine`. Values: `"default" | "good" | "dim"`.
+
+### Version line and telemetry command
+
+- `versionLine(input: VersionLineInput): string` — The version output as one text. Takes one `VersionLineInput` and returns a string.
+- `versionLineParts(input: VersionLineInput): { stdout: string; stderr: string | null }` — The version output in two parts. Takes one `VersionLineInput` and returns an object with a `stdout` string and a `stderr` string or `null`.
+- `runTelemetryCommand(action: TelemetryAction, input: TelemetryCommandInput): string` — The runner of the `telemetry` subcommand. Takes a `TelemetryAction` and one `TelemetryCommandInput`, and returns a string.
+- `VersionLineInput` — What `versionLine` and `versionLineParts` take. Fields: `tool`, `version`, `telemetry?`.
+- `TelemetryStatusLike` — The type of the `telemetry` of a `VersionLineInput`. Fields: `enabled`, `policyURL`, `suppressedBy?`.
+- `TelemetryAction` — The first argument of `runTelemetryCommand`. Values: `"on" | "off" | "status" | "--help" | "-h" | undefined`.
+- `TelemetryCommandInput` — The second argument of `runTelemetryCommand`. Fields: `tool`, `getStatus`, `setOptOut`, `getContributorToken?`.
+
+### Rich check block
+
+- `renderCheckRichBlock(input: CheckRichBlockInput): RenderedRichBlock` — The check block renderer for a skill or an MCP server. Takes one `CheckRichBlockInput` and returns one `RenderedRichBlock`.
+- `CheckRichBlockInput` — What `renderCheckRichBlock` takes. Fields: `name`, `artifactType`, `header`, `hardcodedSecrets`, `latestVersion?`, `skill?`, `mcp?`, `findings`, `verdictReasoning`, `nextSteps`, `alternatives?`, `reportTool?`.
+- `RenderedRichBlock` — What `renderCheckRichBlock` returns. Fields: `header`, `sections`.
+- `RichArtifactType` — The type of the `artifactType` of a `CheckRichBlockInput`. Values: `"skill" | "mcp"`.
+- `RichBlockHeaderSignals` — The `header` of a `CheckRichBlockInput`. Fields: `trustVerdict`, `trustScore?`, `lastScanAge?`, `latestVersionLabel?`, `publisher?`, `license?`, `maintainerCount?`, `downloads?`, `communityScans?`, `findingsCount?`.
+- `RichObservationFinding` — One of the `findings` of a `CheckRichBlockInput`. Fields: `severity`, `ruleId`, `locator`, `description`, `fix?`.
+- `RichAlternativeSuggestion` — One of the `alternatives` of a `CheckRichBlockInput`. Fields: `name`, `tier`, `score?`.
+- `RichBlockMetaLine` — One of the `metaLines` in the header of a `RenderedRichBlock`. Fields: `text`, `tone`.
+- `RichBlockSection` — One of the `sections` of a `RenderedRichBlock`. Fields: `divider`, `dividerTone`, `lines`.
+- `RichBlockSectionLine` — One of the `lines` of a `RichBlockSection`. Fields: `text`, `tone`, `indent`.
+- `RichBlockTone` — The type of the `tone` of a `RichBlockMetaLine` and of a `RichBlockSectionLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### Hardcoded-secrets block
+
+- `renderHardcodedSecretsBlock(input: SecretsBlockInput): RenderedSecretsBlock` — The hardcoded-secrets block renderer. Takes one `SecretsBlockInput` and returns one `RenderedSecretsBlock`.
+- `SecretsBlockInput` — What `renderHardcodedSecretsBlock` takes. Fields: `detected`, `scanCovered`, `latestVersion?`, `packageName?`, `reportTool?`.
+- `RenderedSecretsBlock` — What `renderHardcodedSecretsBlock` returns. Fields: `headerTone`, `lines`.
+- `SecretLike` — One of the `detected` secrets of a `SecretsBlockInput`. Fields: `type`, `typeLabel`, `file`, `line?`, `maskedValue`, `shownChars`, `totalChars`, `shipsInArtifact`, `severity`, `rotationUrl?`, `rotationCommand?`.
+- `SecretsBlockLine` — One of the `lines` of a `RenderedSecretsBlock`. Fields: `indent`, `text`, `tone`.
+- `SecretsTone` — The type of the `tone` of a `SecretsBlockLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### Skill narrative block
+
+- `renderSkillNarrativeBlock(narrative: SkillNarrativeLike): RenderedSkillNarrative` — The skill description renderer. Takes one `SkillNarrativeLike` and returns one `RenderedSkillNarrative`.
+- `renderSkillMisuseNarrative(narrative: SkillNarrativeLike): RenderedMisuseNarrative | null` — The skill misuse paragraph renderer. Takes one `SkillNarrativeLike` and returns one `RenderedMisuseNarrative` or `null`.
+- `SkillNarrativeLike` — What `renderSkillNarrativeBlock` and `renderSkillMisuseNarrative` take. Fields: `skillName`, `activationPhrases`, `behaviorDescription`, `permissions`, `externalServices`, `persistence`, `toolCallsObserved`, `misuseNarrative`.
+- `RenderedSkillNarrative` — What `renderSkillNarrativeBlock` returns. Fields: `header`, `labelWidth`, `lines`.
+- `RenderedMisuseNarrative` — What `renderSkillMisuseNarrative` returns when it does not return `null`. Fields: `header`, `paragraph`.
+- `PermissionStatusLike` — One of the `permissions` of a `SkillNarrativeLike`. Fields: `name`, `declared`, `used`, `status`, `note?`.
+- `ToolCallCountLike` — One of the `toolCallsObserved` of a `SkillNarrativeLike`. Fields: `tool`, `count`.
+- `SkillNarrativeLine` — One of the `lines` of a `RenderedSkillNarrative`. Fields: `indent`, `label`, `value`, `tone`.
+- `SkillNarrativeTone` — The type of the `tone` of a `SkillNarrativeLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### MCP narrative block
+
+- `renderMcpNarrativeBlock(narrative: McpNarrativeLike): RenderedMcpNarrative` — The MCP server description renderer. Takes one `McpNarrativeLike` and returns one `RenderedMcpNarrative`.
+- `McpNarrativeLike` — What `renderMcpNarrativeBlock` takes. Fields: `mcpName`, `tools`, `pathScope`, `network`, `persistence`, `auth`, `sideEffects`.
+- `RenderedMcpNarrative` — What `renderMcpNarrativeBlock` returns. Fields: `header`, `labelWidth`, `lines`.
+- `McpToolLike` — One of the `tools` of an `McpNarrativeLike`. Fields: `name`, `signature`, `description`, `destructive`.
+- `McpNarrativeLine` — One of the `lines` of a `RenderedMcpNarrative`. Fields: `indent`, `label`, `value`, `tone`.
+- `McpNarrativeTone` — The type of the `tone` of an `McpNarrativeLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### Verdict-reasoning block
+
+- `renderVerdictReasoningBlock(input: VerdictReasoningInput): RenderedVerdictReasoning` — The verdict-reasoning block renderer. Takes one `VerdictReasoningInput` and returns one `RenderedVerdictReasoning`.
+- `VerdictReasoningInput` — What `renderVerdictReasoningBlock` takes. Fields: `tier`, `statements`.
+- `RenderedVerdictReasoning` — What `renderVerdictReasoningBlock` returns. Fields: `header`, `lines`.
+- `VerdictReasoningStatementLike` — One of the `statements` of a `VerdictReasoningInput`. Fields: `kind`, `text`.
+- `VerdictReasoningLine` — One of the `lines` of a `RenderedVerdictReasoning`. Fields: `text`, `tone`.
+- `VerdictTier` — The type of the `tier` of a `VerdictReasoningInput`. Values: `"VERIFIED" | "LISTED" | "LISTED_UNSCANNED" | "BLOCKED" | "NOT_FOUND"`.
+- `VerdictTone` — The type of the `tone` of a `VerdictReasoningLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### Action-gradient block
+
+- `renderActionGradientBlock(input: ActionGradientInput): RenderedActionGradient` — The action-gradient block renderer. Takes one `ActionGradientInput` and returns one `RenderedActionGradient`.
+- `ActionGradientInput` — What `renderActionGradientBlock` takes. Fields: `tier`, `steps`.
+- `RenderedActionGradient` — What `renderActionGradientBlock` returns. Fields: `lines`.
+- `NextStepLike` — One of the `steps` of an `ActionGradientInput`. Fields: `weight`, `label`, `command?`, `url?`.
+- `ActionGradientLine` — One of the `lines` of a `RenderedActionGradient`. Fields: `text`, `tone`.
+- `ActionGradientTier` — The type of the `tier` of an `ActionGradientInput`. Values: `"VERIFIED" | "LISTED" | "LISTED_UNSCANNED" | "BLOCKED" | "NOT_FOUND"`.
+- `ActionGradientTone` — The type of the `tone` of an `ActionGradientLine`. Values: `"default" | "good" | "warning" | "critical" | "dim"`.
+
+### Threat-model questions
+
+- `threatModelQuestionsFor(artifactType: ThreatModelArtifactType): readonly string[]` — The question lookup for an artifact type. Takes a `ThreatModelArtifactType` and returns a read-only array of strings.
+- `SKILL_THREAT_MODEL_QUESTIONS: readonly string[]` — The questions for a skill, a read-only array of strings.
+- `MCP_THREAT_MODEL_QUESTIONS: readonly string[]` — The questions for an MCP server, a read-only array of strings.
+- `ThreatModelArtifactType` — The argument of `threatModelQuestionsFor`. Values: `"skill" | "mcp"`.
+
+### Untrusted text
+
+- `sanitizeForTerminal(s: string | undefined | null): string` — The sanitizer for one text. Takes a string, `undefined` or `null` and returns a string.
+- `sanitizeArray(arr: readonly string[] | undefined): string[]` — The sanitizer for a list of texts. Takes a read-only array of strings or `undefined` and returns an array of strings.
+- `escapeForDisplay(text: string): string` — The escaper for composed text. Takes a string and returns a string.
+- `escapePathForDisplay(p: string, sep?: string): string` — The escaper for a bare name or path. Takes the path and an optional separator, both strings, and returns a string.
+- `quotePathForDisplay(p: string, sep?: string): string` — The quoting escaper for a name or path. Takes the path and an optional separator, both strings, and returns a string.
+- `escapeJsonDisplayHazards(json: string): string` — The escaper for a serialized JSON document. Takes the JSON as a string and returns a string.
+- `excerptLinesForDisplay(text: string): string[]` — The escaper for an excerpt of a file. Takes a string and returns an array of strings.
+- `hasDisplayHazard(text: string): boolean` — The display-hazard test for a text. Takes a string and returns a boolean.
+- `DISPLAY_HAZARD_SOURCE: string` — The display-hazard class as a regular-expression source, a string constant.
+
+### Grammar
+
+- `renderVerdict(input: VerdictLineInput, opts?: GrammarRenderOptions): string` — The verdict line renderer. Takes one `VerdictLineInput` and optional `GrammarRenderOptions`, and returns a string.
+- `renderScore(input: ScoreLineInput, opts?: GrammarRenderOptions): string` — The score line renderer. Takes one `ScoreLineInput` and optional `GrammarRenderOptions`, and returns a string.
+- `renderFinding(finding: GrammarFinding, opts?: GrammarRenderOptions): string` — The finding block renderer. Takes one `GrammarFinding` and optional `GrammarRenderOptions`, and returns a string.
+- `renderProgress(input: ProgressInput, sink: ProgressSink, opts?: GrammarRenderOptions): void` — The progress line renderer. Takes one `ProgressInput`, one `ProgressSink` and optional `GrammarRenderOptions`, and returns nothing.
+- `renderError(input: GrammarErrorInput, opts?: GrammarRenderOptions): string` — The error block renderer. Takes one `GrammarErrorInput` and optional `GrammarRenderOptions`, and returns a string.
+- `envelope(input: EnvelopeInput): Envelope` — The `--json` object builder. Takes one `EnvelopeInput` and returns one `Envelope`.
+- `GrammarRenderOptions` — The optional last argument of `renderVerdict`, `renderScore`, `renderFinding`, `renderProgress` and `renderError`. Fields: `color?`, `isTTY?`.
+- `VerdictLineInput` — The first argument of `renderVerdict`. Fields: `verdict`, `summary?`.
+- `ScoreLineInput` — The first argument of `renderScore`. Fields: `score`, `pathTo100?`.
+- `GrammarFinding` — The first argument of `renderFinding`, and one of the `findings` of an `Envelope`. Fields: `severity`, `title`, `file`, `line`, `why`, `verify`, `fix`, `url?`.
+- `GrammarSeverity` — The type of the `severity` of a `GrammarFinding`. Values: `"critical" | "high" | "medium" | "low" | "info"`.
+- `ProgressInput` — The first argument of `renderProgress`. Fields: `label`, `current?`, `total?`.
+- `ProgressSink` — The second argument of `renderProgress`. Fields: `write`, `isTTY?`.
+- `GrammarErrorInput` — The first argument of `renderError`. Fields: `what`, `unchanged`, `next`.
+- `EnvelopeInput` — What `envelope` takes. Fields: `schemaVersion?`, `tool`, `version`, `verdict`, `score`, `findings?`, `nextSteps`, `exitCode`.
+- `Envelope` — What `envelope` returns. Fields: `schemaVersion`, `tool`, `version`, `verdict`, `score`, `findings`, `nextSteps`, `exitCode`.
+
+### Front-door conformance
+
+- `frontDoorConformance(target: FrontDoorTarget): Promise<FrontDoorConformanceResult>` — The front-door conformance runner. Takes one `FrontDoorTarget` and returns a promise of one `FrontDoorConformanceResult`.
+- `FrontDoorTarget` — What `frontDoorConformance` takes. Fields: `bin`, `args?`, `cwd?`, `env?`, `jsonArgs?`, `timeoutMs?`.
+- `FrontDoorConformanceResult` — What the promise of `frontDoorConformance` resolves to. Fields: `pass`, `properties`.
+- `ConformancePropertyResult` — One of the `properties` of a `FrontDoorConformanceResult`. Fields: `property`, `pass`, `observed`.
+- `ConformanceProperty` — The type of the `property` of a `ConformancePropertyResult`. Values: `"verdict-first-line" | "json-envelope-parity" | "exit-code-parity" | "no-ansi-when-disabled" | "commands-parse-against-help"`.
