@@ -34,6 +34,7 @@ interface LocalVerdictFinding {
   checkId?: string;
   file?: string;
   line?: number;
+  remediation?: string;
 }
 import { detectProject, formatProjectType, GENERIC_PROJECT_LABEL } from '../util/detect.js';
 import { CREDENTIAL_PATTERNS, scanCredentialsWithCoverage, type CredentialMatch, type CredentialScanResult } from '../util/credential-patterns.js';
@@ -112,6 +113,21 @@ const CATEGORY_CHECK_ID: Record<FindingCategory, string> = {
 };
 
 /**
+ * What remediates a matched advisory, as the sentence the Verdict closes
+ * with: the install command the finding carries, or its upgrade advice when
+ * the advisory names no single fixed version. Both hold Registry text.
+ */
+function advisoryRemediation(f: Pick<ReportFinding, 'fix' | 'advice'>): string | null {
+  // The command is quoted in backticks, so one that holds a backtick is not
+  // quoted at all: the advice, or no command, stands in for it.
+  const command = f.fix ? printable(f.fix.command).trim() : '';
+  if (command && !command.includes('`')) return `Run \`${command}\` to upgrade.`;
+  const advice = f.advice ? printable(f.advice).trim() : '';
+  if (advice) return advice;
+  return 'Upgrade the package to a version the advisory does not affect.';
+}
+
+/**
  * The terminal Observations block's findings: the Categories line and the
  * Verdict read the list the report's Summary renders (`reportFindings`), so
  * the terminal and the report count the same findings. Titles carry file
@@ -135,7 +151,15 @@ export function observationFindings(reportFindings: ReadonlyArray<ReportFinding>
       passed: false,
       severity,
     });
-    verdictFindings.push({ severity, name, checkId: printable(f.foundBy[0]?.checkId ?? '') });
+    // An advisory is fixed by an upgrade, which `secure --fix` does not
+    // perform: the Verdict closes with the finding's own fix when it leads.
+    const remediation = advisory ? advisoryRemediation(f) : null;
+    verdictFindings.push({
+      severity,
+      name,
+      checkId: printable(f.foundBy[0]?.checkId ?? ''),
+      ...(remediation ? { remediation } : {}),
+    });
   }
   return { categorizable, verdictFindings };
 }

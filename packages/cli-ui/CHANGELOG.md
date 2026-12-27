@@ -35,6 +35,14 @@
   override, the same remedy as under CI.
 
 ### Fixed
+- `buildVerdict` closes a medium/low verdict with the lead finding's own
+  remediation when the finding carries one. `VerdictFinding` takes an
+  optional `remediation`, one sentence naming the action that fixes the
+  finding. The verdict closed with ``Run `secure --fix` to auto-remediate
+  where possible.`` whatever led it, which is the wrong action for a finding
+  no scanner fix repairs, such as a matched advisory that only an upgrade
+  fixes (opena2a#555). A lead finding without one, a blank one, and a verdict
+  for a remote package read as before.
 - `runTelemetryCommand` accepts a status whose `installId` is `null`, which
   `@opena2a/telemetry` reports while telemetry is off, and prints
   `install_id:  none (not kept while telemetry is off)` instead of the value.
