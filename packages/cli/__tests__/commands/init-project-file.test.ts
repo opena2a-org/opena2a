@@ -1,0 +1,249 @@
+/**
+ * `opena2a init` applies the repository's own policy file: `scan.exclude`,
+ * `scan.include` and `scan.checks` change what is scanned, the output says the
+ * file was read and what it removed, and a file that cannot be applied ends
+ * the command instead of being passed over.
+ *
+ * Every case runs `init` in this process on a scratch directory.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { init, INIT_CHECKS } from '../../src/commands/init.js';
+
+interface Run {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+async function run(targetDir: string, format: 'json' | 'text'): Promise<Run> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const origOut = process.stdout.write;
+  const origErr = process.stderr.write;
+  process.stdout.write = ((chunk: unknown) => { out.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: unknown) => { err.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    const exitCode = await init({ targetDir, format, advisories: false, ci: true });
+    return { exitCode, stdout: out.join(''), stderr: err.join('') };
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
+}
+
+/** Text with the colour escapes removed. */
+function plain(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+/** Paths, relative to the scanned directory, that any finding points at. */
+function findingPaths(report: { directory: string; findings: { locations: { file: string }[] }[] }): string[] {
+  return report.findings
+    .flatMap(f => f.locations.map(l => path.relative(report.directory, l.file).split(path.sep).join('/')))
+    .sort();
+}
+
+describe('init with a project file', () => {
+  let dir: string;
+  // Shaped like a provider key, assembled here so no key sits in this file.
+  const fakeKey = 'sk-ant-api03-' + 'A'.repeat(85);
+
+  beforeEach(() => {
+    // realpath: the report names the directory as resolved, and /tmp is a link on macOS.
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-init-policy-')));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'policy-fixture', version: '1.0.0' }));
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.env\nnode_modules\n');
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
+    fs.mkdirSync(path.join(dir, 'vendor'));
+    fs.writeFileSync(path.join(dir, 'vendor', 'config.js'), `const key = "${fakeKey}";\n`);
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'index.js'), 'module.exports = 1;\n');
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('without a project file reports the secret-shaped file, and no project file', async () => {
+    const { exitCode, stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+
+    expect(exitCode).toBe(1);
+    expect(findingPaths(report)).toContain('vendor/config.js');
+    expect(report.credentialFindings).toBe(1);
+    expect('projectFile' in report).toBe(false);
+    expect(report.hygieneChecks.find((c: { label: string }) => c.label === 'Security config'))
+      .toEqual({ label: 'Security config', status: 'info', detail: 'none' });
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).not.toMatch(/Project file/);
+    expect(text).toContain('vendor/config.js:1');
+  });
+
+  it('scan.exclude: the excluded path yields no finding, and --json carries the file and the counts', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude:\n    - vendor\n');
+
+    const { exitCode, stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+
+    expect(exitCode).toBe(0);
+    expect(findingPaths(report)).not.toContain('vendor/config.js');
+    expect(report.credentialFindings).toBe(0);
+    expect(report.projectFile).toEqual({ name: '.opena2a.yaml', pathsRemoved: 1, checksRemoved: 0, checksSkipped: [] });
+    expect(report.hygieneChecks.find((c: { label: string }) => c.label === 'Security config'))
+      .toEqual({ label: 'Security config', status: 'pass', detail: '.opena2a.yaml' });
+  });
+
+  it('scan.exclude: the text output says so in one line', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude:\n    - vendor\n');
+
+    const { exitCode, stdout } = await run(dir, 'text');
+    const lines = plain(stdout).split('\n').filter(line => line.includes('.opena2a.yaml read'));
+
+    expect(exitCode).toBe(0);
+    expect(lines).toEqual(['  Project file .opena2a.yaml read: 1 path and 0 checks left out of this scan']);
+    expect(plain(stdout)).not.toContain('vendor/config.js');
+  });
+
+  it('scan.exclude takes a file path and the ./ and trailing-slash forms', async () => {
+    fs.writeFileSync(path.join(dir, 'opena2a.config.json'), JSON.stringify({ version: 1, scan: { exclude: ['./vendor/config.js'] } }));
+    let report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.credentialFindings).toBe(0);
+    expect(report.projectFile.name).toBe('opena2a.config.json');
+    expect(report.projectFile.pathsRemoved).toBe(1);
+
+    fs.writeFileSync(path.join(dir, 'opena2a.config.json'), JSON.stringify({ version: 1, scan: { exclude: ['vendor/'] } }));
+    report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.credentialFindings).toBe(0);
+  });
+
+  it('scan.include limits the scan to the listed paths', async () => {
+    fs.writeFileSync(path.join(dir, 'src', 'settings.js'), `const other = "${'sk-ant-api03-' + 'B'.repeat(85)}";\n`);
+    fs.writeFileSync(path.join(dir, '.opena2a.yml'), 'version: 1\nscan:\n  include: [src]\n');
+
+    const { exitCode, stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+
+    expect(exitCode).toBe(1);
+    expect(findingPaths(report)).toEqual(['src/settings.js']);
+    expect(report.projectFile.name).toBe('.opena2a.yml');
+    // vendor, and the files at the top level the scans would have read.
+    expect(report.projectFile.pathsRemoved).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a project file with no scan section removes nothing and still passes Security config', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1 }));
+
+    const { exitCode, stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+
+    expect(exitCode).toBe(1);
+    expect(findingPaths(report)).toContain('vendor/config.js');
+    expect(report.projectFile).toEqual({ name: '.opena2a.json', pathsRemoved: 0, checksRemoved: 0, checksSkipped: [] });
+    expect(report.hygieneChecks.find((c: { label: string }) => c.label === 'Security config')?.status).toBe('pass');
+  });
+
+  it('scan.checks limits the checks that run', async () => {
+    fs.rmSync(path.join(dir, '.gitignore'));
+    fs.writeFileSync(path.join(dir, 'server.key'), 'not a real key\n');
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  checks:\n    - credentials\n    - lockfile\n');
+
+    const { stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+    const labels = report.hygieneChecks.map((c: { label: string }) => c.label);
+
+    // The credentials check ran; the key-file and .gitignore checks did not.
+    expect(findingPaths(report)).toEqual(['vendor/config.js']);
+    expect(labels).toContain('Lock file');
+    expect(labels).not.toContain('.gitignore');
+    expect(labels).not.toContain('.env protection');
+    expect(report.actions.map((a: { description: string }) => a.description)).not.toContain('Create .gitignore with .env exclusion');
+    expect(report.projectFile.checksRemoved).toBe(INIT_CHECKS.length - 2);
+    expect(report.projectFile.checksSkipped).toEqual(INIT_CHECKS.filter(c => c !== 'credentials' && c !== 'lockfile'));
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain(`.opena2a.yaml read: 0 paths and ${INIT_CHECKS.length - 2} checks left out of this scan`);
+  });
+
+  it('a check the file removes takes no points: leaving the lock file check out deducts nothing for a lock file', async () => {
+    fs.rmSync(path.join(dir, 'vendor'), { recursive: true });
+    fs.rmSync(path.join(dir, 'package-lock.json'));
+    const all = INIT_CHECKS.filter(c => c !== 'llm-server' && c !== 'shell' && c !== 'advisories');
+
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { checks: all } }));
+    const withCheck = JSON.parse((await run(dir, 'json')).stdout);
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { checks: all.filter(c => c !== 'lockfile') } }));
+    const without = JSON.parse((await run(dir, 'json')).stdout);
+
+    expect(withCheck.hygieneChecks.find((c: { label: string }) => c.label === 'Lock file')?.status).toBe('warn');
+    expect(without.hygieneChecks.find((c: { label: string }) => c.label === 'Lock file')).toBeUndefined();
+    expect(without.scoreBreakdown.configuration.deduction).toBeLessThan(withCheck.scoreBreakdown.configuration.deduction);
+    expect(without.securityScore).toBeGreaterThanOrEqual(withCheck.securityScore);
+  });
+
+  it('a project file that breaks the schema exits non-zero and names the file and the member', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude: vendor\n');
+
+    const text = await run(dir, 'text');
+    expect(text.exitCode).toBe(2);
+    expect(text.stdout).toBe('');
+    expect(plain(text.stderr)).toContain('Project file .opena2a.yaml is not valid: scan.exclude: ');
+    expect(plain(text.stderr)).toContain('Nothing was scanned.');
+
+    const json = await run(dir, 'json');
+    const body = JSON.parse(json.stdout);
+    expect(json.exitCode).toBe(2);
+    expect(body.error).toBe('project-file-invalid');
+    expect(body.file).toBe('.opena2a.yaml');
+    expect(body.member).toBe('scan.exclude');
+    expect(body.message).toContain('.opena2a.yaml');
+    expect(body.message).toContain('scan.exclude');
+    // No report, so no "Security config" pass for a file that merely exists.
+    expect(body.hygieneChecks).toBeUndefined();
+    expect(json.stdout).not.toContain('Security config');
+  });
+
+  it('a project file that does not parse exits non-zero, names the file, and no later name is tried', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan: [unclosed\n');
+    fs.writeFileSync(path.join(dir, 'opena2a.config.json'), JSON.stringify({ version: 1, scan: { exclude: ['vendor'] } }));
+
+    const json = await run(dir, 'json');
+    const body = JSON.parse(json.stdout);
+
+    expect(json.exitCode).toBe(2);
+    expect(body.error).toBe('project-file-invalid');
+    expect(body.file).toBe('.opena2a.yaml');
+    expect(body.message).toContain('does not parse as YAML');
+    expect(json.stdout).not.toContain('Security config');
+
+    const text = await run(dir, 'text');
+    expect(text.exitCode).toBe(2);
+    expect(text.stdout).toBe('');
+    expect(plain(text.stderr)).toContain('Project file .opena2a.yaml is not valid: the file does not parse as YAML');
+  });
+
+  it('a scan.checks entry that is not a check of init is an error naming that entry', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { checks: ['credentials', 'credentails'] } }));
+
+    const json = await run(dir, 'json');
+    const body = JSON.parse(json.stdout);
+
+    expect(json.exitCode).toBe(2);
+    expect(body.file).toBe('.opena2a.json');
+    expect(body.member).toBe('scan.checks[1]');
+    expect(body.message).toContain('"credentails" is not a check of this command');
+  });
+
+  it('a path that leaves the directory is an error naming that entry', async () => {
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { include: ['src', '../elsewhere'] } }));
+
+    const json = await run(dir, 'json');
+    const body = JSON.parse(json.stdout);
+
+    expect(json.exitCode).toBe(2);
+    expect(body.member).toBe('scan.include[1]');
+  });
+});

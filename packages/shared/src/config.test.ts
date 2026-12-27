@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { loadProjectConfig, findProjectRoot } from './config.js';
+import { loadProjectConfig, readProjectConfig, findProjectRoot } from './config.js';
 
 let dir: string;
 
@@ -161,6 +161,77 @@ describe('loadProjectConfig', () => {
 
   it('returns null when no config file exists', () => {
     expect(loadProjectConfig(dir)).toBeNull();
+  });
+});
+
+describe('readProjectConfig', () => {
+  it('says none when the directory holds no project file', () => {
+    expect(readProjectConfig(dir)).toEqual({ status: 'none' });
+  });
+
+  it.each(['.opena2a.yaml', '.opena2a.yml', '.opena2a.json', 'opena2a.config.json'])('loads %s and names it', (name) => {
+    const body = name.endsWith('.json')
+      ? JSON.stringify({ version: 1, scan: { exclude: ['vendor'], checks: ['credentials'] } })
+      : 'version: 1\nscan:\n  exclude: [vendor]\n  checks: [credentials]\n';
+    writeFileSync(join(dir, name), body);
+
+    expect(readProjectConfig(dir)).toEqual({
+      status: 'loaded',
+      file: name,
+      config: { version: 1, scan: { include: ['./'], exclude: ['vendor'], checks: ['credentials'] } },
+    });
+  });
+
+  it('names the file and the member when a value breaks the schema', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude: vendor\n');
+
+    const read = readProjectConfig(dir);
+
+    expect(read).toMatchObject({ status: 'invalid', file: '.opena2a.yaml', member: 'scan.exclude' });
+    expect(read.status === 'invalid' && read.message).toBeTruthy();
+  });
+
+  it('names a list entry by its index', () => {
+    writeFileSync(join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { checks: ['credentials', 1] } }));
+
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', file: '.opena2a.json', member: 'scan.checks[1]' });
+  });
+
+  it('names the version member when it is missing or not 1', () => {
+    writeFileSync(join(dir, '.opena2a.json'), JSON.stringify({ scan: {} }));
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', member: 'version' });
+
+    writeFileSync(join(dir, '.opena2a.json'), JSON.stringify({ version: 2 }));
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', member: 'version' });
+  });
+
+  it('reports a file that is not a mapping at the top level', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), '- version: 1\n');
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', file: '.opena2a.yaml', member: '(top level)' });
+
+    writeFileSync(join(dir, '.opena2a.yaml'), '');
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', file: '.opena2a.yaml', member: '(top level)' });
+  });
+
+  it('reports a file that does not parse, in one line, and does not fall through to a later name', () => {
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 1\nproject: [unclosed\n');
+    writeFileSync(join(dir, 'opena2a.config.json'), JSON.stringify({ version: 1 }));
+
+    const read = readProjectConfig(dir);
+
+    expect(read).toMatchObject({ status: 'invalid', file: '.opena2a.yaml', member: '' });
+    expect(read.status === 'invalid' && read.message).toMatch(/^the file does not parse as YAML: /);
+    expect(read.status === 'invalid' && read.message.includes('\n')).toBe(false);
+    // The lenient loader still passes the file over.
+    expect(loadProjectConfig(dir)).toEqual({ version: 1 });
+  });
+
+  it('reports JSON that does not parse and a YAML tag that would build code', () => {
+    writeFileSync(join(dir, '.opena2a.json'), '{ "version": 1, ');
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', file: '.opena2a.json', member: '' });
+
+    writeFileSync(join(dir, '.opena2a.yaml'), 'version: 1\nhook: !!js/function "function () { return 1; }"\n');
+    expect(readProjectConfig(dir)).toMatchObject({ status: 'invalid', file: '.opena2a.yaml', member: '' });
   });
 });
 

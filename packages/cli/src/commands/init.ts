@@ -33,6 +33,7 @@ import {
   type ScoreBreakdown as ScoreBreakdownShared,
 } from '../util/scoring.js';
 import { hmaCheckCount, hmaChecksPhrase } from '../util/hma-checks.js';
+import { loadProjectPolicy, projectPolicyNotice, type ProjectPolicy } from '../util/project-policy.js';
 
 /**
  * The rerun this command suggests for another directory. The directory is a
@@ -41,6 +42,25 @@ import { hmaCheckCount, hmaChecksPhrase } from '../util/hma-checks.js';
  */
 const INIT_PROJECT_DIR_COMMAND =
   'opena2a init "${PROJECT_DIR:?set PROJECT_DIR to the folder that holds your code}"';
+
+/**
+ * The checks `init` runs, by the names a project file's `scan.checks` selects
+ * them with. A list there limits the run to the checks it names.
+ */
+export const INIT_CHECKS = [
+  'credentials',   // credentials in source files and MCP config files
+  'key-files',     // private key and certificate files, keys embedded in source
+  'env-templates', // credential-shaped values in .env.example-class files
+  'gitignore',     // .gitignore present, .env ignored
+  'lockfile',      // a dependency lock file
+  'mcp',           // MCP config: servers with filesystem or shell access
+  'ai-config',     // AI instruction files exposed to git
+  'skills',        // unsigned skill files
+  'soul',          // override patterns in SOUL.md
+  'llm-server',    // a local LLM server answering without authentication
+  'advisories',    // Registry advisories for the project's dependencies
+  'shell',         // credentials in the shell environment and history
+] as const;
 
 // --- Types ---
 
@@ -113,6 +133,10 @@ interface InitReport {
    *  `count` is then 0 because nothing was compared. */
   advisories: { checked: boolean; count: number; matchedPackages: string[] };
   hmaAvailable: boolean;
+  /** Present only when the directory's project file was read and applied:
+   *  its name, how many paths the scans left out because of it, and the
+   *  checks it removed from the run. */
+  projectFile?: { name: string; pathsRemoved: number; checksRemoved: number; checksSkipped: string[] };
   // Backward compat aliases (v1 consumers)
   trustScore: number;
   grade: string;
@@ -157,6 +181,30 @@ export async function init(options: InitOptions): Promise<number> {
     return 1;
   }
 
+  // The repository's own policy file, read once and applied to every scan
+  // below. A file that is there and cannot be used ends the command: scanning
+  // without it would report on paths and checks the repository left out.
+  const policyLoad = await loadProjectPolicy(targetDir, INIT_CHECKS);
+  if (!policyLoad.ok) {
+    const member = printable(policyLoad.member);
+    const message = printable(policyLoad.message);
+    if (options.format === 'json') {
+      process.stdout.write(JSON.stringify({
+        error: 'project-file-invalid',
+        directory: targetDir,
+        file: policyLoad.file,
+        member,
+        message: `Project file ${policyLoad.file} is not valid: ${member ? `${member}: ` : ''}${message}`,
+      }) + '\n');
+    } else {
+      process.stderr.write(red(`Project file ${policyLoad.file} is not valid: ${member ? `${member}: ` : ''}${message}\n`));
+      process.stderr.write(dim(`  Nothing was scanned. Correct ${policyLoad.file} in ${targetDir}, or remove it to scan without a project policy.\n`));
+    }
+    return 2;
+  }
+  const policy = policyLoad.policy;
+  const scope = { skip: policy.skip };
+
   const startTime = Date.now();
   const isTTY = process.stderr.isTTY && options.format !== 'json';
   const spinner = new Spinner('Scanning project...');
@@ -167,7 +215,10 @@ export async function init(options: InitOptions): Promise<number> {
 
   // 2. Quick credential scan (source files + MCP configs)
   if (isTTY) spinner.update('Scanning for credentials...');
-  const sourceScan = await scanCredentialsWithCoverage(targetDir);
+  const scansCredentials = policy.runs('credentials');
+  const sourceScan = scansCredentials
+    ? await scanCredentialsWithCoverage(targetDir, scope)
+    : { matches: [] as CredentialMatch[], filesScanned: 0 };
   const credentialMatches = sourceScan.matches;
 
   // Scan MCP config files for credentials. The source walk skips the
@@ -175,7 +226,9 @@ export async function init(options: InitOptions): Promise<number> {
   // `mcp.json`, so only the dot-named configs are added to the files-scanned
   // count; `mcp.json` is counted once, by the walk. A config that could not
   // be read (a directory, mode 000) is not counted.
-  const mcpScan = scanMcpCredentialsWithCoverage(targetDir);
+  const mcpScan = scansCredentials
+    ? scanMcpCredentialsWithCoverage(targetDir, scope)
+    : { matches: [] as CredentialMatch[], filesRead: 0 };
   const mcpCreds = mcpScan.matches;
   const mcpConfigsRead = mcpScan.filesRead;
   const seenCredValues = new Set(credentialMatches.map(m => m.value));
@@ -190,7 +243,7 @@ export async function init(options: InitOptions): Promise<number> {
   // credentials by file type, not by string content (#116). Without this
   // pass, kitchen-sink fixtures with `.key` / `.pem` files in source score
   // artificially high.
-  for (const km of scanCryptoKeyFiles(targetDir)) {
+  for (const km of policy.runs('key-files') ? scanCryptoKeyFiles(targetDir, scope) : []) {
     if (!credentialMatches.some(m => m.filePath === km.filePath && m.findingId === km.findingId)) {
       credentialMatches.push(km);
     }
@@ -207,7 +260,9 @@ export async function init(options: InitOptions): Promise<number> {
   // a real exposure that `secure` (HMA CONFIG-004) flags — the `init` buggy
   // corpus tier scored identically to benign. Kept out of `credentialMatches`
   // so protect actions / shield credential events stay migration-only.
-  const templateScan = scanTemplateEnvLeaksWithCoverage(targetDir);
+  const templateScan = policy.runs('env-templates')
+    ? scanTemplateEnvLeaksWithCoverage(targetDir, scope)
+    : { leaks: [] as TemplateEnvLeak[], filesScanned: 0 };
   const templateEnvLeaks = templateScan.leaks;
   const hasTemplateEnvLeak = templateEnvLeaks.length > 0;
 
@@ -215,12 +270,15 @@ export async function init(options: InitOptions): Promise<number> {
 
   // 3. Security hygiene checks
   if (isTTY) spinner.update('Checking environment...');
-  const checks = await runHygieneChecks(targetDir, project, credentialMatches.length, credentialFilesScanned);
+  const checks = await runHygieneChecks(targetDir, project, credentialMatches.length, credentialFilesScanned, policy);
 
   // 4. Check advisories (non-blocking). A configured Registry URL that fails
   // validation leaves the advisories not checked, with the refusal as the
   // reason.
-  const advisoryCheck = await readAdvisories(targetDir, getRegistryUrl, options.advisories === false);
+  let advisoryCheck = await readAdvisories(targetDir, getRegistryUrl, options.advisories === false || !policy.runs('advisories'));
+  if (!policy.runs('advisories') && options.advisories !== false) {
+    advisoryCheck = { ...advisoryCheck, reason: `the project file ${policy.file} leaves the advisories check out` };
+  }
 
   // 5. HMA integration (optional dynamic import)
   if (isTTY) spinner.update('Scanning shell environment...');
@@ -229,11 +287,13 @@ export async function init(options: InitOptions): Promise<number> {
   try {
     const hma = await import('hackmyagent');
     hmaAvailable = true;
-    if (typeof hma.checkShellEnvironment === 'function') {
+    if (!policy.runs('shell')) {
+      // The project file leaves the shell check out.
+    } else if (typeof hma.checkShellEnvironment === 'function') {
       const shellEnv = await hma.checkShellEnvironment();
       if (Array.isArray(shellEnv)) hmaFindings.push(...shellEnv);
     }
-    if (typeof hma.checkShellHistory === 'function') {
+    if (policy.runs('shell') && typeof hma.checkShellHistory === 'function') {
       const shellHistory = await hma.checkShellHistory();
       if (Array.isArray(shellHistory)) hmaFindings.push(...shellHistory);
     }
@@ -250,7 +310,13 @@ export async function init(options: InitOptions): Promise<number> {
   for (const f of hmaFindings) {
     hmaBySeverity[f.severity] = (hmaBySeverity[f.severity] || 0) + 1;
   }
-  const { score, grade, breakdown } = calculateSecurityScore(credsBySeverity, checks, hmaBySeverity, { templateEnvLeak: hasTemplateEnvLeak });
+  // A check the project file removed takes no points: the score reads a
+  // missing "Lock file" row as a missing lock file, so it is given a passed
+  // row of its own here. The report's hygieneChecks do not carry that row.
+  const scoredChecks: HygieneCheck[] = policy.runs('lockfile')
+    ? checks
+    : [...checks, { label: 'Lock file', status: 'pass', detail: 'not checked' }];
+  const { score, grade, breakdown } = calculateSecurityScore(credsBySeverity, scoredChecks, hmaBySeverity, { templateEnvLeak: hasTemplateEnvLeak });
 
   // 8. Generate actions
   const actions = generateActions(credentialMatches, credsBySeverity, checks, groupedFindings, templateEnvLeaks, targetDir);
@@ -338,6 +404,14 @@ export async function init(options: InitOptions): Promise<number> {
       matchedPackages: advisoryCheck.matchedPackages,
     },
     hmaAvailable,
+    ...(policy.file ? {
+      projectFile: {
+        name: policy.file,
+        pathsRemoved: policy.pathsRemoved(),
+        checksRemoved: policy.checksRemoved.length,
+        checksSkipped: policy.checksRemoved,
+      },
+    } : {}),
     // Backward compat aliases
     trustScore: score,
     grade,
@@ -453,6 +527,7 @@ async function runHygieneChecks(
   project: ReturnType<typeof detectProject>,
   credCount: number,
   credFilesScanned: number,
+  policy: ProjectPolicy,
 ): Promise<HygieneCheck[]> {
   const checks: HygieneCheck[] = [];
 
@@ -474,7 +549,9 @@ async function runHygieneChecks(
 
   // .gitignore
   const gitignorePath = path.join(dir, '.gitignore');
-  if (fs.existsSync(gitignorePath)) {
+  if (!policy.runs('gitignore')) {
+    // The project file leaves this check out.
+  } else if (fs.existsSync(gitignorePath)) {
     checks.push({ label: '.gitignore', status: 'pass', detail: 'present' });
 
     // .env protection
@@ -500,15 +577,20 @@ async function runHygieneChecks(
     { file: 'Pipfile.lock', label: 'Pipfile.lock' },
   ];
   const foundLock = lockFiles.find(lf => fs.existsSync(path.join(dir, lf.file)));
-  if (foundLock) {
+  if (!policy.runs('lockfile')) {
+    // The project file leaves this check out.
+  } else if (foundLock) {
     checks.push({ label: 'Lock file', status: 'pass', detail: foundLock.label });
   } else {
     checks.push({ label: 'Lock file', status: 'warn', detail: 'none found' });
   }
 
-  // Security config
-  const securityConfigs = ['.opena2a.yaml', '.opena2a.json', '.opena2a/guard/signatures.json'];
-  const foundConfig = securityConfigs.find(sc => fs.existsSync(path.join(dir, sc)));
+  // Security config: the project file this run read and applied, or the
+  // signature store `guard sign` writes. A file that merely has a project
+  // file's name does not pass: one that cannot be applied ends the command
+  // before this point.
+  const signatureStore = '.opena2a/guard/signatures.json';
+  const foundConfig = policy.file ?? (fs.existsSync(path.join(dir, signatureStore)) ? signatureStore : undefined);
   if (foundConfig) {
     checks.push({ label: 'Security config', status: 'pass', detail: foundConfig });
   } else {
@@ -516,26 +598,26 @@ async function runHygieneChecks(
   }
 
   // MCP config
-  if (project.hasMcp) {
+  if (project.hasMcp && policy.runs('mcp')) {
     checks.push({ label: 'MCP config', status: 'info', detail: 'found' });
   }
 
   // LLM server exposure (lightweight probe of common ports)
-  const llmCheck = await checkLLMServerExposure();
+  const llmCheck = policy.runs('llm-server') ? await checkLLMServerExposure() : null;
   if (llmCheck) {
     checks.push(llmCheck);
   }
 
   // AI-specific configuration scans. `items` is propagated to feed the
   // structured-count path in scoring.ts (closes #125).
-  for (const f of scanMcpConfig(dir)) {
+  for (const f of policy.runs('mcp') ? scanMcpConfig(dir) : []) {
     checks.push({ label: f.label, status: f.status, detail: f.detail, ...(f.items ? { items: f.items } : {}) });
   }
-  const aiCfg = scanAiConfigFiles(dir);
+  const aiCfg = policy.runs('ai-config') ? scanAiConfigFiles(dir) : null;
   if (aiCfg) checks.push({ label: aiCfg.label, status: aiCfg.status, detail: aiCfg.detail });
-  const skills = scanSkillFiles(dir);
+  const skills = policy.runs('skills') ? scanSkillFiles(dir) : null;
   if (skills) checks.push({ label: skills.label, status: skills.status, detail: skills.detail });
-  const soul = scanSoulFile(dir);
+  const soul = policy.runs('soul') ? scanSoulFile(dir) : null;
   if (soul) checks.push({ label: soul.label, status: soul.status, detail: soul.detail });
 
   return checks;
@@ -933,7 +1015,7 @@ function generateActions(
 
   // .gitignore
   const gitignoreCheck = checks.find(c => c.label === '.gitignore');
-  if (gitignoreCheck?.status !== 'pass') {
+  if (gitignoreCheck && gitignoreCheck.status !== 'pass') {
     actions.push({
       description: 'Create .gitignore with .env exclusion',
       command: scoped('opena2a protect'),
@@ -1034,7 +1116,7 @@ function generateNextSteps(
   }
 
   const gitignoreCheck = checks.find(c => c.label === '.gitignore');
-  if (gitignoreCheck?.status !== 'pass') {
+  if (gitignoreCheck && gitignoreCheck.status !== 'pass') {
     steps.push({
       severity: 'high',
       description: 'Create .gitignore with .env exclusion',
@@ -1331,6 +1413,10 @@ function printReport(report: InitReport, elapsed: string, verbose?: boolean): vo
   process.stdout.write(`  ${dim('Project')}      ${projectDisplay}\n`);
   process.stdout.write(`  ${dim('Stack')}        ${report.projectType}\n`);
   process.stdout.write(`  ${dim('Directory')}    ${report.directory}\n`);
+  if (report.projectFile) {
+    const { name, pathsRemoved, checksRemoved } = report.projectFile;
+    process.stdout.write(`  ${dim('Project file')} ${projectPolicyNotice(name, pathsRemoved, checksRemoved)}\n`);
+  }
   process.stdout.write('\n');
 
   // --- Findings section ---

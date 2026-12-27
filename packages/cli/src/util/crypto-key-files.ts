@@ -38,6 +38,7 @@ import * as path from 'node:path';
 import { probeEnv } from './child-env.js';
 import type { CredentialMatch } from './credential-patterns.js';
 import { SKIP_DIRS } from './credential-patterns.js';
+import type { PathSkip } from './project-policy.js';
 import { pathFrom, shellPath, shellWord } from './shell-word.js';
 
 const KEY_FILE_SEVERITY: Record<string, 'critical' | 'medium'> = {
@@ -164,9 +165,15 @@ function describeKeyFile(
   };
 }
 
-export function scanCryptoKeyFiles(targetDir: string): CredentialMatch[] {
+export function scanCryptoKeyFiles(targetDir: string, options: { skip?: PathSkip } = {}): CredentialMatch[] {
   const matches: CredentialMatch[] = [];
+  const skip = options.skip;
   walk(targetDir, (full) => {
+    // Asked only of a file this scan reports, so a file it never looks at
+    // is not counted as left out.
+    const reported = KEY_FILE_SEVERITY[path.extname(full).toLowerCase()] !== undefined
+      || EMBEDDED_KEY_EXTENSIONS.has(path.extname(full).toLowerCase());
+    if (reported && skip?.(full, false)) return;
     const ext = path.extname(full).toLowerCase();
     const severity = KEY_FILE_SEVERITY[ext];
     const relativePath = path.relative(targetDir, full);
@@ -197,11 +204,11 @@ export function scanCryptoKeyFiles(targetDir: string): CredentialMatch[] {
       title: vault ? 'Vault store key' : (TITLE_BY_EXT[ext] ?? 'Key/cert file in source'),
       ...describeKeyFile(severity, isTracked(targetDir, relativePath), vault),
     });
-  });
+  }, skip);
   return matches;
 }
 
-function walk(dir: string, callback: (filePath: string) => void): void {
+function walk(dir: string, callback: (filePath: string) => void, skip?: PathSkip): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -216,7 +223,8 @@ function walk(dir: string, callback: (filePath: string) => void): void {
       // conventionally live. A blanket dot-prefix skip would hide those
       // exact files this scanner exists to surface.
       if (SKIP_DIRS.has(entry.name)) continue;
-      walk(full, callback);
+      if (skip?.(full, true)) continue;
+      walk(full, callback, skip);
     } else if (entry.isFile()) {
       callback(full);
     }

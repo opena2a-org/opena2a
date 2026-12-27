@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CREDENTIAL_PATTERNS, type CredentialMatch } from './credential-patterns.js';
 import { HARDEN_SOUL_LINE_DIGESTS } from './harden-soul-lines.js';
+import type { PathSkip } from './project-policy.js';
 import { normaliseSoulLine, soulLineDigest } from './soul-line.js';
 
 // --- Types ---
@@ -184,7 +185,7 @@ export interface McpCredentialScan {
 }
 
 /** scanMcpCredentials, plus how many dot-named MCP configs it read. */
-export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
+export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: PathSkip } = {}): McpCredentialScan {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>();
   let filesRead = 0;
@@ -192,6 +193,8 @@ export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
+    // The project file's path rule: a config it leaves out is not read.
+    if (options.skip?.(fullPath, false)) continue;
 
     let rawContent: string;
     try {
