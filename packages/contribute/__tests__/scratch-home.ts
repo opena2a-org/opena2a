@@ -5,14 +5,9 @@ import { join } from 'node:path';
 
 /**
  * Give every test of the calling file its own empty `OPENA2A_HOME`, and remove
- * it after the test, so no test sees the files another test left.
+ * it after the test, so no test reads or writes the files under the real home.
  * Returns the path of a file in the current test's directory; with no name,
  * the directory itself. Call it before the file's own `beforeEach`.
- *
- * Keeping tests out of the real home does not rest on this call:
- * `setup-home.ts` gives each file a scratch home before its first line. A
- * test in `scratch-home.test.ts` fails for a file that writes under the home
- * and does not call this.
  */
 export function useScratchHome(): (name?: string) => string {
   let dir = '';
