@@ -479,4 +479,12 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'ignores NODE_USE_ENV_PROXY, execFile(tsx offline-scope-proxy-child.ts) after it, ' +
       'awaited, never alongside the first (#556)',
   },
+  'runtime/init-config-shape.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --import tsx model-call-probe-child.ts <mode> <arp.yaml>) in a scratch HOME ' +
+      'and cwd, one at a time; the child replaces its network functions with stand-ins that refuse ' +
+      'every call',
+  },
 };
