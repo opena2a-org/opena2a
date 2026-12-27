@@ -209,3 +209,49 @@ describe('harden-soul refuses a target it cannot write to', () => {
     expect(r.stderr).toBe('');
   });
 });
+
+describe('harden-soul writes under the path its target check looked at', () => {
+  it('missing/../ab beside an existing ab is hardened as ab', async () => {
+    const ab = path.join(tmp, 'ab');
+    fs.mkdirSync(ab);
+    const given = `${tmp}${path.sep}missing${path.sep}..${path.sep}ab`;
+    const r = await capture(() => hardenSoul({ targetDir: given }));
+
+    expect(r.stderr).toBe('');
+    expect(r.exitCode).toBe(0);
+    expect(mockHardenSoul).toHaveBeenCalledTimes(1);
+    expect(mockHardenSoul.mock.calls[0][0]).toBe(ab);
+  });
+
+  it('missing/../ab with no ab is refused, and the refusal names ab', async () => {
+    const ab = path.join(tmp, 'ab');
+    const given = `${tmp}${path.sep}missing${path.sep}..${path.sep}ab`;
+    const r = await capture(() => hardenSoul({ targetDir: given }));
+
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toBe(
+      `opena2a harden-soul: ${ab} does not exist, so nothing was written.\n`
+      + `  Verify: ls -ld ${ab}\n`,
+    );
+    expect(mockHardenSoul).not.toHaveBeenCalled();
+  });
+
+  it.each([[false], [true]])('an empty target exits 2 as empty (dryRun %s), and nothing is written in the current directory', async (dryRun) => {
+    const cwd = process.cwd();
+    process.chdir(tmp);
+    try {
+      const r = await capture(() => hardenSoul({ targetDir: '', dryRun }));
+
+      expect(r.exitCode).toBe(2);
+      expect(r.stderr).toBe(
+        "opena2a harden-soul: the target is empty (''), so nothing was written.\n"
+        + '  Name a directory, or . for the current one: opena2a harden-soul .\n',
+      );
+      expect(r.stdout).toBe('');
+      expect(mockHardenSoul).not.toHaveBeenCalled();
+      expect(fs.readdirSync(tmp)).toEqual([]);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+});
