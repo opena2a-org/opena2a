@@ -1247,6 +1247,33 @@ describe('mcp-audit', () => {
       });
       expect(registryStub.checkTrust).not.toHaveBeenCalledWith('filesystem-root', expect.anything());
     });
+
+    it('mcp verify --ci sends no lookup and says so; without --ci it sends one', async () => {
+      answerLikeTheRegistry();
+      await captureStdout(() =>
+        mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+      );
+      const verify = (ci: boolean, format: 'text' | 'json') => captureStdout(() =>
+        mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, ci, format }),
+      );
+
+      const text = await verify(true, 'text');
+      const json = await verify(true, 'json');
+      expect(registryStub.checkTrust).not.toHaveBeenCalled();
+      expect(text.exitCode).toBe(0);
+      expect(text.output).toMatch(/Trust score: .*not looked up \(--ci\)/);
+      expect(JSON.parse(json.output)).toMatchObject({
+        status: 'verified',
+        trustScore: null,
+        registryName: '@modelcontextprotocol/server-filesystem',
+        trustLookup: 'skipped',
+      });
+
+      const control = await verify(false, 'text');
+      expect(control.exitCode).toBe(0);
+      expect(control.output).not.toContain('not looked up');
+      expect(registryStub.checkTrust.mock.calls).toEqual([['@modelcontextprotocol/server-filesystem', 'mcp_server']]);
+    });
   });
 
   describe('getIdentityPath', () => {
