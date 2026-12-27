@@ -167,6 +167,20 @@ export {
 // untouched — the grammar variant stays importable from ./grammar.js.
 export * from "./grammar.js";
 export {
+  CONTRIBUTION_KEY_PHRASES,
+  CONTRIBUTION_TOOLS,
+  DIRECTORY_SCAN_COMMANDS,
+  PUBLISHED_SCAN_KEY_PHRASES,
+  PUBLISHING_COMMANDS,
+  contributionChoiceLine,
+  contributionConsentLines,
+  contributionConsentText,
+  describeContributionChoice,
+  type ContributionChoiceLineInput,
+  type ContributionConsentOptions,
+  type KeyPhrase,
+} from "./contribution-consent.js";
+export {
   frontDoorConformance,
   type ConformanceProperty,
   type ConformancePropertyResult,
