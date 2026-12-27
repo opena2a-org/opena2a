@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { POLICY_EXIT_CODE, announcePolicy, enroll, unenroll } from '../../src/commands/enroll.js';
-import { describePolicy, enrollmentDir, loadEnrollment, resolvePolicy } from '../../src/policy/enrollment.js';
+import { describePolicy, enrollmentDir, enrollmentPath, loadEnrollment, readEnrollment, resolvePolicy } from '../../src/policy/enrollment.js';
 import { _resetKeychainForTests } from '../../src/util/keychain.js';
 
 const FIXTURE_TOKEN = 'fixture-enrolment-token-not-a-secret';
@@ -420,6 +420,97 @@ describe('the policy precedence rule', () => {
       expect(logs.join('\n')).toContain(`this machine is ${state}: ${reason}`);
     });
   }
+});
+
+/**
+ * An enrolment file that is there and cannot be used. It used to read as "not
+ * enrolled": the policy step printed nothing and returned 0, also with --ci,
+ * and the machine ran without its organization's policy.
+ */
+describe('an enrolment file that cannot be read', () => {
+  const FAULTS: Array<[string, () => void, RegExp]> = [
+    ['cut short', () => writeFileSync(enrollmentPath(), '{"version":1,"serverUrl":"http'), /it is not a JSON object/],
+    ['empty', () => writeFileSync(enrollmentPath(), ''), /it is not a JSON object/],
+    ['without its machine id', () => {
+      const stored = JSON.parse(readFileSync(enrollmentPath(), 'utf-8')) as Record<string, unknown>;
+      delete stored.machineId;
+      writeFileSync(enrollmentPath(), JSON.stringify(stored));
+    }, /it lacks the server, the machine id or the key reference/],
+    ['not a file that can be opened', () => {
+      rmSync(enrollmentPath());
+      mkdirSync(enrollmentPath());
+    }, /EISDIR/],
+  ];
+
+  beforeEach(() => {
+    writeFileSync(join(project, '.opena2a.yaml'), 'version: 1\nscan:\n  exclude: [from-repository]\n');
+  });
+
+  it.each(FAULTS)('%s: the policy run says so, names the repository file as the source, and --ci stops with exit 7', async (_name, plant, reason) => {
+    await enrolled();
+    plant();
+    const reads = standIn.policyReads;
+
+    expect(readEnrollment()).toMatchObject({ state: 'unreadable', path: enrollmentPath() });
+    const policy = await resolvePolicy({ directory: project });
+    expect(policy).toMatchObject({ source: 'repository', enrolled: true });
+    expect(policy.problem).toMatch(/^This machine's enrolment cannot be read: .*enrollment\.json \(.*\)\. Run "opena2a unenroll", then enrol again\.$/);
+    expect(policy.problem).toMatch(reason);
+    const lines = describePolicy(policy);
+    expect(lines[0]).toMatch(/^Policy: repository file, sha256:[0-9a-f]{64}$/);
+    expect(lines[1]).toMatch(/^ {2}Enrolment: .*enrollment\.json cannot be read \(.*\)\.$/);
+    expect(lines[2]).toBe("  This run is not governed by the organization's policy.");
+
+    // Without --ci the command goes on, having said all of that first.
+    expect(await announcePolicy({ directory: project })).toBe(0);
+    expect(logs.slice(0, 3)).toEqual(lines);
+
+    logs.length = 0;
+    expect(await announcePolicy({ directory: project, ci: true })).toBe(POLICY_EXIT_CODE);
+    expect(logs).toEqual(lines);
+    expect(errors.join('\n')).toMatch(/This machine's enrolment cannot be read: .* Stopping, because --ci was given\./);
+    // The server was not asked: there is no machine id to ask with.
+    expect(standIn.policyReads).toBe(reads);
+  });
+
+  it('no enrolment file at all is still "not enrolled": nothing is printed and --ci does not stop', async () => {
+    expect(readEnrollment()).toEqual({ state: 'none' });
+    expect(await announcePolicy({ directory: project, ci: true })).toBe(0);
+    expect([...logs, ...errors]).toEqual([]);
+  });
+
+  it('enroll status exits 1 with the reason and does not print "Not enrolled"', async () => {
+    await enrolled();
+    writeFileSync(enrollmentPath(), '{ not json');
+    expect(await enroll({ action: 'status' })).toBe(1);
+    expect(errors.join('\n')).toMatch(/This machine's enrolment cannot be read: .*enrollment\.json \(it is not a JSON object\)/);
+    expect([...logs, ...errors].join('\n')).not.toContain('Not enrolled');
+
+    errors.length = 0;
+    expect(await enroll({ action: 'status', json: true })).toBe(1);
+    expect(JSON.parse(logs[0])).toMatchObject({ error: 'enrollment_unreadable' });
+  });
+
+  it('enroll refuses to enrol over it, and sends nothing', async () => {
+    await enrolled();
+    writeFileSync(enrollmentPath(), '{ not json');
+    expect(await enroll({ server: serverUrl, ci: true })).toBe(1);
+    expect(errors.join('\n')).toContain('Run "opena2a unenroll", then enrol again.');
+    expect(standIn.enrollRequests).toHaveLength(1);
+  });
+
+  it('unenroll removes it, says the server was not told, and the machine can enrol again', async () => {
+    await enrolled();
+    writeFileSync(enrollmentPath(), '{ not json');
+    expect(await unenroll({})).toBe(0);
+    expect(logs.join('\n')).toMatch(/The enrolment file could not be read \(it is not a JSON object\)\. It was removed/);
+    expect(logs.join('\n')).toContain('The server could not be told and still lists this machine');
+    expect(existsSync(enrollmentDir())).toBe(false);
+    expect(standIn.deletes).toBe(0);
+
+    expect(await enroll({ server: serverUrl, ci: true })).toBe(0);
+    expect(loadEnrollment()?.machineId).toBe(MACHINE_ID);
+  });
 });
 
 describe('opena2a unenroll', () => {

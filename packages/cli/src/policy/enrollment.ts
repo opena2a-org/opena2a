@@ -19,8 +19,8 @@
  *   5. No repository policy file: the tool's built-in defaults.
  * A server policy replaces the repository file whole; the two are not merged.
  * When an enrolled machine has no server policy to use (2 with nothing
- * fetched yet, or a suspended or removed machine), the result says so in
- * `problem`: the caller prints it and decides whether to stop. It is never
+ * fetched yet, a suspended or removed machine, or an enrolment file that is
+ * there and cannot be read), the result says so in `problem`: the caller prints it and decides whether to stop. It is never
  * reported as a plain repository or default source.
  *
  * Stored under the user home (`~/.opena2a/enrollment/`, or under
@@ -114,12 +114,42 @@ function isString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-/** The stored enrolment, or null when this machine is not enrolled or the file cannot be read. */
-export function loadEnrollment(): Enrollment | null {
+/**
+ * What the enrolment file says about this machine. `unreadable` is a file
+ * that is there and cannot be used (no permission, not JSON, a required
+ * field missing): the machine was enrolled, so it is never treated as one
+ * that was not.
+ */
+export type EnrollmentState =
+  | { state: 'none' }
+  | { state: 'enrolled'; enrollment: Enrollment }
+  | { state: 'unreadable'; path: string; reason: string };
+
+export function readEnrollment(): EnrollmentState {
+  const path = enrollmentPath();
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(enrollmentPath(), 'utf-8')) as Partial<Enrollment>;
-    if (!isString(parsed.serverUrl) || !isString(parsed.machineId) || !isString(parsed.keyRef)) return null;
-    return {
+    raw = readFileSync(path, 'utf-8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Only a file that is not there means "not enrolled".
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { state: 'none' };
+    return { state: 'unreadable', path, reason: code ?? (error instanceof Error ? error.message : String(error)) };
+  }
+  let parsed: Partial<Enrollment>;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') throw new Error('not an object');
+    parsed = value as Partial<Enrollment>;
+  } catch {
+    return { state: 'unreadable', path, reason: 'it is not a JSON object' };
+  }
+  if (!isString(parsed.serverUrl) || !isString(parsed.machineId) || !isString(parsed.keyRef)) {
+    return { state: 'unreadable', path, reason: 'it lacks the server, the machine id or the key reference' };
+  }
+  return {
+    state: 'enrolled',
+    enrollment: {
       version: 1,
       serverUrl: parsed.serverUrl,
       organizationId: isString(parsed.organizationId) ? parsed.organizationId : '',
@@ -128,10 +158,23 @@ export function loadEnrollment(): Enrollment | null {
       keyRef: parsed.keyRef,
       publicKeyFingerprint: isString(parsed.publicKeyFingerprint) ? parsed.publicKeyFingerprint : '',
       enrolledAt: isString(parsed.enrolledAt) ? parsed.enrolledAt : '',
-    };
-  } catch {
-    return null;
-  }
+    },
+  };
+}
+
+/**
+ * The stored enrolment, or null. Null does not tell "not enrolled" from "the
+ * file cannot be read": a caller that decides which policy governs, or that
+ * reports whether the machine is enrolled, uses `readEnrollment()`.
+ */
+export function loadEnrollment(): Enrollment | null {
+  const read = readEnrollment();
+  return read.state === 'enrolled' ? read.enrollment : null;
+}
+
+/** One sentence for a person: the enrolment file is there and cannot be used. */
+export function unreadableEnrollmentMessage(read: { path: string; reason: string }): string {
+  return `This machine's enrolment cannot be read: ${read.path} (${read.reason}). Run "opena2a unenroll", then enrol again.`;
 }
 
 function writePrivate(path: string, content: string): void {
@@ -466,13 +509,16 @@ export interface ResolvedPolicy {
   ageMs?: number;
   /** Why the server's answer of this run was not used, when it was not. */
   serverNote?: string;
+  /** Set when the enrolment file is there and cannot be read: the server could not be asked at all. */
+  enrollmentNote?: string;
   /** Set when the server says this machine is suspended or removed. */
   standing?: { state: 'suspended' | 'removed'; reason: string };
   /**
    * Set when an enrolled machine runs without a policy its server vouches
    * for now or vouched for earlier with the machine in good standing: the
-   * machine is suspended or removed, or the server gave no usable answer and
-   * nothing was fetched before. A caller in CI mode stops on it.
+   * machine is suspended or removed, the server gave no usable answer and
+   * nothing was fetched before, or the enrolment file cannot be read. A
+   * caller in CI mode stops on it.
    */
   problem?: string;
 }
@@ -493,8 +539,20 @@ export interface ResolvePolicyOptions {
 /** Applies the precedence rule at the top of this file. Never throws. */
 export async function resolvePolicy(options: ResolvePolicyOptions = {}): Promise<ResolvedPolicy> {
   const directory = options.directory ?? process.cwd();
-  const enrollment = loadEnrollment();
-  if (!enrollment) return { ...repositoryPolicy(directory), enrolled: false };
+  const read = readEnrollment();
+  if (read.state === 'none') return { ...repositoryPolicy(directory), enrolled: false };
+  if (read.state === 'unreadable') {
+    // An enrolled machine whose enrolment cannot be read: the server cannot
+    // be asked, and the cached policy cannot be matched to an enrolment. The
+    // repository file is named as the source, with the problem beside it.
+    return {
+      ...repositoryPolicy(directory),
+      enrolled: true,
+      enrollmentNote: `${read.path} cannot be read (${read.reason})`,
+      problem: unreadableEnrollmentMessage(read),
+    };
+  }
+  const enrollment = read.enrollment;
 
   const base = {
     enrolled: true,
@@ -610,6 +668,9 @@ export function describePolicy(resolved: ResolvedPolicy): string[] {
   }
   if (resolved.serverNote) {
     lines.push(sentence(`  Server answer: ${resolved.serverNote}`));
+  }
+  if (resolved.enrollmentNote) {
+    lines.push(sentence(`  Enrolment: ${resolved.enrollmentNote}`));
   }
   if (resolved.problem && resolved.source !== 'server-cache' && !resolved.standing) {
     lines.push(`  This run is not governed by the organization's policy.`);

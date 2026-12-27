@@ -279,6 +279,13 @@ const SUSPENDED_ROUTES: Record<string, Route> = {
 };
 const POLICY_SUSPENDED = 'with --ci on a machine enrolled with an AIM server (opena2a enroll): the server says the machine is suspended or removed';
 const POLICY_UNAVAILABLE = 'no policy from the server is available';
+const ENROLMENT_UNREADABLE = 'the stored enrolment cannot be read';
+
+/** An enrolled machine whose enrolment file was cut short, as by a write that did not finish. */
+async function unreadableEnrolment(s: Sandbox, cli: Cli): Promise<void> {
+  await enrolledMachine(s, cli);
+  writeFileSync(join(s.home, '.opena2a', 'enrollment', 'enrollment.json'), '{"version":1,"serverUrl":"http');
+}
 
 async function enrolledMachine(s: Sandbox, cli: Cli): Promise<void> {
   const { status, out } = await cli(['enroll', '--server', s.url, '--ci']);
@@ -303,6 +310,14 @@ function policyCases(args: string[]): ExitCase[] {
       env: ENROLL_ENV,
       routes: ENROLL_ROUTE,
       output: /No policy from \S+ is available, and none was fetched earlier/,
+    },
+    {
+      when: ENROLMENT_UNREADABLE,
+      args,
+      setup: unreadableEnrolment,
+      env: ENROLL_ENV,
+      routes: ENROLL_ROUTE,
+      output: /This machine's enrolment cannot be read: \S+enrollment\.json \(it is not a JSON object\)\. Run "opena2a unenroll", then enrol again\. Stopping, because --ci was given\./,
     },
   ];
 }
@@ -1066,6 +1081,22 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         env: ENROLL_ENV,
         routes: ENROLL_ROUTE,
         output: /Run "opena2a unenroll" before enrolling with https:\/\/other\.example\.com/,
+      },
+      {
+        when: ENROLMENT_UNREADABLE,
+        args: ['enroll', 'status'],
+        setup: unreadableEnrolment,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /This machine's enrolment cannot be read: \S+enrollment\.json \(it is not a JSON object\)/,
+      },
+      {
+        when: ENROLMENT_UNREADABLE,
+        args: (s) => ['enroll', '--server', s.url, '--ci'],
+        setup: unreadableEnrolment,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /Run "opena2a unenroll", then enrol again\./,
       },
       { when: 'an unknown action', args: ['enroll', 'no-such-action'] },
     ],

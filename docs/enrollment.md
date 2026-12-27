@@ -63,6 +63,12 @@ With `--json` these lines go to standard error, so standard output stays one JSO
 
 An enrolled machine does not fall back to the repository file or the defaults without saying so. When the server gives no usable answer and no policy was fetched earlier, the output names the repository file (or none) as the source, adds `This run is not governed by the organization's policy.`, and with `--ci` the command stops with exit status 7 before it runs.
 
+### An enrolment file that cannot be read
+
+A machine whose `enrollment.json` is there and cannot be used (no permission to read it, cut short, not JSON, or without its server, machine id or key reference) is not treated as a machine that was never enrolled. The server cannot be asked, so `init`, `review` and `protect` name the repository file (or none) as the source, say which file cannot be read and why, add `This run is not governed by the organization's policy.`, and with `--ci` stop with exit status 7 before they run. The second line of output reads, for a file that was cut short, `Enrolment: /home/ci/.opena2a/enrollment/enrollment.json cannot be read (it is not a JSON object).`
+
+`opena2a enroll status` and `opena2a enroll --server URL` print the same reason and exit 1; `enroll` does not enrol over the file. `opena2a unenroll` removes the file and the cached policy and exits 0. It cannot tell the server, which still lists the machine, and it does not remove a machine key kept in the OS keychain. Only a machine with no `enrollment.json` at all is "not enrolled".
+
 What these commands do with the policy today: they resolve it, print its source, and stop under `--ci` as described here. They do not yet apply the fields of the policy document (`scan.include`, `scan.exclude`, `scan.checks`, `protect.backend`, `protect.autoFix`) to what they scan or change, whether the document comes from the server or from the repository file.
 
 ### A suspended or removed machine
@@ -112,7 +118,7 @@ opena2a enroll --server https://aim.example.com --ci
 
 With `--ci` the command never prompts: without the variable it exits 1. Running it again on an enrolled machine exits 0 and changes nothing, so the step can run on every job or every device check-in. The variable is needed for that one command only; the policy reads that follow are signed with the machine key.
 
-In a CI job, pass `--ci` to the scan commands as well, so that a suspended or removed runner, or one with no policy from the server, fails the job with exit status 7:
+In a CI job, pass `--ci` to the scan commands as well, so that a suspended or removed runner, one with no policy from the server, or one whose stored enrolment cannot be read, fails the job with exit status 7:
 
 ```bash
 opena2a review --ci

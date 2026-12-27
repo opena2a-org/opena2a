@@ -20,10 +20,11 @@ import {
   describePolicy,
   enrollMachine,
   loadCachedPolicy,
-  loadEnrollment,
   notifyUnenroll,
+  readEnrollment,
   removeLocalEnrollment,
   resolvePolicy,
+  unreadableEnrollmentMessage,
   type Enrollment,
 } from '../policy/enrollment.js';
 
@@ -82,7 +83,11 @@ export async function enroll(options: EnrollOptions): Promise<number> {
   }
   const serverUrl = resolveServerUrl(serverInput);
 
-  const existing = loadEnrollment();
+  const stored = readEnrollment();
+  // Enrolling over a file that cannot be read would leave the server with a
+  // machine record nobody can sign for; the person removes it first.
+  if (stored.state === 'unreadable') return fail(isJson, 'enrollment_unreadable', unreadableEnrollmentMessage(stored));
+  const existing = stored.state === 'enrolled' ? stored.enrollment : null;
   if (existing) {
     if (existing.serverUrl !== serverUrl) {
       return fail(
@@ -139,7 +144,10 @@ export async function enroll(options: EnrollOptions): Promise<number> {
 }
 
 function enrollStatus(isJson: boolean): number {
-  const enrollment = loadEnrollment();
+  const stored = readEnrollment();
+  // Not "Not enrolled": the machine was enrolled, and its policy runs say the same.
+  if (stored.state === 'unreadable') return fail(isJson, 'enrollment_unreadable', unreadableEnrollmentMessage(stored));
+  const enrollment = stored.state === 'enrolled' ? stored.enrollment : null;
   if (!enrollment) {
     if (isJson) console.log(JSON.stringify({ enrolled: false }));
     else console.log('Not enrolled. Run "opena2a enroll --server <url>" to enrol this machine with your organization\'s AIM server.');
@@ -177,13 +185,25 @@ function enrollStatus(isJson: boolean): number {
 
 export async function unenroll(options: { format?: string; json?: boolean }): Promise<number> {
   const isJson = options.json === true || options.format === 'json';
-  const enrollment = loadEnrollment();
+  const stored = readEnrollment();
+  const enrollment = stored.state === 'enrolled' ? stored.enrollment : null;
   if (!enrollment) {
     try {
-      // A file that cannot be parsed is still an enrolment to clear.
+      // A file that cannot be read is still an enrolment to clear.
       removeLocalEnrollment(null);
     } catch (error) {
       return fail(isJson, 'remove_failed', `The enrolment could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (stored.state === 'unreadable') {
+      // Without the file there is no machine id to name and no key to sign with.
+      if (isJson) {
+        console.log(JSON.stringify({ status: 'unenrolled', serverNotified: false, serverError: `the enrolment file could not be read (${stored.reason})` }));
+      } else {
+        console.log(`The enrolment file could not be read (${stored.reason}). It was removed from this machine with the cached policy.`);
+        console.log('The server could not be told and still lists this machine: ask an administrator to remove it. A machine key kept in the OS keychain was not removed.');
+        console.log('Scan policy is read from the repository file again.');
+      }
+      return 0;
     }
     if (isJson) console.log(JSON.stringify({ status: 'not_enrolled' }));
     else console.log('Not enrolled.');
@@ -229,11 +249,14 @@ export interface AnnounceOptions {
  * enrolled it prints nothing and returns 0. On an enrolled machine it prints
  * the governing source and its hash as the first lines of output (on stderr
  * under --json, so stdout stays one JSON document) and, with --ci, returns
- * POLICY_EXIT_CODE when the machine is suspended or removed or has no policy
- * from its server: the caller stops before the command runs.
+ * POLICY_EXIT_CODE when the machine is suspended or removed, has no policy
+ * from its server, or has an enrolment file that cannot be read: the caller
+ * stops before the command runs.
  */
 export async function announcePolicy(options: AnnounceOptions): Promise<number> {
-  if (!loadEnrollment()) return 0;
+  // Only a machine with no enrolment file is "not enrolled": one whose file
+  // cannot be read goes on, and resolvePolicy() states the problem.
+  if (readEnrollment().state === 'none') return 0;
   const policy = await resolvePolicy({ directory: options.directory });
   const print = options.json ? console.error : console.log;
   for (const line of describePolicy(policy)) print(line);
