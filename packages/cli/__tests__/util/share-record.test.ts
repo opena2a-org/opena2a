@@ -257,6 +257,26 @@ describe('the record of an accepted share', () => {
     expect(err).toContain('Published to registry (publishe)');
   });
 
+  it('says why a share failed with --verbose, and nothing without it', async () => {
+    const tooMany = (): void => {
+      registry.publishScan.mockImplementationOnce(async () => {
+        throw Object.assign(new registry.RegistryApiError('Registry API returned 429'), {
+          statusCode: 429,
+          retryAfterSeconds: 30,
+        });
+      });
+    };
+
+    tooMany();
+    expect(await submitScanReport(REGISTRY_URL, report())).toBe(false);
+    expect(err).toBe('');
+
+    tooMany();
+    expect(await submitScanReport(REGISTRY_URL, report(), true)).toBe(false);
+    expect(out).toBe('');
+    expect(err).toBe('Scan report not shared: Registry API returned 429. Retry after 30 seconds.\n');
+  });
+
   it('still reports the share as accepted when the record cannot be written', async () => {
     // HOME names a file, so ~/.opena2a cannot be created under it.
     process.env.HOME = join(home, 'missing', '\0');

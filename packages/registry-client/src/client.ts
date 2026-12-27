@@ -2,6 +2,9 @@ import {
   PackageNotFoundError,
   RegistryApiError,
   classifyHttpStatus,
+  describeNetworkFailure,
+  parseRetryAfter,
+  type RegistryErrorCode,
 } from "./errors.js";
 import { TtlCache } from "./cache.js";
 import type {
@@ -26,6 +29,14 @@ const MAX_TRUST_LEVEL = 4;
 const MIN_TRUST_SCORE = 0;
 const MAX_TRUST_SCORE = 100;
 const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
+const DEFAULT_TIMEOUT_MS = 10000;
+const DEFAULT_CACHE_TTL_MS = 60000;
+/** The longest delay a timer takes; a larger one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+/** Most single-package answers kept in the cache of one client. */
+const MAX_CACHED_ANSWERS = 1000;
+/** Most batch answers kept in the cache of one client. */
+const MAX_CACHED_BATCHES = 50;
 
 function validatePackageName(name: string): void {
   if (typeof name !== "string" || name.length === 0) {
@@ -58,7 +69,10 @@ export interface RegistryClientOptions {
   timeoutMs?: number;
   /** Enable in-memory TTL cache on read methods. Default: true. */
   cache?: boolean;
-  /** TTL in ms for cached responses. Default: 60000. */
+  /**
+   * TTL in ms for cached responses. Default: 60000. The cache keeps at most
+   * 1000 single-package answers and 50 batch answers; the oldest go first.
+   */
   cacheTtlMs?: number;
   /** Override fetch implementation (tests). */
   fetch?: typeof fetch;
@@ -70,21 +84,89 @@ interface RawBatchResponse {
   queriedAt: string;
 }
 
+/**
+ * A batch answer as the cache holds it. When the registry sent one result for
+ * each package asked, `results` is kept in the canonical (sorted) order of the
+ * query, so a later query for the same packages in another order can be
+ * answered in the order it asks.
+ */
+type CachedBatch = BatchResponse;
+
+function describeValue(value: unknown): string {
+  if (typeof value === "number" || typeof value === "boolean" || value === null || value === undefined) {
+    return String(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}...` : value);
+  return Array.isArray(value) ? "an array" : `a ${typeof value}`;
+}
+
+function checkedTimeoutMs(value: unknown): number {
+  if (value === undefined) return DEFAULT_TIMEOUT_MS;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new TypeError(
+      `RegistryClient: timeoutMs must be a number of milliseconds from 1 to ${MAX_TIMER_MS} (got ${describeValue(value)})`,
+    );
+  }
+  return value;
+}
+
+function checkedCacheTtlMs(value: unknown): number {
+  if (value === undefined) return DEFAULT_CACHE_TTL_MS;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new TypeError(
+      `RegistryClient: cacheTtlMs must be a number of milliseconds, 0 or more (got ${describeValue(value)}); to turn the cache off, set cache: false`,
+    );
+  }
+  return value;
+}
+
 export class RegistryClient {
   private readonly baseUrl: string;
+  /** Host and port of `baseUrl`, for messages. */
+  private readonly host: string;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly trustCache?: TtlCache<TrustAnswer>;
-  private readonly batchCache?: TtlCache<BatchResponse>;
+  private readonly batchCache?: TtlCache<CachedBatch>;
 
   constructor(options: RegistryClientOptions) {
+    if (typeof options !== "object" || options === null) {
+      throw new TypeError("RegistryClient: options must be an object with baseUrl and userAgent");
+    }
     if (!options.baseUrl) {
       throw new TypeError("RegistryClient: baseUrl is required");
+    }
+    if (typeof options.baseUrl !== "string") {
+      throw new TypeError(
+        `RegistryClient: baseUrl must be a string (got ${describeValue(options.baseUrl)})`,
+      );
     }
     if (!options.userAgent) {
       throw new TypeError("RegistryClient: userAgent is required");
     }
+    if (typeof options.userAgent !== "string") {
+      throw new TypeError(
+        `RegistryClient: userAgent must be a string (got ${describeValue(options.userAgent)})`,
+      );
+    }
+    if (CONTROL_CHAR_RE.test(options.userAgent)) {
+      throw new TypeError(
+        "RegistryClient: userAgent must not contain a line break or another control character",
+      );
+    }
+    if (options.cache !== undefined && typeof options.cache !== "boolean") {
+      throw new TypeError(
+        `RegistryClient: cache must be true or false (got ${describeValue(options.cache)})`,
+      );
+    }
+    if (options.fetch !== undefined && typeof options.fetch !== "function") {
+      throw new TypeError(
+        `RegistryClient: fetch must be a function (got ${describeValue(options.fetch)})`,
+      );
+    }
+    const timeoutMs = checkedTimeoutMs(options.timeoutMs);
+    const cacheTtlMs = checkedCacheTtlMs(options.cacheTtlMs);
     let parsed: URL;
     try {
       parsed = new URL(options.baseUrl);
@@ -98,16 +180,30 @@ export class RegistryClient {
         `RegistryClient: baseUrl must use http or https (got ${parsed.protocol})`,
       );
     }
+    // The messages below do not repeat the URL: it may hold a password.
+    if (parsed.username !== "" || parsed.password !== "") {
+      throw new TypeError(
+        "RegistryClient: baseUrl must not contain credentials (a user name or password before the host); the client sends none",
+      );
+    }
+    if (parsed.search !== "" || options.baseUrl.includes("?")) {
+      throw new TypeError(
+        "RegistryClient: baseUrl must not contain a query string; the client adds its own to each request",
+      );
+    }
+    if (parsed.hash !== "" || options.baseUrl.includes("#")) {
+      throw new TypeError("RegistryClient: baseUrl must not contain a fragment (#...)");
+    }
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.host = parsed.host;
     this.userAgent = options.userAgent;
-    this.timeoutMs = options.timeoutMs ?? 10000;
+    this.timeoutMs = timeoutMs;
     this.fetchImpl = options.fetch ?? fetch;
 
     const cacheEnabled = options.cache ?? true;
     if (cacheEnabled) {
-      const ttl = options.cacheTtlMs ?? 60000;
-      this.trustCache = new TtlCache<TrustAnswer>(ttl);
-      this.batchCache = new TtlCache<BatchResponse>(ttl);
+      this.trustCache = new TtlCache<TrustAnswer>(cacheTtlMs, MAX_CACHED_ANSWERS);
+      this.batchCache = new TtlCache<CachedBatch>(cacheTtlMs, MAX_CACHED_BATCHES);
     }
   }
 
@@ -123,8 +219,10 @@ export class RegistryClient {
       throw new TypeError("RegistryClient: type contains control characters");
     }
     const cacheKey = JSON.stringify([name, type ?? ""]);
+    // The cache keeps its own copy: what a caller does to an answer it was
+    // given never shows in the next answer.
     const hit = this.trustCache?.get(cacheKey);
-    if (hit) return hit;
+    if (hit) return structuredClone(hit);
 
     const params = new URLSearchParams({
       name,
@@ -141,20 +239,42 @@ export class RegistryClient {
     });
     data.found = !!data.packageId && data.packageId !== NULL_UUID;
 
-    this.trustCache?.set(cacheKey, data);
+    this.trustCache?.set(cacheKey, structuredClone(data));
     return data;
   }
 
   async batchQuery(packages: PackageQuery[]): Promise<BatchResponse> {
+    if (!Array.isArray(packages)) {
+      throw new TypeError(
+        `RegistryClient: packages must be an array of { name, type?, ecosystem? } (got ${describeValue(packages)})`,
+      );
+    }
     for (const p of packages) {
+      if (typeof p !== "object" || p === null) {
+        throw new TypeError(
+          `RegistryClient: each entry of packages must be an object with a name (got ${describeValue(p)})`,
+        );
+      }
       validatePackageName(p.name);
       if (p.type !== undefined && CONTROL_CHAR_RE.test(p.type)) {
         throw new TypeError("RegistryClient: type contains control characters");
       }
     }
-    const cacheKey = canonicalBatchKey(packages);
-    const hit = this.batchCache?.get(cacheKey);
-    if (hit) return hit;
+    // A cached answer is found whatever the order of the query, and is given
+    // back in the order this query asks. An answer that did not have one
+    // result for each package cannot be reordered, so it is kept under the
+    // exact order it was asked in.
+    const query = canonicalBatch(packages);
+    const sameSet = this.batchCache?.get(query.key);
+    if (sameSet) {
+      const results = new Array<TrustAnswer>(sameSet.results.length);
+      query.order.forEach((asked, canonical) => {
+        results[asked] = structuredClone(sameSet.results[canonical]);
+      });
+      return { results, meta: { ...sameSet.meta } };
+    }
+    const sameOrder = this.batchCache?.get(query.orderedKey);
+    if (sameOrder) return structuredClone(sameOrder);
 
     const url = `${this.baseUrl}/api/v1/trust/batch`;
     const raw = await this.request(
@@ -187,7 +307,19 @@ export class RegistryClient {
       },
     };
 
-    this.batchCache?.set(cacheKey, response);
+    if (this.batchCache) {
+      if (response.results.length === packages.length) {
+        this.batchCache.set(
+          query.key,
+          structuredClone({
+            results: query.order.map((asked) => response.results[asked]),
+            meta: response.meta,
+          }),
+        );
+      } else {
+        this.batchCache.set(query.orderedKey, structuredClone(response));
+      }
+    }
     return response;
   }
 
@@ -224,11 +356,22 @@ export class RegistryClient {
       }
     }
     const url = `${this.baseUrl}/api/v1/trust/publish`;
+    let payload: string | undefined;
+    try {
+      payload = JSON.stringify(body);
+    } catch (err) {
+      throw new TypeError(
+        `RegistryClient: submission cannot be written as JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (typeof payload !== "string") {
+      throw new TypeError("RegistryClient: submission must be an object");
+    }
     const response = await this.request(
       url,
       {
         method: "POST",
-        body: JSON.stringify(body),
+        body: payload,
         headers: { "Content-Type": "application/json" },
       },
       { maxBytes: MAX_QUERY_BODY_BYTES, validate: validatePublish },
@@ -284,9 +427,13 @@ export class RegistryClient {
     } catch (err) {
       if (err instanceof RegistryApiError) throw err;
       if (isAbortError(err)) throw timeoutError(this.timeoutMs);
+      throw networkError(err, `while connecting to ${this.host}`);
+    }
+
+    if (typeof response !== "object" || response === null || typeof response.status !== "number") {
       throw new RegistryApiError(
-        `Registry network error: ${err instanceof Error ? err.message : String(err)}`,
-        "network",
+        "Registry returned an unexpected answer: the fetch implementation gave no response object",
+        "invalid_response",
       );
     }
 
@@ -295,12 +442,15 @@ export class RegistryClient {
         discardBody(response);
         throw new PackageNotFoundError(options.packageNameForNotFound);
       }
+      const code = classifyHttpStatus(response.status);
+      const retryAfterSeconds = parseRetryAfter(header(response, "retry-after"));
       const body = await safeText(response, deadline);
       throw new RegistryApiError(
-        `Registry API returned ${response.status}`,
-        classifyHttpStatus(response.status),
+        httpErrorMessage(response.status, code, retryAfterSeconds),
+        code,
         response.status,
         body,
+        { retryAfterSeconds },
       );
     }
 
@@ -313,15 +463,11 @@ export class RegistryClient {
       } catch (err) {
         if (err instanceof RegistryApiError) throw err;
         if (isAbortError(err)) throw timeoutError(this.timeoutMs);
-        throw new RegistryApiError(
-          `Registry network error while reading the answer: ${err instanceof Error ? err.message : String(err)}`,
-          "network",
-          response.status,
-        );
+        throw networkError(err, `while reading the answer from ${this.host}`, response.status);
       }
       if (read.truncated) {
         throw new RegistryApiError(
-          `Registry answer exceeds the ${options.maxBytes}-byte limit`,
+          `Registry answer exceeds the ${options.maxBytes}-byte limit; check that baseUrl points at the registry`,
           "invalid_response",
           response.status,
         );
@@ -365,9 +511,77 @@ function within<T>(promise: Promise<T>, deadline: Promise<never>): Promise<T> {
 
 function timeoutError(timeoutMs: number): RegistryApiError {
   return new RegistryApiError(
-    `Registry request timed out after ${timeoutMs}ms`,
+    `Registry request timed out after ${timeoutMs}ms: retry, or set a larger timeoutMs`,
     "timeout",
   );
+}
+
+/**
+ * A `network` error that says what failed and what to do, and keeps the
+ * runtime's error as `cause`. The runtime's own message is often only
+ * "fetch failed"; the reason is further down its chain of causes.
+ */
+function networkError(err: unknown, where: string, status?: number): RegistryApiError {
+  const failure = describeNetworkFailure(err);
+  const code = failure.code ? ` (${failure.code})` : "";
+  return new RegistryApiError(
+    `Registry network error ${where}: ${failure.what}${code}; ${failure.hint}`,
+    "network",
+    status,
+    undefined,
+    { cause: err },
+  );
+}
+
+/** A response header, or null; hand-built fakes may have no headers at all. */
+function header(response: Response, name: string): string | null {
+  try {
+    const headers = (response as { headers?: unknown }).headers;
+    if (headers && typeof (headers as Headers).get === "function") {
+      return (headers as Headers).get(name);
+    }
+  } catch {
+    // An unreadable header is treated as absent.
+  }
+  return null;
+}
+
+function seconds(n: number): string {
+  return n === 1 ? "1 second" : `${n} seconds`;
+}
+
+const HTTP_ERROR_ADVICE: Record<RegistryErrorCode, string> = {
+  bad_request: "the registry did not accept the request; its reason is in the error's body",
+  unauthorized:
+    "a login was asked for, and this client sends none; check that baseUrl is the registry and whether a proxy in between asks for it",
+  forbidden: "the request was refused; check that baseUrl is the registry, and read the error's body for the reason",
+  not_found: "the endpoint is not at this address; check baseUrl",
+  request_timeout: "the registry gave up waiting for the request; retry",
+  conflict: "the request conflicts with what the registry already holds; its reason is in the error's body",
+  payload_too_large: "the request is larger than the registry accepts; send fewer packages or findings in one call",
+  unprocessable: "the registry read the request and refused its content; its reason is in the error's body",
+  rate_limited: "too many requests; wait before the next one",
+  client_error: "the registry refused the request; its reason is in the error's body",
+  server_error: "the registry failed to answer; retry later",
+  invalid_response: "this status is not an answer the client can use; check baseUrl and any proxy in between",
+  // Not HTTP statuses; listed so that a new code cannot be added without a line here.
+  network: "no answer arrived",
+  timeout: "no answer arrived in time",
+};
+
+function httpErrorMessage(
+  status: number,
+  code: RegistryErrorCode,
+  retryAfterSeconds: number | undefined,
+): string {
+  let advice = HTTP_ERROR_ADVICE[code];
+  if (retryAfterSeconds !== undefined) {
+    const wait = seconds(retryAfterSeconds);
+    if (code === "rate_limited") advice = `too many requests; wait ${wait} before the next one`;
+    else if (code === "server_error") advice = `the registry failed to answer; retry after ${wait}`;
+    else advice = `${advice}; the registry asks for a wait of ${wait} before the next request`;
+  }
+  return `Registry API returned ${status}: ${advice}`;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -379,7 +593,7 @@ function isAbortError(err: unknown): boolean {
 
 function invalidJson(err: unknown, status: number): RegistryApiError {
   return new RegistryApiError(
-    `Registry returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    `Registry returned invalid JSON: ${err instanceof Error ? err.message : String(err)}; check that baseUrl points at the registry and not at a proxy or login page`,
     "invalid_response",
     status,
   );
@@ -546,17 +760,33 @@ function validatePublish(value: unknown, status: number): PublishResponse {
   return value as unknown as PublishResponse;
 }
 
-function canonicalBatchKey(packages: PackageQuery[]): string {
-  const sorted = packages
-    .map((p) => ({
-      name: p.name,
-      type: p.type ?? "",
-      ecosystem: p.ecosystem ?? "",
-    }))
-    .sort((a, b) => {
-      if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-      if (a.type !== b.type) return a.type < b.type ? -1 : 1;
-      return a.ecosystem < b.ecosystem ? -1 : a.ecosystem === b.ecosystem ? 0 : 1;
-    });
-  return JSON.stringify(sorted);
+interface CanonicalBatch {
+  /** The same for every order of the same packages. */
+  key: string;
+  /** Differs for each order. */
+  orderedKey: string;
+  /** `order[c]` is the position in the query of the package at canonical position `c`. */
+  order: number[];
+}
+
+function canonicalBatch(packages: PackageQuery[]): CanonicalBatch {
+  const entries = packages.map((p, index) => ({
+    index,
+    name: p.name,
+    type: p.type ?? "",
+    ecosystem: p.ecosystem ?? "",
+  }));
+  const fields = (list: typeof entries): string =>
+    JSON.stringify(list.map(({ name, type, ecosystem }) => ({ name, type, ecosystem })));
+  // The sort is stable, so a package asked twice keeps its two places apart.
+  const sorted = [...entries].sort((a, b) => {
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+    if (a.type !== b.type) return a.type < b.type ? -1 : 1;
+    return a.ecosystem < b.ecosystem ? -1 : a.ecosystem === b.ecosystem ? 0 : 1;
+  });
+  return {
+    key: fields(sorted),
+    orderedKey: `ordered:${fields(entries)}`,
+    order: sorted.map((e) => e.index),
+  };
 }
