@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 
 // The contribution format's key list, read from the package that owns it.
 import { CONTRIBUTION_WIRE_KEYS } from "../../contribute/src/wire.js";
+// The switch that says whether a batch carries `origin`.
+import { SEND_ORIGIN } from "../../contribute/src/origin.js";
 import {
   CONTRIBUTION_KEY_PHRASES,
   CONTRIBUTION_TOOLS,
   PUBLISHED_SCAN_KEY_PHRASES,
+  PUBLISHING_COMMANDS,
   contributionChoiceLine,
   contributionConsentLines,
   contributionConsentText,
@@ -44,9 +47,15 @@ describe("the phrase table and the contribution format", () => {
   it("leaves out the phrase of a key the format does not hold", () => {
     const withoutToken = CONTRIBUTION_WIRE_KEYS.filter((key) => key !== "contributorToken");
     const lines = contributionConsentLines({ wireKeys: withoutToken });
-    expect(lines.find((line) => line.startsWith("  the batch:"))).toBe(
-      "  the batch: the events, the time the batch was built",
+    expect(flat(lines.join("\n"))).toContain(
+      " the batch: the events, the time the batch was built, one word for where the batch was built (this version does not send it) the events:",
     );
+  });
+
+  it("says of origin that it is not sent for as long as no batch carries it", () => {
+    const phrase = new Map(CONTRIBUTION_KEY_PHRASES).get("origin") ?? "";
+    expect(phrase.startsWith("one word for where the batch was built")).toBe(true);
+    expect(phrase.endsWith("(this version does not send it)")).toBe(!SEND_ORIGIN);
   });
 });
 
@@ -63,11 +72,41 @@ describe("contributionConsentText", () => {
 
   it("lists the members of each object and list under its phrase", () => {
     const read = flat(text);
-    expect(read).toContain("the batch: a token made on this device, the events, the time the batch was built");
+    expect(read).toContain(
+      "the batch: a token made on this device, the events, the time the batch was built, one word for where the batch was built (this version does not send it)",
+    );
     expect(read).toContain("the package scanned: its name, its version, its ecosystem");
     expect(read).toContain(
-      "the findings: the id of the check, its title, its severity, that it did not pass, its description, its category, its attack class",
+      "the findings: the id of the check, the same id as its name, its severity, whether the check passed, an empty message, its category, its attack class",
     );
+  });
+
+  it("names every command that publishes a scan, and what each one reads", () => {
+    expect([...PUBLISHING_COMMANDS]).toEqual(["opena2a detect", "opena2a scan --json", "opena2a check --json"]);
+    const read = flat(text);
+    for (const command of PUBLISHING_COMMANDS) expect(read, command).toContain(command);
+    expect(read).toContain(
+      "Sent as well by opena2a detect, for an installed MCP server package, and by opena2a scan --json and opena2a check --json, for the directory they read, which can be your own project: the published scan:",
+    );
+  });
+
+  it("says a scan is sent under the package name its report carries, and not without one", () => {
+    expect(flat(text)).toContain(
+      "A scan is sent under the package name its report carries. A report that carries no package name is not sent.",
+    );
+    expect(flat(text)).toMatch(/^Share scan results with the OpenA2A Registry\? /);
+    expect(text).not.toMatch(/package scan results/i);
+  });
+
+  it("says which fields of a finding are not published, and that a 404 sends the same fields again", () => {
+    const read = flat(text);
+    expect(read).toContain(
+      "The title, the description, the file path and the line number of a finding are not part of the published scan.",
+    );
+    expect(read).toContain(
+      "When the Registry answers that request with 404, the same fields are sent once more, to the older address of the Registry.",
+    );
+    expect(read).not.toContain("whole scan report");
   });
 
   it("says a token links the batches of this device", () => {
@@ -144,9 +183,9 @@ describe("contributionChoiceLine", () => {
     );
   });
 
-  it("says package scan results are shared when the saved choice is on, and how to stop", () => {
+  it("says scan results are shared when the saved choice is on, and how to stop", () => {
     expect(contributionChoiceLine({ choice: true })).toBe(
-      "Community contribution: enabled. Package scan results are shared with the OpenA2A Registry. Keep the results of one scan --json run on this machine: --no-contribute. Disable: opena2a config contribute off",
+      "Community contribution: enabled. Scan results are shared with the OpenA2A Registry. Keep the results of one scan --json run on this machine: --no-contribute. Disable: opena2a config contribute off",
     );
   });
 

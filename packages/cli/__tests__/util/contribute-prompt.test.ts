@@ -94,7 +94,7 @@ describe('the prompt that offers sharing', () => {
     expect(read).toContain('carries the same token, so the Registry can link them to each other.');
     for (const tool of ['opena2a-cli', 'hackmyagent', 'ai-trust']) expect(read, tool).toContain(tool);
     expect(shown.split('\n').some((line) => line.startsWith('  What you get: '))).toBe(true);
-    expect(read).toContain('the findings: the id of the check, its title, its severity');
+    expect(read).toContain('the findings: the id of the check, the same id as its name, its severity');
     expect(read).toContain('Turn on: opena2a config contribute on');
     expect(read).toContain('Turn off: opena2a config contribute off');
   });

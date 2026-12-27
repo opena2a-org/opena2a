@@ -14,8 +14,9 @@
   that asks whether scan results may be shared with the OpenA2A Registry:
   each field that is sent, built from one phrase per key
   (`CONTRIBUTION_KEY_PHRASES` for the contribution format,
-  `PUBLISHED_SCAN_KEY_PHRASES` for a published scan), what is not sent, the
-  token, the tools the choice covers (`CONTRIBUTION_TOOLS`), what comes back
+  `PUBLISHED_SCAN_KEY_PHRASES` for a published scan), the commands that
+  publish a scan (`PUBLISHING_COMMANDS`), what is not sent, the token, the
+  tools the choice covers (`CONTRIBUTION_TOOLS`), what comes back
   and how to turn sharing on and off. They throw when a key they are given
   has no phrase. `contributionChoiceLine` and `describeContributionChoice`
   give the help footer line for the saved choice.

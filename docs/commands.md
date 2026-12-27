@@ -142,12 +142,13 @@ Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
 
 ```text
-Share package scan results with the OpenA2A Registry? Sharing is off until
-you turn it on.
+Share scan results with the OpenA2A Registry? Sharing is off until you turn
+it on.
 
 Sent in batches while sharing is on. A batch holds these fields:
   the batch: a token made on this device, the events, the time the batch was
-    built
+    built, one word for where the batch was built (this version does not
+    send it)
   the events: the kind of event, the name of the tool, the version of the
     tool, the time of the event, the package scanned, the scan summary, the
     detection summary, the behavior summary, the adoption summary
@@ -168,17 +169,22 @@ Sent in batches while sharing is on. A batch holds these fields:
     succeeded, the number of anomalies seen, the names of the protocols seen
   the adoption summary: the kind of secret backend in use
 
-Sent as well by opena2a detect and opena2a scan --json, for each scan they
-share:
+Sent as well by opena2a detect, for an installed MCP server package, and by
+opena2a scan --json and opena2a check --json, for the directory they read,
+which can be your own project:
   the published scan: the name of the package, its version, its package
     type, its ecosystem, the score, the highest possible score, the name of
     the scanner, the version of the scanner, the findings, the time of
     sending, the verdict
-  the findings: the id of the check, its title, its severity, that it did
-    not pass, its description, its category, its attack class
-When the Registry answers that request with 404, the two commands send the
-whole scan report in its place, with every field the scanner gave each
-finding.
+  the findings: the id of the check, the same id as its name, its severity,
+    whether the check passed, an empty message, its category, its attack
+    class
+A scan is sent under the package name its report carries. A report that
+carries no package name is not sent.
+The title, the description, the file path and the line number of a finding
+are not part of the published scan.
+When the Registry answers that request with 404, the same fields are sent
+once more, to the older address of the Registry.
 
 Not sent: a batch key that is not listed above; the results of opena2a
 review, identity and scan-soul; any scan result while sharing is off, unless

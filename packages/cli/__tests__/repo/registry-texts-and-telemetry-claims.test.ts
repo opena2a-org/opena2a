@@ -53,7 +53,7 @@ const RULED: ReadonlyArray<readonly [text: string, bytes: number, sha256Prefix: 
 /** The runtime channel's config comment. */
 const RUNTIME_COMMENT = 'Opt-in: send ARP runtime anomaly events to the Registry (POST /v1/telemetry/runtime)';
 /** The `--contribute` option's help. */
-const CONTRIBUTE_HELP = "Share this scan with the OpenA2A Registry: its summary, and its findings where the command sends them (detect, and scan with --json)";
+const CONTRIBUTE_HELP = "Share this scan with the OpenA2A Registry: its summary, and its findings where the command sends them (detect, and scan or check of a directory with --json)";
 /** The README's exchange lead, up to its count clause. */
 const LEAD_HEAD = 'opena2a looks things up in the OpenA2A Registry on `init`, `review`, `verify`, `trust`, `claim`, `mcp audit` and `mcp verify`, and on `detect` only when you pass `--registry`: back come the trust level and score the Registry holds for a package, the advisories the Registry publishes, ';
 /** The README's contribution sentence, up to the clause on what the flow becomes. */

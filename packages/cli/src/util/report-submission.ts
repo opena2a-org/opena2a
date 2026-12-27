@@ -2,9 +2,10 @@
  * Scan report submission -- shares detailed scan findings with the OpenA2A Registry
  * when the user has opted in via `opena2a config contribute on`.
  *
- * Two commands send: `detect` sends the scan of an installed MCP server
- * package under that package's name, and `scan --json` sends the report the
- * delegated scanner printed. `review`, `identity` and `scan-soul` send
+ * Three commands send: `detect` sends the scan of an installed MCP server
+ * package under that package's name, and `scan --json` and `check --json` on
+ * a directory send the report the delegated scanner printed, when that
+ * report names a package. `review`, `identity` and `scan-soul` send
  * nothing: they describe the user's own project, agent and governance file,
  * none of which is a package another user can look up.
  *

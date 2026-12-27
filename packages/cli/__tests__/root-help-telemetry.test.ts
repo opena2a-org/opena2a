@@ -148,10 +148,10 @@ describe('opena2a --help contribution line (built CLI)', () => {
     expect(block).not.toContain('are shared with');
   });
 
-  it('says package scan results are shared when the saved choice is on, and how to turn it off', () => {
+  it('says scan results are shared when the saved choice is on, and how to turn it off', () => {
     saveChoice(true);
     expect(contributionBlock()).toContain(
-      'Community contribution: enabled. Package scan results are shared with the OpenA2A Registry. Keep the results of one scan --json run on this machine: --no-contribute. Disable: opena2a config contribute off',
+      'Community contribution: enabled. Scan results are shared with the OpenA2A Registry. Keep the results of one scan --json run on this machine: --no-contribute. Disable: opena2a config contribute off',
     );
   });
 });

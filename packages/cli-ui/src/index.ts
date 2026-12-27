@@ -170,6 +170,7 @@ export {
   CONTRIBUTION_KEY_PHRASES,
   CONTRIBUTION_TOOLS,
   PUBLISHED_SCAN_KEY_PHRASES,
+  PUBLISHING_COMMANDS,
   contributionChoiceLine,
   contributionConsentLines,
   contributionConsentText,

@@ -13,14 +13,22 @@
  *   `CONTRIBUTION_WIRE_KEYS`. A test holds the two lists equal, so a key
  *   added to the format without a phrase fails it.
  * - `PUBLISHED_SCAN_KEY_PHRASES` has one entry for every key of the scan
- *   that `opena2a detect` and `opena2a scan --json` publish. A test in
- *   opena2a-cli holds it to the body that is sent.
+ *   that the commands in `PUBLISHING_COMMANDS` publish. A test in
+ *   opena2a-cli holds it to the body that is sent, and another holds the
+ *   command list to the commands that reach that request.
  *
  * No line here is coloured or indented for a terminal: the caller does that.
  */
 
 /** One key of a format, by its path, and the phrase the text uses for it. */
 export type KeyPhrase = readonly [key: string, phrase: string];
+
+/**
+ * The words that end the phrase of `origin` while the contribution format
+ * lists the key and no batch carries it. A test holds them to the switch in
+ * `@opena2a/contribute` that turns the key on.
+ */
+const ORIGIN_NOT_SENT = "(this version does not send it)";
 
 /**
  * A phrase for every key of the contribution format, in the order of
@@ -31,6 +39,7 @@ export const CONTRIBUTION_KEY_PHRASES: readonly KeyPhrase[] = Object.freeze([
   ["contributorToken", "a token made on this device"],
   ["events", "the events"],
   ["submittedAt", "the time the batch was built"],
+  ["origin", `one word for where the batch was built ${ORIGIN_NOT_SENT}`],
 
   ["events[].type", "the kind of event"],
   ["events[].tool", "the name of the tool"],
@@ -86,8 +95,10 @@ export const CONTRIBUTION_KEY_PHRASES: readonly KeyPhrase[] = Object.freeze([
 ] as const);
 
 /**
- * A phrase for every key of the scan that `opena2a detect` and
- * `opena2a scan --json` publish to the Registry beside the batch.
+ * A phrase for every key of the scan that the commands in
+ * `PUBLISHING_COMMANDS` publish to the Registry beside the batch. A finding
+ * is sent as its check id, twice, with an empty message: its title, its
+ * description and where it was found are not keys of the scan.
  */
 export const PUBLISHED_SCAN_KEY_PHRASES: readonly KeyPhrase[] = Object.freeze([
   ["name", "the name of the package"],
@@ -100,15 +111,27 @@ export const PUBLISHED_SCAN_KEY_PHRASES: readonly KeyPhrase[] = Object.freeze([
   ["toolVersion", "the version of the scanner"],
   ["findings", "the findings"],
   ["findings[].checkId", "the id of the check"],
-  ["findings[].name", "its title"],
+  ["findings[].name", "the same id as its name"],
   ["findings[].severity", "its severity"],
-  ["findings[].passed", "that it did not pass"],
-  ["findings[].message", "its description"],
+  ["findings[].passed", "whether the check passed"],
+  ["findings[].message", "an empty message"],
   ["findings[].category", "its category"],
   ["findings[].attackClass", "its attack class"],
   ["scanTimestamp", "the time of sending"],
   ["verdict", "the verdict"],
 ] as const);
+
+/**
+ * The commands of opena2a-cli that publish a scan beside the batch, as the
+ * text names them: `detect` for an installed MCP server package, and
+ * `scan --json` and `check --json` for the directory they read. `check` with
+ * no target reads the current directory.
+ */
+export const PUBLISHING_COMMANDS: readonly string[] = Object.freeze([
+  "opena2a detect",
+  "opena2a scan --json",
+  "opena2a check --json",
+]);
 
 /** The tools the one saved choice covers. */
 export const CONTRIBUTION_TOOLS: readonly string[] = Object.freeze([
@@ -198,21 +221,24 @@ export function contributionConsentLines(options: ContributionConsentOptions = {
   const wireKeys = options.wireKeys ?? CONTRIBUTION_KEY_PHRASES.map(([key]) => key);
   const command = options.command ?? "opena2a";
   const tools = `${CONTRIBUTION_TOOLS.slice(0, -1).join(", ")} and ${CONTRIBUTION_TOOLS[CONTRIBUTION_TOOLS.length - 1]}`;
+  const [detect, ...directoryScans] = PUBLISHING_COMMANDS;
   const para = (text: string): string[] => wrap(text);
 
   return [
-    ...para("Share package scan results with the OpenA2A Registry? Sharing is off until you turn it on."),
+    ...para("Share scan results with the OpenA2A Registry? Sharing is off until you turn it on."),
     "",
     ...para("Sent in batches while sharing is on. A batch holds these fields:"),
     ...keyLines(wireKeys, CONTRIBUTION_KEY_PHRASES, "the batch"),
     "",
-    ...para("Sent as well by opena2a detect and opena2a scan --json, for each scan they share:"),
+    ...para(`Sent as well by ${detect}, for an installed MCP server package, and by ${directoryScans.join(" and ")}, for the directory they read, which can be your own project:`),
     ...keyLines(
       PUBLISHED_SCAN_KEY_PHRASES.map(([key]) => key),
       PUBLISHED_SCAN_KEY_PHRASES,
       "the published scan",
     ),
-    ...para("When the Registry answers that request with 404, the two commands send the whole scan report in its place, with every field the scanner gave each finding."),
+    ...para("A scan is sent under the package name its report carries. A report that carries no package name is not sent."),
+    ...para("The title, the description, the file path and the line number of a finding are not part of the published scan."),
+    ...para("When the Registry answers that request with 404, the same fields are sent once more, to the older address of the Registry."),
     "",
     ...para("Not sent: a batch key that is not listed above; the results of opena2a review, identity and scan-soul; any scan result while sharing is off, unless that scan is run with --contribute."),
     "",
@@ -257,7 +283,7 @@ export function contributionChoiceLine(input: ContributionChoiceLineInput): stri
   const oneScan = input.oneScan ?? "scan --json";
   const state = `Community contribution: ${describeContributionChoice(input.choice)}.`;
   if (input.choice === true) {
-    return `${state} Package scan results are shared with the OpenA2A Registry. Keep the results of one ${oneScan} run on this machine: --no-contribute. Disable: ${command} config contribute off`;
+    return `${state} Scan results are shared with the OpenA2A Registry. Keep the results of one ${oneScan} run on this machine: --no-contribute. Disable: ${command} config contribute off`;
   }
   if (input.choice === false) {
     return `${state} Saved as off, so scan results are not shared. Enable: ${command} config contribute on`;
