@@ -81,8 +81,20 @@ export interface ContributionEvent {
   };
 }
 
+/**
+ * Where a batch was built: on a user's machine, in CI, inside a test run,
+ * or on one of the project's own machines. One of these four words and
+ * nothing else; `detectOrigin` in `origin.ts` picks it.
+ */
+export type ContributionOrigin = 'user' | 'ci' | 'test' | 'own';
+
 export interface ContributionBatch {
   contributorToken: string;
   events: ContributionEvent[];
   submittedAt: string;
+  /**
+   * Present only while `SEND_ORIGIN` in `origin.ts` is on. A label: it does
+   * not decide whether the batch is sent and is not a sign of trust.
+   */
+  origin?: ContributionOrigin;
 }

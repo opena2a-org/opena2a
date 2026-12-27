@@ -69,22 +69,26 @@ await contribute.flush();
 | `getQueuedEvents(registryUrl?)` | Low-level: read queued events; only those for `registryUrl` when given |
 | `clearQueue(registryUrl?)` | Low-level: clear the local queue; only the events for `registryUrl` when given |
 | `shouldFlush(registryUrl?)` | Check if the events queued for `registryUrl` have reached the flush threshold |
-| `buildBatch(registryUrl?)` | Build a submission batch from the events queued for `registryUrl`; returns `null` when none are queued for it |
+| `buildBatch(registryUrl?)` | Build a submission batch from the events queued for `registryUrl`; returns `null` when none are queued for it. Adds `origin` only while `SEND_ORIGIN` is `true` |
 | `submitBatch(batch, registryUrl?, verbose?)` | Submit a batch to the Registry API; the body is `toWire(batch)`. Resolves `true` only when the Registry accepted it; a `null` or empty batch, or one whose every event `toWire` drops, makes no request and resolves `false` |
 | `toWire(batch)` | The request body for a batch: `{ batch, dropped }`, where `batch` holds only the keys of the [contribution format](#contribution-format) and `dropped` lists the events left out, by index and reason |
 | `CONTRIBUTION_WIRE_KEYS` | Frozen list of every key a batch can hold, by path (`events[].package.name`) |
+| `detectOrigin(env?)` | Where a batch built in `env` (this process's environment when omitted) ran: `user`, `ci`, `test` or `own`. See [Origin](#origin) |
+| `SEND_ORIGIN` | The switch for the `origin` key, `false` in this version: `buildBatch()` adds no `origin` and `toWire` leaves the key out of the request body |
+| `CONTRIBUTION_ORIGINS` | Frozen list of the four values `origin` may hold |
 | `getContributorToken()` | Get or create the contributor token |
 | `peekContributorToken()` | Get the contributor token without creating it; null if there is none yet |
 
 ## Contribution format
 
-A batch is one JSON object sent with `POST` to `/api/v1/contribute` on the Registry. The table lists every key it can hold; `[]` marks a list. A key that is not in the table is not sent: `submitBatch` builds the request body with `toWire(batch)`, which copies only these keys. The same list is exported as `CONTRIBUTION_WIRE_KEYS`, and a test fails when it and this table differ.
+A batch is one JSON object sent with `POST` to `/api/v1/contribute` on the Registry. The table lists every key it can hold; `[]` marks a list. A key that is not in the table is not sent: `submitBatch` builds the request body with `toWire(batch)`, which copies only these keys. The same list is exported as `CONTRIBUTION_WIRE_KEYS`, and a test fails when it and this table differ. One key in the table, `origin`, is not sent in this version; its row says why.
 
 | Key | Type | Meaning | Who fills it |
 |-----|------|---------|--------------|
 | `contributorToken` | string | SHA-256 of the hostname, the user name and a random salt kept in `~/.opena2a/contributor-salt`; the same value for every batch from this machine and user | `buildBatch()` |
 | `events` | list of objects | The queued events for one Registry | `buildBatch()` |
 | `submittedAt` | string | ISO 8601 time the batch was built | `buildBatch()` |
+| `origin` | string | Where the batch was built: one of `user`, `ci`, `test`, `own`, and nothing else (see [Origin](#origin)). Not sent yet: `SEND_ORIGIN` is `false`, because the Registry is not yet known to accept this key; while it is `false`, `buildBatch()` does not add `origin` and `toWire` leaves it out of the request body | `buildBatch()`, once `SEND_ORIGIN` is `true` |
 | `events[].type` | string | Kind of event: one of `scan_result`, `scan_ping`, `detection`, `behavior`, `interaction`, `adoption` | The `contribute` helper, or the tool when it builds the event |
 | `events[].tool` | string | Name of the tool that made the event, e.g. `hackmyagent`. Letters, digits and `.` `_` `-` `@` `/` only | The tool |
 | `events[].toolVersion` | string | Version of that tool | The tool |
@@ -138,6 +142,23 @@ A batch is one JSON object sent with `POST` to `/api/v1/contribute` on the Regis
 - `tool`, `package.name` or a row's `checkId` has a character outside letters, digits, `.`, `_`, `-`, `@`, `/`.
 
 A value of another type than the table gives for its key is not copied. When every event of a batch is left out, no request is made.
+
+### Origin
+
+`origin` says where a batch was built. `detectOrigin()` picks the value from which environment variables are set; the first line that applies gives it:
+
+- `own`: `OPENA2A_OWN_MACHINE` is `1`. The OpenA2A project sets this on its own machines and pipelines. It is read first because those pipelines set CI variables too.
+- `ci`: `CI` or `CONTINUOUS_INTEGRATION` is set, or one of `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`, `DRONE`, `TEAMCITY_VERSION`, `TF_BUILD`, `CODEBUILD_BUILD_ID`, `APPVEYOR`, `BITBUCKET_BUILD_NUMBER`, `HEROKU_TEST_RUN_ID`, `SEMAPHORE`, `WOODPECKER_CI`, `NETLIFY`, `VERCEL`, `CF_PAGES`.
+- `test`: `VITEST`, `JEST_WORKER_ID` or `NODE_TEST_CONTEXT` is set.
+- `user`: none of these is set.
+
+A variable that is empty or holds `0`, `false` or `no` counts as not set. These are the lists `@opena2a/telemetry` reads, and a test fails when the two differ.
+
+The key holds one of the four words. The content of a variable is not copied into it: no host name, job id or repository name.
+
+`origin` is a label. It is not read to decide whether a batch is built or sent: the same events go out for every value, and a value other than the four words is left out of the body while the rest of the batch is sent. It is not a sign of trust either, since any process can set these variables, and it should not raise the weight a receiver gives a batch.
+
+`origin` is not sent in this version. `SEND_ORIGIN` is `false` until the Registry is known to accept the key; setting it to `true` in `src/origin.ts` is the one change that makes `buildBatch()` add `origin` and `toWire` copy it.
 
 To see what is sent, set `OPENA2A_CONTRIBUTE_DEBUG=print`: the exact request body is written to stderr, on one line starting with `[opena2a:contribute]`, before the request is made.
 
