@@ -78,13 +78,52 @@ Five extended hints add a bonus on top of the eight factors: `sessionsProtected`
 | `verify(data, signature, publicKey)` | Verify a signature against a public key (base64 string or `Uint8Array`) |
 | `logEvent(event)` | Append `{ plugin, action, target, result, metadata? }` to the local audit log |
 | `readAuditLog(options?)` | Read audit log entries (`limit` keeps the most recent, `since` takes an ISO timestamp) |
+| `verifyAuditLog()` | Check the chain and the signatures of the local audit log; returns the first line that fails |
 | `loadPolicy(inline?)` | Load the capability policy from `dataDir`, or build one from `{ allow, deny, default }` |
 | `savePolicy(policy)` | Save a capability policy to `dataDir` |
 | `checkCapability(capability, plugin?)` | Check a capability against the policy rules |
 | `calculateTrust()` | Compute the 0-100 trust score and its eight factors |
 | `setTrustHints(hints)` | Report the factors the library cannot observe itself |
 
-Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `getOrCreateIdentity`, `hasIdentity`, `sign`, `verify`, `logEvent`, `readAuditLog`, `loadPolicy`, `savePolicy`, `checkCapability`, `calculateTrust`); each takes the data directory, the policy or the key as an explicit argument.
+Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `getOrCreateIdentity`, `hasIdentity`, `sign`, `verify`, `logEvent`, `readAuditLog`, `verifyAuditLog`, `loadPolicy`, `savePolicy`, `checkCapability`, `calculateTrust`); each takes the data directory, the policy or the key as an explicit argument.
+
+## Audit log format
+
+`logEvent()` appends one JSON line to `audit.jsonl` in `dataDir`. The fields `timestamp`, `plugin`, `action`, `target`, `result` and `metadata` are followed by three more:
+
+| Field | Meaning |
+|-------|---------|
+| `seq` | Position of the line in the chain, counted from 1 |
+| `prevHash` | SHA-256 (hex) of the bytes of the previous line; 64 zeros on the first line of a log |
+| `sig` | Ed25519 signature (base64) by the agent key over the line without `sig` |
+
+A line written before the agent has a key carries `seq` and `prevHash` and no `sig`. Reading the last line and appending the new one happen under one lock (a file named `audit.lock.*` in `dataDir`, removed after each write), so two processes that write to the same log keep one chain. The log rotates at 50 MB and keeps five old files; the first line of a new file carries the hash of the last line of the old one.
+
+```typescript
+const check = aim.verifyAuditLog();
+if (!check.ok) {
+  // The first line that fails: its file, its position in that file,
+  // the seq it carries and what did not match
+  console.error(check.failure);
+}
+```
+
+`verifyAuditLog()` reads the rotated files that are still there, oldest first, then `audit.jsonl`, and stops at the first line that fails. The result holds:
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `true` when no line failed |
+| `failure` | `{ file, line, seq?, reason }` for the first line that failed |
+| `lines` | Lines read |
+| `signed` | Chained lines whose `sig` matched the agent key in `dataDir` |
+| `unsigned` | Chained lines without `sig`, written before the agent had a key |
+| `beforeChain` | Lines without `seq` and `prevHash`, written before the chain began |
+| `predecessorMissing` | `true` when the oldest file continues from a file that is gone; it is checked from its own first line |
+| `notes` | The same in words, and whether the log was read without the lock |
+
+A line without `sig` fails when a signed line comes before it, or when `dataDir` holds an agent key and the line is dated after the key was created or one of the two dates cannot be read. A line without `seq` and `prevHash` fails when it follows a chained line.
+
+`verifyAuditLog()` passes over what is not there: a `dataDir`, a log file or an identity file that does not exist. A directory, log file or identity file that is there and cannot be read makes it throw, so it gives no result for a log it did not read. `logEvent()` throws in the same way, and adds no line, when the log is there and its last line cannot be read. When `dataDir` takes no lock file (a read-only directory), or the wait for the lock runs out, `verifyAuditLog()` reads the log without the lock and says so in `notes`. Logs written by earlier versions stay readable: `readAuditLog()` returns their lines as before.
 
 ## Storage
 

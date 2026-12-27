@@ -95,6 +95,36 @@ export function loadIdentity(dataDir: string): StoredIdentity | null {
 }
 
 /**
+ * Load the identity for a check that must not take a key it could not read for no key at all.
+ * Returns null only when dataDir holds no identity file. A file that is there and cannot be
+ * read, or that does not hold a public key, throws; the error of a failed read keeps its `code`.
+ */
+export function readIdentity(dataDir: string): StoredIdentity | null {
+  const filePath = path.join(dataDir, IDENTITY_FILE);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    const cause = err as NodeJS.ErrnoException;
+    if (cause.code === 'ENOENT') return null;
+    const error: NodeJS.ErrnoException = new Error(`${IDENTITY_FILE} in ${dataDir} cannot be read: ${cause.message}`);
+    if (cause.code) error.code = cause.code;
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || typeof (parsed as { publicKey?: unknown }).publicKey !== 'string') {
+    throw new Error(`${IDENTITY_FILE} in ${dataDir} does not hold an agent key`);
+  }
+  return parsed as StoredIdentity;
+}
+
+/**
  * Whether dataDir holds a readable identity. Never creates one: unlike
  * getOrCreateIdentity, asking has no side effect on disk. A missing or
  * unreadable identity file both answer false, the same two cases in which

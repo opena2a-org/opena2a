@@ -50,6 +50,10 @@ describe('identity', () => {
           action: 'identity_created',
           target: identity.agentId,
           result: 'allowed',
+          // The chain fields every line of the log carries: the first line, signed with the new key
+          seq: 1,
+          prevHash: '0'.repeat(64),
+          sig: expect.any(String),
         },
       ]);
     });
