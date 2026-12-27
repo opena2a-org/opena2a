@@ -99,6 +99,29 @@ describe('enrichFromRegistry', () => {
     expect([...enrichments.keys()]).toEqual(['pkg:mcp_server']);
   });
 
+  it('names the packages of the request that failed, with the reason, and not those of the one answered', async () => {
+    registry.batchQuery.mockImplementation(async (packages: Query[]) => {
+      if (packages[0].ecosystem === 'pypi') throw new Error('timeout');
+      return answerAll(() => 0.9)(packages);
+    });
+
+    const setAside: { reason: string; packages: string[] }[] = [];
+    await enrichFromRegistry(
+      [mcpServerAsset('mcp-server-fetch', 'pypi'), mcpServerAsset('mcp-server-git', 'pypi'), mcpServerAsset('pkg', 'npm')],
+      'https://api.oa2a.org',
+      setAside,
+    );
+
+    expect(setAside).toEqual([{ reason: 'timeout', packages: ['mcp-server-fetch', 'mcp-server-git'] }]);
+  });
+
+  it('sets nothing aside when every request is answered', async () => {
+    registry.batchQuery.mockImplementation(answerAll(() => 0.9));
+    const setAside: { reason: string; packages: string[] }[] = [];
+    await enrichFromRegistry([mcpServerAsset('pkg', 'npm')], 'https://api.oa2a.org', setAside);
+    expect(setAside).toEqual([]);
+  });
+
   it('asks nothing for no assets', async () => {
     expect((await enrichFromRegistry([], 'https://api.oa2a.org')).size).toBe(0);
     expect(registry.batchQuery).not.toHaveBeenCalled();
