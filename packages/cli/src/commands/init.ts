@@ -33,6 +33,9 @@ import {
   type ScoreBreakdown as ScoreBreakdownShared,
 } from '../util/scoring.js';
 import { hmaCheckCount, hmaChecksPhrase } from '../util/hma-checks.js';
+import type { ProjectConfig } from '@opena2a/shared';
+import { scanScope } from '../policy/scan-scope.js';
+import { policyForRun } from './enroll.js';
 
 /**
  * The rerun this command suggests for another directory. The directory is a
@@ -54,6 +57,15 @@ export interface InitOptions {
   verbose?: boolean;
   /** False skips the Registry advisory request (--no-advisories). */
   advisories?: boolean;
+  /**
+   * The scan policy that governs this run: set on a machine enrolled with an
+   * organization's AIM server (policy/enrollment.ts says which source it is
+   * from). Its `scan.include` and `scan.exclude` limit the files the
+   * credential checks read. Null on a machine that is not enrolled. A caller
+   * that has not resolved it leaves it undefined, and the command resolves
+   * it as its first step (policyForRun in ./enroll.ts).
+   */
+  policy?: ProjectConfig | null;
 }
 
 // HygieneCheck and ScoreBreakdown imported from util/scoring.ts
@@ -125,6 +137,14 @@ interface InitReport {
 // --- Core ---
 
 export async function init(options: InitOptions): Promise<number> {
+  // First, on every route here: the policy that governs this run (see
+  // policyForRun). A caller that resolved it hands it over; otherwise it is
+  // resolved now, its source is printed, and a machine that may not run
+  // under --ci stops with that exit status.
+  const governed = await policyForRun(options);
+  if (governed.code !== 0) return governed.code;
+  const policy = governed.policy;
+
   // Refuse an output format init cannot produce before scanning anything.
   // The global `--format` advertises `sarif`, and it used to fall through to
   // the text assessment, so a consumer got neither that format nor an error.
@@ -167,7 +187,9 @@ export async function init(options: InitOptions): Promise<number> {
 
   // 2. Quick credential scan (source files + MCP configs)
   if (isTTY) spinner.update('Scanning for credentials...');
-  const sourceScan = await scanCredentialsWithCoverage(targetDir);
+  // On an enrolled machine the governing policy says which files are read.
+  const inScope = scanScope(policy, targetDir);
+  const sourceScan = await scanCredentialsWithCoverage(targetDir, { inScope });
   const credentialMatches = sourceScan.matches;
 
   // Scan MCP config files for credentials. The source walk skips the
@@ -175,7 +197,7 @@ export async function init(options: InitOptions): Promise<number> {
   // `mcp.json`, so only the dot-named configs are added to the files-scanned
   // count; `mcp.json` is counted once, by the walk. A config that could not
   // be read (a directory, mode 000) is not counted.
-  const mcpScan = scanMcpCredentialsWithCoverage(targetDir);
+  const mcpScan = scanMcpCredentialsWithCoverage(targetDir, inScope);
   const mcpCreds = mcpScan.matches;
   const mcpConfigsRead = mcpScan.filesRead;
   const seenCredValues = new Set(credentialMatches.map(m => m.value));
@@ -191,6 +213,7 @@ export async function init(options: InitOptions): Promise<number> {
   // pass, kitchen-sink fixtures with `.key` / `.pem` files in source score
   // artificially high.
   for (const km of scanCryptoKeyFiles(targetDir)) {
+    if (inScope && !inScope(km.filePath)) continue;
     if (!credentialMatches.some(m => m.filePath === km.filePath && m.findingId === km.findingId)) {
       credentialMatches.push(km);
     }
@@ -207,7 +230,7 @@ export async function init(options: InitOptions): Promise<number> {
   // a real exposure that `secure` (HMA CONFIG-004) flags — the `init` buggy
   // corpus tier scored identically to benign. Kept out of `credentialMatches`
   // so protect actions / shield credential events stay migration-only.
-  const templateScan = scanTemplateEnvLeaksWithCoverage(targetDir);
+  const templateScan = scanTemplateEnvLeaksWithCoverage(targetDir, inScope);
   const templateEnvLeaks = templateScan.leaks;
   const hasTemplateEnvLeak = templateEnvLeaks.length > 0;
 

@@ -148,6 +148,16 @@ export interface ProtectOptions {
   brokerTokenPath?: string;
   /** Override the agent ID sent to the broker. Defaults to "opena2a_protect_cli". */
   grantAgentId?: string;
+  /**
+   * The scan policy that governs this run: set on a machine enrolled with an
+   * organization's AIM server (policy/enrollment.ts says which source it is
+   * from). Its `scan.include` and `scan.exclude` limit the files the
+   * credential checks read, and so the files protect changes. Null on a
+   * machine that is not enrolled. A caller that has not resolved it leaves it
+   * undefined, and the command resolves it as its first step (policyForRun
+   * in ./enroll.ts).
+   */
+  policy?: ProjectConfig | null;
 }
 
 // --- Credential patterns (shared module) ---
@@ -170,10 +180,13 @@ import {
   applyLivenessResults,
   type LivenessResult,
 } from '../util/drift-verification.js';
-import { scanMcpCredentials, scanAiConfigFiles } from '../util/ai-config.js';
+import { scanMcpCredentialsWithCoverage, scanAiConfigFiles } from '../util/ai-config.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
 import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
+import type { ProjectConfig } from '@opena2a/shared';
+import { scanScope, type InScanScope } from '../policy/scan-scope.js';
+import { policyForRun } from './enroll.js';
 import { BrokerClient, GrantDeniedError, BrokerGrantError, BrokerUnexpectedStatusError, DEFAULT_SOCKET_PATH } from '../aap/index.js';
 
 /**
@@ -252,6 +265,14 @@ function reportedLivenessResults(
  * Main protect command. Scans for credentials, migrates to vault, verifies clean.
  */
 export async function protect(options: ProtectOptions): Promise<number> {
+  // First, on every route here: the policy that governs this run (see
+  // policyForRun). A caller that resolved it hands it over; otherwise it is
+  // resolved now, its source is printed, and a machine that may not run
+  // under --ci stops with that exit status.
+  const governed = await policyForRun(options);
+  if (governed.code !== 0) return governed.code;
+  const policy = governed.policy;
+
   const startTime = Date.now();
   const targetDir = path.resolve(options.targetDir);
 
@@ -273,10 +294,13 @@ export async function protect(options: ProtectOptions): Promise<number> {
   const spinner = new Spinner('Scanning for credentials...');
   spinner.start();
 
-  let matches = await scanForCredentials(targetDir);
+  // On an enrolled machine the governing policy says which files are read:
+  // a file it leaves out is not opened, not reported and not changed.
+  const inScope = scanScope(policy, targetDir);
+  let matches = await scanForCredentials(targetDir, inScope);
 
   // Also scan MCP config files (skipped by walkFiles due to dot-file/JSON filtering)
-  const mcpCreds = scanMcpCredentials(targetDir);
+  const mcpCreds = scanMcpCredentialsWithCoverage(targetDir, inScope).matches;
   const seenValues = new Set(matches.map(m => m.value));
   for (const mc of mcpCreds) {
     if (!seenValues.has(mc.value)) {
@@ -289,7 +313,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
   // protect cannot migrate these to a vault — they're binary key material that
   // requires CA-side rotation — but surfacing them tells the user the file is
   // a credential and what to do about it. Closes #126.
-  const keyFiles: KeyFileFinding[] = scanCryptoKeyFiles(targetDir).map(m => ({
+  const keyFiles: KeyFileFinding[] = scanCryptoKeyFiles(targetDir).filter(m => !inScope || inScope(m.filePath)).map(m => ({
     filePath: m.filePath,
     relativePath: path.relative(targetDir, m.filePath),
     findingId: m.findingId as 'CRED-KEYFILE' | 'CRED-CERTFILE',
@@ -672,7 +696,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
       spinner.start();
     }
 
-    const remainingMatches = (await scanForCredentials(targetDir))
+    const remainingMatches = (await scanForCredentials(targetDir, inScope))
       .filter(m => {
         // Exclude .env files from verification -- credentials are supposed to be there
         const basename = path.basename(m.filePath);
@@ -833,7 +857,7 @@ export function leftInSource(results: MigrationResult[]): MigrationResult[] {
 
 // --- Scanning ---
 
-async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]> {
+async function scanForCredentials(targetDir: string, inScope?: InScanScope): Promise<CredentialMatch[]> {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>(); // dedup by value+file
   // Loaded once before the walk so per-value label refinement + catalog
@@ -843,6 +867,7 @@ async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]>
   const knownExampleKeys = await loadKnownExampleKeys();
 
   walkFiles(targetDir, (filePath) => {
+    if (inScope && !inScope(filePath)) return;
     let content: string;
     try {
       content = fs.readFileSync(filePath, 'utf-8');

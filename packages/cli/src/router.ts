@@ -92,7 +92,11 @@ export async function dispatchCommand(
   args: string[],
   globalOptions: Partial<RunOptions> = {}
 ): Promise<number> {
-  // Handle 'protect' directly (not adapter-based — it orchestrates HMA + Secretless)
+  // Handle 'protect' directly (not adapter-based — it orchestrates HMA + Secretless).
+  // No policy is handed to protect or to init here: each resolves the policy
+  // that governs the run as its first step (policyForRun in commands/enroll.ts),
+  // so a run started from guided mode or a natural-language match is held to
+  // the organization's policy like one typed in full.
   if (command === 'protect') {
     const targetDir = args[0] ?? process.cwd();
     const grantIdx = args.indexOf('--grant');

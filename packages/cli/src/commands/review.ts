@@ -54,6 +54,9 @@ import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import { hmaCheckCount } from '../util/hma-checks.js';
 import { generateReviewHtml } from '../report/review-html.js';
 import type { EventSeverity, RiskLevel } from '../shield/types.js';
+import type { ProjectConfig } from '@opena2a/shared';
+import { scanScope } from '../policy/scan-scope.js';
+import { policyForRun } from './enroll.js';
 
 // --- Types ---
 
@@ -71,6 +74,15 @@ export interface ReviewOptions {
   quiet?: boolean;
   /** False skips the Registry advisory request (--no-advisories). */
   advisories?: boolean;
+  /**
+   * The scan policy that governs this run: set on a machine enrolled with an
+   * organization's AIM server (policy/enrollment.ts says which source it is
+   * from). Its `scan.include` and `scan.exclude` limit the files the
+   * credential checks read. Null on a machine that is not enrolled. A caller
+   * that has not resolved it leaves it undefined, and the command resolves
+   * it as its first step (policyForRun in ./enroll.ts).
+   */
+  policy?: ProjectConfig | null;
 }
 
 /** Output formats review produces, as `review --help` names them (index.ts).
@@ -498,6 +510,14 @@ function joinWords(items: string[]): string {
 // --- Core ---
 
 export async function review(options: ReviewOptions): Promise<number> {
+  // First, on every route here: the policy that governs this run (see
+  // policyForRun). A caller that resolved it hands it over; otherwise it is
+  // resolved now, its source is printed, and a machine that may not run
+  // under --ci stops with that exit status.
+  const governed = await policyForRun(options);
+  if (governed.code !== 0) return governed.code;
+  const policy = governed.policy;
+
   // Refuse an output format review cannot produce before running any phase.
   // It used to fall through to text output and an HTML report with exit 0, so
   // a `--format sarif` pipeline received neither SARIF nor an error. Exit 2
@@ -561,7 +581,8 @@ export async function review(options: ReviewOptions): Promise<number> {
   progress(1, 'Scanning project...');
   // One credential walk per review: Phase 1 scores what it found and Phase 2
   // reports it, so the tree is read once, not once per phase.
-  const credentialScan = await scanCredentialsWithCoverage(targetDir);
+  // On an enrolled machine the governing policy says which files are read.
+  const credentialScan = await scanCredentialsWithCoverage(targetDir, { inScope: scanScope(policy, targetDir) });
   const initData = await runInitPhase(
     targetDir, credentialScan.matches, credentialScan.filesScanned, options.advisories === false,
   );

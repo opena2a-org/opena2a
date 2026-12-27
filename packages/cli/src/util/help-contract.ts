@@ -105,6 +105,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
       ['4', 'the broker is unreachable, rejected the token (401), answered 200 without a JSON body, or its socket belongs to another user'],
       ['5', 'the --grant check failed unexpectedly'],
       ['6', 'the broker answered with a status other than 200, 401 or 403'],
+      ['7', 'with --ci on a machine enrolled with an AIM server (opena2a enroll): the server says the machine is suspended or removed, no policy from the server is available, or the stored enrolment cannot be read'],
     ],
     json: 'prints the result as JSON and skips the confirmation prompt; when stdin is not a terminal, --ci is still needed',
     ci: 'migrates without prompting (needed when stdin is not a terminal), does not print the finding explanations, and skips the vault upgrade offer after a migration',
@@ -147,6 +148,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
       ['0', 'the assessment ran and found no critical next step'],
       ['1', 'a critical next step was found, or the directory does not exist'],
       ['2', 'an unsupported --format'],
+      ['7', 'with --ci on a machine enrolled with an AIM server (opena2a enroll): the server says the machine is suspended or removed, no policy from the server is available, or the stored enrolment cannot be read'],
     ],
     json: 'prints the assessment as JSON',
     ci: 'no effect',
@@ -192,6 +194,22 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
     json: 'prints the login state as JSON',
     ci: 'no effect',
   },
+  enroll: {
+    exit: [
+      ['0', 'the machine was enrolled, it was already enrolled with that server, or status was printed'],
+      ['1', 'no --server, no enrolment token, the server refused the enrolment or could not be reached, the machine is enrolled with another server, the stored enrolment cannot be read, or an unknown action'],
+    ],
+    json: 'prints the result as JSON',
+    ci: 'does not ask for the enrolment token; without OPENA2A_ENROLL_TOKEN it exits 1',
+  },
+  unenroll: {
+    exit: [
+      ['0', 'the enrolment was removed from this machine, also when the server could not be told, or there was none'],
+      ['1', 'the enrolment could not be removed'],
+    ],
+    json: 'prints the result as JSON',
+    ci: 'no effect',
+  },
   identity: {
     exit: [
       ['0', 'the subcommand succeeded'],
@@ -213,6 +231,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
       ['0', 'the composite score is 50 or higher'],
       ['1', 'the score is below 50'],
       ['2', 'the directory does not exist, an unsupported --format, --quiet together with --verbose, or the HTML report could not be written'],
+      ['7', 'with --ci on a machine enrolled with an AIM server (opena2a enroll): the server says the machine is suspended or removed, no policy from the server is available, or the stored enrolment cannot be read'],
     ],
     json: 'prints the results as JSON; the HTML report is written only with --report',
     ci: 'does not open the report in a browser',

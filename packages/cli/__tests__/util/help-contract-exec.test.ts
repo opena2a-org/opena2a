@@ -26,6 +26,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -260,6 +261,67 @@ function deviceLogin(expiresIn: number, token: Route): Record<string, Route> {
 
 const TOKEN: Route = [200, { accessToken: 'new-access', refreshToken: 'new-refresh', tokenType: 'Bearer', expiresIn: 3600 }];
 
+/** The smallest policy document, and the SHA-256 of its bytes as the server states it. */
+const MINIMAL_POLICY = '{"version":1}';
+const SHA256_OF_MINIMAL_POLICY = createHash('sha256').update(MINIMAL_POLICY).digest('hex');
+
+/**
+ * A machine enrolled with the local stub as its organization's AIM server
+ * (`opena2a enroll`). The token is a fixture; the stub accepts any.
+ */
+const ENROLL_ROUTE: Record<string, Route> = {
+  'POST /api/v1/machines/enroll': [201, { machineId: 'm-1', organizationId: 'org-1', organizationName: 'Example Org' }],
+};
+const ENROLL_ENV = (): NodeJS.ProcessEnv => ({ OPENA2A_ENROLL_TOKEN: 'fixture-enrolment-token' });
+const SUSPENDED_ROUTES: Record<string, Route> = {
+  ...ENROLL_ROUTE,
+  'GET /api/v1/machines/m-1/policy': [403, { error: 'machine_suspended', reason: 'laptop reported lost' }],
+};
+const POLICY_SUSPENDED = 'with --ci on a machine enrolled with an AIM server (opena2a enroll): the server says the machine is suspended or removed';
+const POLICY_UNAVAILABLE = 'no policy from the server is available';
+const ENROLMENT_UNREADABLE = 'the stored enrolment cannot be read';
+
+/** An enrolled machine whose enrolment file was cut short, as by a write that did not finish. */
+async function unreadableEnrolment(s: Sandbox, cli: Cli): Promise<void> {
+  await enrolledMachine(s, cli);
+  writeFileSync(join(s.home, '.opena2a', 'enrollment', 'enrollment.json'), '{"version":1,"serverUrl":"http');
+}
+
+async function enrolledMachine(s: Sandbox, cli: Cli): Promise<void> {
+  const { status, out } = await cli(['enroll', '--server', s.url, '--ci']);
+  if (status !== 0) throw new Error(`enroll exited ${status}\n${out}`);
+}
+
+/** The exit 7 cases of a command that reads scan policy, run as `args`. */
+function policyCases(args: string[]): ExitCase[] {
+  return [
+    {
+      when: POLICY_SUSPENDED,
+      args,
+      setup: enrolledMachine,
+      env: ENROLL_ENV,
+      routes: SUSPENDED_ROUTES,
+      output: /This machine is suspended at \S+: laptop reported lost\. Stopping, because --ci was given\./,
+    },
+    {
+      when: POLICY_UNAVAILABLE,
+      args,
+      setup: enrolledMachine,
+      env: ENROLL_ENV,
+      routes: ENROLL_ROUTE,
+      output: /No policy from \S+ is available, and none was fetched earlier/,
+    },
+    {
+      when: ENROLMENT_UNREADABLE,
+      args,
+      setup: unreadableEnrolment,
+      env: ENROLL_ENV,
+      routes: ENROLL_ROUTE,
+      output: /This machine's enrolment cannot be read: \S+enrollment\.json \(it is not a JSON object\)\. Run "opena2a unenroll", then enrol again\. Stopping, because --ci was given\./,
+    },
+  ];
+}
+
 /**
  * Cases per command and exit code. The key is the code as the row prints it.
  * review runs with --skip-hma: the scan it skips is started through npx,
@@ -292,6 +354,7 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         args: (s) => ['review', '--skip-hma', '--ci', '--format', 'json', '--report', join(s.project, 'missing', 'report.html')],
       },
     ],
+    '7': policyCases(['review', '--skip-hma', '--ci']),
   },
   detect: {
     '0': [
@@ -639,6 +702,7 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
       setup: (s) => grantFiles(s),
       routes: { 'POST /grant': [500, { error: 'broken' }] },
     }],
+    '7': policyCases(['protect', '--ci']),
   },
   comply: {
     '0': [{
@@ -684,6 +748,7 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
       { when: 'the directory does not exist', args: (s) => ['init', join(s.project, 'missing')] },
     ],
     '2': [{ when: 'an unsupported --format', args: ['init', '--ci', '--format', 'bogus'] }],
+    '7': policyCases(['init', '--ci']),
   },
   guard: {
     '0': [
@@ -957,6 +1022,116 @@ const CASES: Record<string, Record<string, ExitCase[]>> = {
         setup: (s) => lock(storedLogin(s, {}), 0o400),
       },
     ],
+  },
+  enroll: {
+    '0': [
+      {
+        when: 'the machine was enrolled',
+        args: (s) => ['enroll', '--server', s.url, '--ci'],
+        env: ENROLL_ENV,
+        routes: {
+          ...ENROLL_ROUTE,
+          'GET /api/v1/machines/m-1/policy': [200, { version: '7', sha256: SHA256_OF_MINIMAL_POLICY, body: MINIMAL_POLICY }],
+        },
+        output: new RegExp(`Machine id: +m-1[\\s\\S]*Policy: server \\S+, version 7, sha256:${SHA256_OF_MINIMAL_POLICY}`),
+      },
+      {
+        when: 'it was already enrolled with that server',
+        args: (s) => ['enroll', '--server', s.url, '--ci'],
+        setup: enrolledMachine,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /Already enrolled with \S+ as machine m-1\./,
+      },
+      { when: 'status was printed', args: ['enroll', 'status'], output: /Not enrolled\./ },
+      {
+        // Telemetry off does not unenrol the machine: status still shows it.
+        when: 'status was printed',
+        args: ['enroll', 'status'],
+        setup: async (s, cli) => {
+          await enrolledMachine(s, cli);
+          const off = await cli(['telemetry', 'off']);
+          if (off.status !== 0) throw new Error(`telemetry off exited ${off.status}\n${off.out}`);
+        },
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /Organization: +Example Org \(org-1\)\nMachine id: +m-1/,
+      },
+    ],
+    '1': [
+      { when: 'no --server', args: ['enroll', '--ci'], env: ENROLL_ENV },
+      { when: 'no enrolment token', args: (s) => ['enroll', '--server', s.url, '--ci'], routes: ENROLL_ROUTE, output: /OPENA2A_ENROLL_TOKEN/ },
+      {
+        when: 'the server refused the enrolment or could not be reached',
+        args: (s) => ['enroll', '--server', s.url, '--ci'],
+        env: ENROLL_ENV,
+        routes: { 'POST /api/v1/machines/enroll': [401, { error: 'invalid_token', reason: 'the enrolment token is not valid' }] },
+        output: /refused the enrolment: the enrolment token is not valid/,
+      },
+      {
+        when: 'the server refused the enrolment or could not be reached',
+        args: ['enroll', '--server', CLOSED, '--ci'],
+        env: ENROLL_ENV,
+        output: /Cannot reach http:\/\/127\.0\.0\.1:9/,
+      },
+      {
+        when: 'the machine is enrolled with another server',
+        args: ['enroll', '--server', 'https://other.example.com', '--ci'],
+        setup: enrolledMachine,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /Run "opena2a unenroll" before enrolling with https:\/\/other\.example\.com/,
+      },
+      {
+        when: ENROLMENT_UNREADABLE,
+        args: ['enroll', 'status'],
+        setup: unreadableEnrolment,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /This machine's enrolment cannot be read: \S+enrollment\.json \(it is not a JSON object\)/,
+      },
+      {
+        when: ENROLMENT_UNREADABLE,
+        args: (s) => ['enroll', '--server', s.url, '--ci'],
+        setup: unreadableEnrolment,
+        env: ENROLL_ENV,
+        routes: ENROLL_ROUTE,
+        output: /Run "opena2a unenroll", then enrol again\./,
+      },
+      { when: 'an unknown action', args: ['enroll', 'no-such-action'] },
+    ],
+  },
+  unenroll: {
+    '0': [
+      {
+        when: 'the enrolment was removed from this machine',
+        args: ['unenroll'],
+        setup: enrolledMachine,
+        env: ENROLL_ENV,
+        routes: { ...ENROLL_ROUTE, 'DELETE /api/v1/machines/m-1': [204, ''] },
+        output: /The server was told: machine m-1 is no longer registered\./,
+      },
+      {
+        when: 'also when the server could not be told',
+        args: ['unenroll'],
+        setup: enrolledMachine,
+        env: ENROLL_ENV,
+        routes: { ...ENROLL_ROUTE, 'DELETE /api/v1/machines/m-1': [500, { error: 'broken' }] },
+        output: /The server could not be told \(broken\)\. It still lists machine m-1/,
+      },
+      { when: 'there was none', args: ['unenroll'], output: /Not enrolled\./ },
+    ],
+    '1': [{
+      when: 'the enrolment could not be removed',
+      args: ['unenroll'],
+      permissions: true,
+      setup: async (s, cli) => {
+        await enrolledMachine(s, cli);
+        lock(join(s.home, '.opena2a'), 0o500);
+      },
+      env: ENROLL_ENV,
+      routes: { ...ENROLL_ROUTE, 'DELETE /api/v1/machines/m-1': [204, ''] },
+    }],
   },
   identity: {
     '0': [{ when: 'the subcommand succeeded', args: ['identity', 'create', '--name', 'test-agent'] }],

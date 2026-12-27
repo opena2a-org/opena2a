@@ -277,5 +277,23 @@
     "synonyms": ["who am i", "auth status", "session info", "current user"],
     "domains": ["identity", "server", "cloud"],
     "examples": ["who am I", "am I logged in", "show auth status"]
+  },
+  {
+    "id": "enroll",
+    "path": "opena2a enroll",
+    "description": "Register this machine with your organization's AIM server, which then sets its scan policy",
+    "tags": ["enroll", "enrol", "organization", "policy", "machine", "server"],
+    "synonyms": ["join organization", "register machine", "company policy", "device enrolment"],
+    "domains": ["identity", "server", "policy"],
+    "examples": []
+  },
+  {
+    "id": "unenroll",
+    "path": "opena2a unenroll",
+    "description": "Remove this machine's enrolment and tell the server; scan policy is read from the repository file again",
+    "tags": ["unenroll", "unenrol", "organization", "policy", "machine"],
+    "synonyms": ["leave organization", "remove enrolment", "deregister machine"],
+    "domains": ["identity", "server", "policy"],
+    "examples": []
   }
 ]
