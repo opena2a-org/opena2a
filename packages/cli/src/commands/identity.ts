@@ -150,6 +150,7 @@ const USAGE = [
   'With OPENA2A_INTERNAL_API_KEY set, each request a command above sends to the',
   'AIM server it acts on carries that key in the X-API-Key header, beside the',
   'login. The request that renews an expired login does not carry it.',
+  'create and connect register the agent with the --api-key key when you type one.',
   '',
 ].join('\n');
 
@@ -619,7 +620,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   // Sign in with what is stored for this server, or the key typed with --api-key
-  // or the key in OPENA2A_INTERNAL_API_KEY, which every request carries in X-API-Key
+  // or the key in OPENA2A_INTERNAL_API_KEY, which the client sends in X-API-Key
   const { token, apiKey, envKey } = authFor(serverUrl, options);
   if (!token && !apiKey && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
@@ -638,8 +639,10 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   try {
-    // 2. Register on server (use authenticated endpoint if OAuth, public endpoint if API key).
-    // With the environment key alone, the authenticated endpoint is the one that reads X-API-Key.
+    // 2. Register on server, with the login when there is one. Without a login,
+    // a key typed with --api-key registers the agent, else the environment key,
+    // which the client sends itself, else the key stored for this server.
+    const registerKey = options.apiKey || (envKey ? undefined : apiKey);
     // The registration carries the --type value; without --type the client
     // sends its default, custom, as before.
     const registration = {
@@ -649,10 +652,10 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
       ...(type ? { agentType: type } : {}),
     };
     let resp: any;
-    if (token || !apiKey) {
+    if (token || !registerKey) {
       resp = await client.createAgent(registration);
     } else {
-      resp = await client.register(registration, apiKey);
+      resp = await client.register(registration, registerKey);
     }
 
     // Normalize response - server may return different shapes
@@ -1168,9 +1171,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
   }
 
   const serverUrl = resolveServerUrl(rawUrl);
-  // With OPENA2A_INTERNAL_API_KEY set, every request carries that key in
-  // X-API-Key. The key typed with --api-key is still the one registered with
-  // and stored.
+  // The key typed with --api-key is the one registered with and stored. With
+  // OPENA2A_INTERNAL_API_KEY set, the health check carries that key.
   const client = new AimClient(serverUrl, { requestKey: envApiKey() });
   const isJson = options.format === 'json';
 
@@ -1229,8 +1231,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
     process.stdout.write(`  Local ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Server ID:   ${cyan(resp.agentId)}\n`);
     process.stdout.write(`  Server URL:  ${dim(serverUrl)}\n`);
-    process.stdout.write(`  Trust Score: ${resp.trustScore}\n`);
-    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status)}\n`);
+    process.stdout.write(`  Trust Score: ${resp.trustScore ?? 'pending'}\n`);
+    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status ?? 'pending')}\n`);
     process.stdout.write(gray('-'.repeat(50)) + '\n');
     process.stdout.write(dim('Future commands will automatically use this server.') + '\n');
     process.stdout.write(dim('Disconnect with: opena2a identity disconnect') + '\n');
