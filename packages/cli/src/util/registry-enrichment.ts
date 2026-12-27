@@ -9,6 +9,7 @@
 import { getVersion } from './version.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
 import { recordRegistryLookups } from './report-submission.js';
+import { describeRegistryFailure } from './registry-failure.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -62,6 +63,22 @@ export function enrichmentKey(asset: RegistryAsset): string {
 }
 
 /**
+ * The packages of one request that got no answer, and why. One request holds
+ * every package of one ecosystem, and the registry client rejects the whole
+ * request when it fails or when one of its results is not a trust answer, so
+ * every package of that request is named here, not only the one at fault.
+ */
+export interface RegistryLookupsSetAside {
+  /** Why the request gave no answer, in one line that is safe to print. */
+  reason: string;
+  /** The packages the request asked about. */
+  packages: string[];
+}
+
+/** The reason given for a request that failed with an error that says nothing printable. */
+const UNNAMED_FAILURE = 'the registry lookup failed';
+
+/**
  * Enrich a list of assets with community trust data from the OpenA2A Registry.
  *
  * Uses the batch endpoint for efficiency, one request for the assets that
@@ -69,15 +86,18 @@ export function enrichmentKey(asset: RegistryAsset): string {
  * name and a type and no ecosystem, so only the request it came back on says
  * which of two packages of one name it describes. Handles errors gracefully
  * -- if the registry is unreachable, slow, or returns unexpected data, the
- * assets of that request are left out of the map instead of throwing.
+ * assets of that request are left out of the map instead of throwing, and
+ * are added to `setAside` with the reason when the caller passes one.
  *
  * @param assets  Array of { name, type } to query (e.g. the packages MCP servers run), with `ecosystem` for a package outside npm
  * @param registryBaseUrl  Base URL of the registry (no trailing slash)
+ * @param setAside  Receives one entry for each request that gave no answer
  * @returns Map of enrichmentKey ("name:type", or "name:type:ecosystem") -> enrichment data
  */
 export async function enrichFromRegistry(
   assets: RegistryAsset[],
   registryBaseUrl?: string,
+  setAside?: RegistryLookupsSetAside[],
 ): Promise<Map<string, RegistryEnrichment>> {
   const enrichments = new Map<string, RegistryEnrichment>();
 
@@ -126,8 +146,13 @@ export async function enrichFromRegistry(
       }
       // Counted on this machine for `opena2a config contribute`; not sent.
       recordRegistryLookups(answered, withSharedScans);
-    } catch {
-      // Registry unreachable, timed out, or returned bad data -- skip enrichment
+    } catch (err) {
+      // Registry unreachable, timed out, or returned bad data: the packages of
+      // this request get no trust data, and the caller is told which and why.
+      setAside?.push({
+        reason: describeRegistryFailure(err) ?? UNNAMED_FAILURE,
+        packages: group.map((a) => a.name),
+      });
     }
   }
 

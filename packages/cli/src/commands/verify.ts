@@ -14,6 +14,7 @@ import { Spinner } from '../util/spinner.js';
 import { table } from '../util/format.js';
 import { validateRegistryUrl } from '../util/validate-registry-url.js';
 import { getVersion } from '../util/version.js';
+import { describeRegistryFailure } from '../util/registry-failure.js';
 
 function clientUserAgent(): string {
   return `opena2a-cli/${getVersion()}`;
@@ -47,6 +48,13 @@ interface VerifyResult {
   oracleSignatureValid: boolean | null;
   dependencyRiskCount: number | null;
   lastScannedAt: string | null;
+  /**
+   * Why the trust lookup gave no answer, in one line, when it failed: the
+   * registry could not be reached, or its answer was not a trust answer. Null
+   * when the registry answered, a 404 included (it holds no record), and when
+   * no lookup was sent. With it set, the score and the verdict are null.
+   */
+  trustLookupError: string | null;
   error?: string;
 }
 
@@ -165,6 +173,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
       tamperDetected: results.filter(r => r.registryStatus === 'tamper_detected').length,
       noData: results.filter(r => r.registryStatus === 'no_data').length,
       notInstalled: results.filter(r => r.registryStatus === 'not_installed').length,
+      trustLookupsFailed: results.filter(r => r.trustLookupError !== null).length,
       packages: results.map(r => ({
         ...r,
         trustScore: r.trustScore,
@@ -201,7 +210,17 @@ interface OracleVerdict {
   signatureValid: boolean;
 }
 
-async function queryTrustProfile(registryUrl: string, name: string, type?: string): Promise<TrustProfile | null> {
+/**
+ * What the trust lookup gave: the profile when the registry answered with one,
+ * or the reason in `failure` when the lookup failed. Both are null when the
+ * registry answered that it holds no record of the package.
+ */
+interface TrustLookup {
+  profile: TrustProfile | null;
+  failure: string | null;
+}
+
+async function queryTrustProfile(registryUrl: string, name: string, type?: string): Promise<TrustLookup> {
   try {
     const { RegistryClient } = await import('@opena2a/registry-client');
     const client = new RegistryClient({
@@ -212,7 +231,7 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
     // The answer carries the version its score was computed for when the
     // registry has one; the client's type does not declare the field.
     const rawVersion = (data as { version?: unknown }).version;
-    return {
+    const profile: TrustProfile = {
       trustScore: data.trustScore ?? 0,
       scannedVersion: typeof rawVersion === 'string' && rawVersion !== '' && rawVersion !== PLACEHOLDER_VERSION
         ? rawVersion
@@ -223,8 +242,11 @@ async function queryTrustProfile(registryUrl: string, name: string, type?: strin
         ? (data.dependencies.riskSummary.blocked + data.dependencies.riskSummary.warning)
         : 0,
     };
-  } catch {
-    return null;
+    return { profile, failure: null };
+  } catch (err) {
+    // A 404 is an answer: the registry holds no record of the package.
+    if ((err as { code?: unknown } | null)?.code === 'not_found') return { profile: null, failure: null };
+    return { profile: null, failure: describeRegistryFailure(err) ?? 'the trust lookup failed' };
   }
 }
 
@@ -268,6 +290,7 @@ async function verifyPackage(
     oracleSignatureValid: null,
     dependencyRiskCount: null,
     lastScannedAt: null,
+    trustLookupError: null,
   };
 
   // Step 1: Find local installation
@@ -327,11 +350,12 @@ async function verifyPackage(
   // ai_tool as mcp_server, and asking for the wrong type finds no record. Let
   // the registry resolve a scoped name to whatever type it has on record.
   const type = packageName.startsWith('@') ? undefined : 'ai_tool';
-  const [trustProfile, oracle] = await Promise.all([
+  const [trustLookup, oracle] = await Promise.all([
     queryTrustProfile(registryUrl, packageName, type),
     queryOracleVerdict(registryUrl, packageName),
   ]);
 
+  const trustProfile = trustLookup.profile;
   const trustScore = trustProfile?.trustScore ?? null;
   const scannedVersion = trustProfile?.scannedVersion ?? null;
   return {
@@ -349,6 +373,7 @@ async function verifyPackage(
     oracleSignatureValid: oracle?.signatureValid ?? null,
     dependencyRiskCount: trustProfile?.dependencyRiskCount ?? null,
     lastScannedAt: trustProfile?.lastScannedAt ?? null,
+    trustLookupError: trustLookup.failure,
     error,
   };
 }
@@ -421,6 +446,11 @@ function printResults(results: VerifyResult[], registryUrl: string): void {
       const scoreColor = displayScore >= 80 ? green : displayScore >= 60 ? yellow : red;
       process.stdout.write(`  ${dim('Trust Score')}      ${scoreColor(`${displayScore} / 100`)} ${scoreVersionNote(r)}\n`);
     }
+    if (r.trustLookupError !== null) {
+      // No score and no verdict are shown: the lookup gave none. Say so and
+      // why, so that the missing lines are not read as "nothing on record".
+      process.stdout.write(`  ${dim('Trust Score')}      ${yellow(`lookup failed: ${r.trustLookupError}`)}\n`);
+    }
     if (r.trustVerdict !== null) {
       const verdictColor = r.trustVerdict === 'trusted' ? green
         : r.trustVerdict === 'caution' ? yellow
@@ -457,6 +487,8 @@ function printResults(results: VerifyResult[], registryUrl: string): void {
   if (tampered > 0) parts.push(red(`${tampered} tampered`));
   if (noData > 0) parts.push(yellow(`${noData} no data`));
   if (notInstalled > 0) parts.push(dim(`${notInstalled} not installed`));
+  const lookupsFailed = results.filter(r => r.trustLookupError !== null).length;
+  if (lookupsFailed > 0) parts.push(yellow(`${lookupsFailed} trust ${lookupsFailed === 1 ? 'lookup' : 'lookups'} failed`));
   process.stdout.write(parts.join(', ') + '\n');
 
   process.stdout.write(dim(`Registry: ${registryUrl}\n`));
