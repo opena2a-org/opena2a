@@ -10,7 +10,7 @@ import type {
   AuditVerifyResult,
 } from './types';
 import { sign as signBytes, verify as verifyBytes } from './crypto';
-import { getSecretKey, loadIdentity } from './identity';
+import { getSecretKey, readIdentity } from './identity';
 
 const AUDIT_FILE = 'audit.jsonl';
 
@@ -38,6 +38,34 @@ function appendOwnerOnly(filePath: string, data: string): void {
   }
 }
 
+/** Whether `err` says that the file or directory is not there. */
+function isMissing(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
+/** The error for something on disk that is there and cannot be read; it keeps the `code` of `err`. */
+function unreadable(what: string, err: unknown): NodeJS.ErrnoException {
+  const cause = err as NodeJS.ErrnoException | null;
+  const error: NodeJS.ErrnoException = new Error(`${what} cannot be read: ${cause?.message ?? String(err)}`);
+  if (cause?.code) error.code = cause.code;
+  return error;
+}
+
+/**
+ * Open `filePath` to read it. Returns null only when the file is not there.
+ * Every other failure throws, so that no caller takes a file it could not
+ * open for one that does not exist: the writer would start the chain again
+ * in the middle of a log, and the check would pass over lines it never read.
+ */
+function openToRead(filePath: string): number | null {
+  try {
+    return fs.openSync(filePath, 'r');
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw unreadable(`${path.basename(filePath)} in ${path.dirname(filePath)}`, err);
+  }
+}
+
 /** `prevHash` of the first line of a log that has no line before it. */
 const CHAIN_START = '0'.repeat(64);
 
@@ -47,6 +75,14 @@ const LOCK_PREFIX = 'audit.lock';
 const LOCK_STALE_MS = 10_000;
 /** How long a writer waits for the lock before it gives up. */
 const LOCK_WAIT_MS = 30_000;
+/** `code` of the error of a writer that gave up waiting for the lock. */
+const LOCK_HELD = 'EAUDITLOCKHELD';
+/**
+ * The errors after which verifyAuditLog reads the log without the lock: the
+ * directory takes no lock file (it is read-only), or the wait for the lock
+ * ran out. The result then says so in `notes`.
+ */
+const READ_WITHOUT_LOCK = new Set(['EACCES', 'EPERM', 'EROFS', LOCK_HELD]);
 
 function sha256Hex(bytes: Uint8Array): string {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -139,26 +175,23 @@ function tryAuditLock(dataDir: string): (() => void) | null {
  *
  * One writer holds the lock at a time, across processes; see tryAuditLock.
  * A writer that does not get the lock within LOCK_WAIT_MS gives up with an
- * error. Every try that fails comes to that check before the next one, and
- * an error from the file system (a directory that cannot hold a lock file,
- * for example) ends the wait at once. With `optional`, giving up returns
- * null instead of an error.
+ * error whose `code` is LOCK_HELD. Every try that fails comes to that check
+ * before the next one, and an error from the file system (a directory that
+ * cannot hold a lock file, for example) ends the wait at once and is thrown
+ * as it is.
  */
-function acquireAuditLock(dataDir: string, optional = false): (() => void) | null {
+function acquireAuditLock(dataDir: string): () => void {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (let tries = 1; ; tries++) {
-    let release: (() => void) | null;
-    try {
-      release = tryAuditLock(dataDir);
-    } catch (err) {
-      if (optional) return null;
-      throw err;
-    }
+    const release = tryAuditLock(dataDir);
     if (release) return release;
 
     if (Date.now() > deadline) {
-      if (optional) return null;
-      throw new Error(`Could not lock the audit log in ${dataDir}: another writer holds the lock`);
+      const error: NodeJS.ErrnoException = new Error(
+        `Could not lock the audit log in ${dataDir}: another writer holds the lock`,
+      );
+      error.code = LOCK_HELD;
+      throw error;
     }
     // Wait a random time that grows with the tries, so that writers that
     // came at the same moment do not keep meeting.
@@ -168,12 +201,8 @@ function acquireAuditLock(dataDir: string, optional = false): (() => void) | nul
 
 /** The bytes of the last non-empty line of `filePath`, or null when it has none. */
 function readLastLine(filePath: string): Buffer | null {
-  let fd: number;
-  try {
-    fd = fs.openSync(filePath, 'r');
-  } catch {
-    return null;
-  }
+  const fd = openToRead(filePath);
+  if (fd === null) return null;
   try {
     const CHUNK = 64 * 1024;
     let pos = fs.fstatSync(fd).size;
@@ -207,8 +236,9 @@ function rotatedLogs(dataDir: string): string[] {
   let names: string[];
   try {
     names = fs.readdirSync(dataDir);
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissing(err)) return [];
+    throw unreadable(`The audit log directory ${dataDir}`, err);
   }
   return names.filter((f) => /^audit\.jsonl\.\d+\./.test(f)).sort();
 }
@@ -230,12 +260,8 @@ function chainAfter(previous: Buffer | null): { seq: number; prevHash: string } 
 
 /** Whether `filePath` has content that does not end with a line end. */
 function endsWithoutNewline(filePath: string): boolean {
-  let fd: number;
-  try {
-    fd = fs.openSync(filePath, 'r');
-  } catch {
-    return false;
-  }
+  const fd = openToRead(filePath);
+  if (fd === null) return false;
   try {
     const size = fs.fstatSync(fd).size;
     if (size === 0) return false;
@@ -256,6 +282,9 @@ function endsWithoutNewline(filePath: string): boolean {
  * agent's Ed25519 signature over the line without `sig`. Reading the last
  * line and appending the new one happen under one lock, so two processes
  * that write to the same log keep one chain.
+ *
+ * A log that is there and cannot be read throws, and no line is added: the
+ * new line would not be linked to the last one.
  */
 export function logEvent(dataDir: string, event: AuditEventInput): AuditEvent {
   const fullEvent: AuditEvent = {
@@ -287,7 +316,7 @@ export function logEvent(dataDir: string, event: AuditEventInput): AuditEvent {
   tightenMode(dataDir, 0o700);
   const filePath = path.join(dataDir, AUDIT_FILE);
 
-  const release = acquireAuditLock(dataDir) as () => void;
+  const release = acquireAuditLock(dataDir);
   try {
     // The line the new one links to. Read before any rotation, so the first
     // line of a new file carries the hash of the last line of the old one.
@@ -385,15 +414,22 @@ function failure(file: string, line: number, seq: unknown, reason: string): Audi
  * without `sig`.
  *
  * A chained line without `sig` is accepted only as a line written before the
- * agent had a key: it fails when a signed line comes before it, and when it is
- * dated after the key in `dataDir` was created. Lines accepted this way are
- * counted in `unsigned`.
+ * agent had a key: it fails when a signed line comes before it, and, when
+ * `dataDir` holds a key, when it is dated after the key was created or one of
+ * the two dates cannot be read. Lines accepted this way are counted in
+ * `unsigned`.
  *
  * Lines without `seq` and `prevHash` at the start of the log were written
  * before the chain began; they are counted in `beforeChain` and fail only when
  * they follow a chained line. When the oldest file's first chained line refers
  * to a file that is gone, the log is checked from that line on and
  * `predecessorMissing` is true.
+ *
+ * Only what is not there is passed over: a directory, a log file or an
+ * identity file that does not exist. One that is there and cannot be read
+ * throws, so no result is given for a log that was not read. When the
+ * directory takes no lock file, or the wait for the writers' lock runs out,
+ * the log is read without the lock and `notes` says so.
  */
 export function verifyAuditLog(dataDir: string): AuditVerifyResult {
   const result: AuditVerifyResult = {
@@ -405,27 +441,45 @@ export function verifyAuditLog(dataDir: string): AuditVerifyResult {
     predecessorMissing: false,
     notes: [],
   };
-  if (!fs.existsSync(dataDir)) return result;
+  try {
+    fs.statSync(dataDir);
+  } catch (err) {
+    if (isMissing(err)) return result; // no directory, so no log yet
+    throw unreadable(`The audit log directory ${dataDir}`, err);
+  }
 
   // Open every file and note its size under the writers' lock, so no line is
   // half written and no file is renamed between the listing and the open. The
   // files are then read one at a time, each up to the size noted here.
   const files: Array<{ file: string; fd: number; size: number }> = [];
-  const release = acquireAuditLock(dataDir, true);
   try {
-    for (const file of [...rotatedLogs(dataDir), AUDIT_FILE]) {
-      try {
-        const fd = fs.openSync(path.join(dataDir, file), 'r');
-        files.push({ file, fd, size: fs.fstatSync(fd).size });
-      } catch {
-        // audit.jsonl does not exist yet, or a rotated file was removed
-      }
+    let release: (() => void) | null = null;
+    try {
+      release = acquireAuditLock(dataDir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === undefined || !READ_WITHOUT_LOCK.has(code)) throw err;
+      result.notes.push(
+        `read without the writers' lock (${code}); a write going on at the same time can show as a line that fails or as a file that is gone`,
+      );
     }
-  } finally {
-    release?.();
-  }
+    try {
+      for (const file of [...rotatedLogs(dataDir), AUDIT_FILE]) {
+        // null: audit.jsonl does not exist yet, or a rotated file was removed
+        // since the listing. A file that is there and cannot be opened throws.
+        const fd = openToRead(path.join(dataDir, file));
+        if (fd === null) continue;
+        files.push({ file, fd, size: 0 });
+        try {
+          files[files.length - 1].size = fs.fstatSync(fd).size;
+        } catch (err) {
+          throw unreadable(`${file} in ${dataDir}`, err);
+        }
+      }
+    } finally {
+      release?.();
+    }
 
-  try {
     return verifyFiles(dataDir, files, result);
   } finally {
     for (const { fd } of files) {
@@ -456,8 +510,10 @@ function verifyFiles(
   files: Array<{ file: string; fd: number; size: number }>,
   result: AuditVerifyResult,
 ): AuditVerifyResult {
-  const identity = loadIdentity(dataDir);
-  const keyCreatedAt = identity ? Date.parse(identity.createdAt) : NaN;
+  // null only when the directory holds no identity file; one that is there
+  // and cannot be read throws, so lines are never checked as if no key existed
+  const identity = readIdentity(dataDir);
+  const keyCreatedAt = identity && typeof identity.createdAt === 'string' ? Date.parse(identity.createdAt) : NaN;
 
   let previousHash: string | null = null; // hash of the line before, across files
   let previousSeq: number | null = null; // its seq, when it is a chained line
@@ -554,9 +610,16 @@ function verifyFiles(
           if (sawSigned) {
             return fail(failure(file, lineNumber, seq, 'the line has no sig, but follows a signed line'));
           }
-          const writtenAt = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
-          if (Number.isFinite(keyCreatedAt) && Number.isFinite(writtenAt) && writtenAt > keyCreatedAt) {
-            return fail(failure(file, lineNumber, seq, 'the line has no sig, but is dated after the agent key was created'));
+          if (identity) {
+            // The directory holds a key, so the line passes only when both
+            // dates can be read and the line is the older one
+            const writtenAt = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
+            if (!Number.isFinite(keyCreatedAt) || !Number.isFinite(writtenAt)) {
+              return fail(failure(file, lineNumber, seq, 'the line has no sig, and its date or the date the agent key was created cannot be read'));
+            }
+            if (writtenAt > keyCreatedAt) {
+              return fail(failure(file, lineNumber, seq, 'the line has no sig, but is dated after the agent key was created'));
+            }
           }
           result.unsigned++;
         }

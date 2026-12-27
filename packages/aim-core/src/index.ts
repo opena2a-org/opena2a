@@ -213,7 +213,8 @@ export class AIMCore {
   /**
    * Check the chain and signatures of the local audit log. Returns the first
    * line that fails, and counts the lines written before the chain began and
-   * the chained lines written before the agent had a key.
+   * the chained lines written before the agent had a key. Throws when the
+   * directory, a log file or the identity file is there and cannot be read.
    */
   verifyAuditLog(): AuditVerifyResult {
     return audit.verifyAuditLog(this.dataDir);

@@ -75,6 +75,38 @@ function childEnv(): NodeJS.ProcessEnv {
   return { ...process.env, NODE_PATH: modulesDir };
 }
 
+/** Run `lines` as a script in `scratch`, beside the compiled source; it is stopped after `timeout` ms. */
+function runScriptIn(scratch: string, name: string, lines: string[], args: string[], timeout = 20_000) {
+  fs.writeFileSync(path.join(scratch, name), lines.join('\n'));
+  return spawnSync(process.execPath, [path.join(scratch, name), ...args], {
+    env: childEnv(),
+    encoding: 'utf-8',
+    timeout,
+  });
+}
+
+// Where chmod takes no permission away (the superuser, Windows) a file or a
+// directory cannot be made unreadable or read-only, so those tests are skipped.
+const cannotTakePermissionAway = process.platform === 'win32' || process.getuid?.() === 0;
+
+/**
+ * The lines of a script that makes `fs.openSync` fail with `code` for the
+ * files whose name starts with `prefix`, when they are opened with `flag`.
+ */
+function failOpen(prefix: string, flag: string, code: string): string[] {
+  return [
+    "const fs = require('fs');",
+    "const path = require('path');",
+    'const open = fs.openSync;',
+    'fs.openSync = (p, flags, mode) => {',
+    `  if (path.basename(String(p)).startsWith(${JSON.stringify(prefix)}) && flags === ${JSON.stringify(flag)}) {`,
+    `    throw Object.assign(new Error(${JSON.stringify(`${code}: open`)}), { code: ${JSON.stringify(code)} });`,
+    '  }',
+    '  return open(p, flags, mode);',
+    '};',
+  ];
+}
+
 /** The lock files now in the data directory. */
 function lockFilesOnDisk(): string[] {
   return fs.readdirSync(dataDir).filter((name) => name.startsWith('audit.lock'));
@@ -530,19 +562,10 @@ describe('the audit lock', () => {
 
   /** Run `lines` as a script beside the compiled source; it is stopped after `timeout` ms. */
   function runScript(name: string, lines: string[], args: string[], timeout = 20_000) {
-    fs.writeFileSync(path.join(scratch, name), lines.join('\n'));
-    return spawnSync(process.execPath, [path.join(scratch, name), ...args], {
-      env: childEnv(),
-      encoding: 'utf-8',
-      timeout,
-    });
+    return runScriptIn(scratch, name, lines, args, timeout);
   }
 
-  // Where chmod takes no write permission away (the superuser, Windows) the
-  // directory stays writable and there is nothing to give up on.
-  const cannotBeReadOnly = process.platform === 'win32' || process.getuid?.() === 0;
-
-  it.skipIf(cannotBeReadOnly)('verifyAuditLog returns in a read-only directory that holds a lock left by a stopped writer', () => {
+  it.skipIf(cannotTakePermissionAway)('verifyAuditLog returns in a read-only directory that holds a lock left by a stopped writer', () => {
     logEvents(2);
     leaveOldLock();
     fs.chmodSync(dataDir, 0o555);
@@ -557,10 +580,31 @@ describe('the audit lock', () => {
       );
       expect(run.signal).toBeNull();
       expect(run.status).toBe(0);
-      expect(JSON.parse(run.stdout)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+      const result = JSON.parse(run.stdout) as { notes: string[] };
+      expect(result).toMatchObject({ ok: true, lines: 2, signed: 2 });
+      // No lock file can be made there, and the result says the log was read without one
+      expect(result.notes).toHaveLength(1);
+      expect(result.notes[0]).toMatch(/without the writers' lock \(EACCES\)/);
     } finally {
       fs.chmodSync(dataDir, 0o700);
     }
+  }, 60_000);
+
+  it('verifyAuditLog throws when the lock cannot be taken for a reason other than a directory that takes no file', () => {
+    logEvents(2);
+    const run = runScript(
+      'nolock.js',
+      [
+        ...failOpen('audit.lock', 'wx', 'EMFILE'),
+        "const { verifyAuditLog } = require('./audit.js');",
+        'process.stdout.write(JSON.stringify(verifyAuditLog(process.argv[2])));',
+      ],
+      [dataDir],
+    );
+    expect(run.signal).toBeNull();
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).toBe('');
+    expect(run.stderr).toMatch(/EMFILE/);
   }, 60_000);
 
   it('logEvent returns when the lock left by a stopped writer cannot be removed', () => {
@@ -674,6 +718,187 @@ describe('the audit lock', () => {
     expect(lockFilesOnDisk()).toEqual([]);
     expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 3, signed: 3 });
   }, 120_000);
+});
+
+describe('a log that cannot be read', () => {
+  const rotatedName = 'audit.jsonl.1700000000000.123.0a1b2c3d';
+  let scratch: string;
+
+  beforeEach(() => {
+    scratch = compileAuditSource();
+  });
+
+  afterEach(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /** Two lines in a rotated file and two in audit.jsonl, in one chain. */
+  function logAcrossTwoFiles(): void {
+    logEvents(2);
+    fs.renameSync(logPath, path.join(dataDir, rotatedName));
+    logEvent(dataDir, event('t3'));
+    logEvent(dataDir, event('t4'));
+  }
+
+  /** Run verifyAuditLog in a process where opening the files named `prefix`* with `flag` fails with `code`. */
+  function verifyWhereOpenFails(prefix: string, flag: string, code: string) {
+    return runScriptIn(
+      scratch,
+      'verify-open-fails.js',
+      [
+        ...failOpen(prefix, flag, code),
+        "const { verifyAuditLog } = require('./audit.js');",
+        'process.stdout.write(JSON.stringify(verifyAuditLog(process.argv[2])));',
+      ],
+      [dataDir],
+    );
+  }
+
+  it.skipIf(cannotTakePermissionAway)('throws for an audit.jsonl that is there and cannot be opened', () => {
+    logEvents(2);
+    fs.chmodSync(logPath, 0o000);
+    try {
+      expect(() => verifyAuditLog(dataDir)).toThrow(/audit\.jsonl.*EACCES/);
+    } finally {
+      fs.chmodSync(logPath, 0o600);
+    }
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+  });
+
+  it.skipIf(cannotTakePermissionAway)('throws for a rotated file that is there and cannot be opened, and does not call it gone', () => {
+    logAcrossTwoFiles();
+    const rotatedPath = path.join(dataDir, rotatedName);
+    fs.chmodSync(rotatedPath, 0o000);
+    try {
+      expect(() => verifyAuditLog(dataDir)).toThrow(/audit\.jsonl\.1700000000000\.123\.0a1b2c3d.*EACCES/);
+    } finally {
+      fs.chmodSync(rotatedPath, 0o600);
+    }
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 4, signed: 4, predecessorMissing: false, notes: [] });
+  });
+
+  it('throws when a log file cannot be opened for any reason other than not being there', () => {
+    logAcrossTwoFiles();
+
+    for (const code of ['EMFILE', 'EACCES', 'EIO']) {
+      const run = verifyWhereOpenFails('audit.jsonl', 'r', code);
+      expect(run.signal).toBeNull();
+      expect(run.status).not.toBe(0);
+      expect(run.stdout).toBe('');
+      expect(run.stderr).toContain(code);
+    }
+  }, 60_000);
+
+  it('passes over a log file that is not there', () => {
+    logAcrossTwoFiles();
+
+    // In this process every log file answers "no such file" when opened to be read
+    const run = verifyWhereOpenFails('audit.jsonl', 'r', 'ENOENT');
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ ok: true, lines: 0 });
+
+    // audit.jsonl is gone and the rotated file is still there
+    fs.rmSync(logPath);
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+  }, 60_000);
+
+  it.skipIf(cannotTakePermissionAway)('throws for a directory whose files cannot be listed', () => {
+    logAcrossTwoFiles();
+    fs.chmodSync(dataDir, 0o300);
+    try {
+      expect(() => verifyAuditLog(dataDir)).toThrow(/EACCES/);
+    } finally {
+      fs.chmodSync(dataDir, 0o700);
+    }
+  });
+
+  it.skipIf(cannotTakePermissionAway)('throws for a directory that cannot be looked at', () => {
+    const outer = path.join(dataDir, 'outer');
+    const inner = path.join(outer, 'data');
+    logEvent(inner, event('t1'));
+    fs.chmodSync(outer, 0o000);
+    try {
+      expect(() => verifyAuditLog(inner)).toThrow(/EACCES/);
+    } finally {
+      fs.chmodSync(outer, 0o700);
+    }
+    expect(verifyAuditLog(inner)).toMatchObject({ ok: true, lines: 1, unsigned: 1 });
+  });
+
+  describe('and an agent key that cannot be read', () => {
+    const identityPath = (): string => path.join(dataDir, 'identity.json');
+
+    /** Two lines without sig, and a key dated before them. */
+    function unsignedLinesUnderAKey(): void {
+      logEvents(2, false);
+      createKey();
+      const identity = JSON.parse(fs.readFileSync(identityPath(), 'utf-8')) as { createdAt: string };
+      identity.createdAt = '2020-01-01T00:00:00.000Z';
+      fs.writeFileSync(identityPath(), JSON.stringify(identity));
+    }
+
+    it('fails the lines without sig while the key can be read', () => {
+      unsignedLinesUnderAKey();
+
+      const result = verifyAuditLog(dataDir);
+      expect(result.failure).toMatchObject({ line: 1, seq: 1 });
+      expect(result.failure!.reason).toMatch(/dated after the agent key was created/);
+    });
+
+    it.skipIf(cannotTakePermissionAway)('throws for an identity file that is there and cannot be opened', () => {
+      unsignedLinesUnderAKey();
+      fs.chmodSync(identityPath(), 0o000);
+      try {
+        expect(() => verifyAuditLog(dataDir)).toThrow(/identity\.json.*EACCES/);
+      } finally {
+        fs.chmodSync(identityPath(), 0o600);
+      }
+    });
+
+    it('throws for an identity file that does not hold a key', () => {
+      unsignedLinesUnderAKey();
+
+      fs.writeFileSync(identityPath(), '{"agentId":');
+      expect(() => verifyAuditLog(dataDir)).toThrow(/identity\.json/);
+
+      fs.writeFileSync(identityPath(), JSON.stringify({ agentId: 'aim_x', createdAt: '2020-01-01T00:00:00.000Z' }));
+      expect(() => verifyAuditLog(dataDir)).toThrow(/identity\.json/);
+    });
+
+    it('fails a line without sig when the date the key was created cannot be read', () => {
+      unsignedLinesUnderAKey();
+      const identity = JSON.parse(fs.readFileSync(identityPath(), 'utf-8')) as { createdAt?: string };
+      delete identity.createdAt;
+      fs.writeFileSync(identityPath(), JSON.stringify(identity));
+
+      const result = verifyAuditLog(dataDir);
+      expect(result.ok).toBe(false);
+      expect(result.failure).toMatchObject({ line: 1, seq: 1 });
+      expect(result.failure!.reason).toMatch(/no sig.*date/);
+      expect(result.unsigned).toBe(0);
+    });
+  });
+
+  it('logEvent throws and adds no line when the last line cannot be read', () => {
+    logEvents(2);
+    const run = runScriptIn(
+      scratch,
+      'log-open-fails.js',
+      [
+        ...failOpen('audit.jsonl', 'r', 'EMFILE'),
+        "const { logEvent } = require('./audit.js');",
+        "logEvent(process.argv[2], { plugin: 'test', action: 'act', target: 't3', result: 'allowed' });",
+      ],
+      [dataDir],
+    );
+    expect(run.signal).toBeNull();
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toMatch(/EMFILE/);
+
+    expect(linesOnDisk()).toHaveLength(2);
+    expect(lockFilesOnDisk()).toEqual([]);
+    expect(verifyAuditLog(dataDir)).toMatchObject({ ok: true, lines: 2, signed: 2 });
+  }, 60_000);
 });
 
 describe('the reporter', () => {

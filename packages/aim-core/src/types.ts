@@ -77,13 +77,13 @@ export interface AuditVerifyResult {
   lines: number;
   /** Chained lines whose `sig` matched the agent key */
   signed: number;
-  /** Chained lines without `sig`, accepted as written before the agent had a key: no signed line comes before them and none is dated after the key was created */
+  /** Chained lines without `sig`, accepted as written before the agent had a key: no signed line comes before them and, when the directory holds a key, each is dated before the key was created */
   unsigned: number;
   /** Lines without `seq` and `prevHash`: written before the chain began */
   beforeChain: number;
   /** true when the first chained line continues from a file that is gone, so the log was checked from that line on */
   predecessorMissing: boolean;
-  /** The counts above in words */
+  /** The counts above in words, and a line that says so when the log was read without the writers' lock */
   notes: string[];
 }
 

@@ -119,9 +119,11 @@ if (!check.ok) {
 | `unsigned` | Chained lines without `sig`, written before the agent had a key |
 | `beforeChain` | Lines without `seq` and `prevHash`, written before the chain began |
 | `predecessorMissing` | `true` when the oldest file continues from a file that is gone; it is checked from its own first line |
-| `notes` | The same in words |
+| `notes` | The same in words, and whether the log was read without the lock |
 
-A line without `sig` fails when a signed line comes before it, or when it is dated after the agent key was created. A line without `seq` and `prevHash` fails when it follows a chained line. Logs written by earlier versions stay readable: `readAuditLog()` returns their lines as before.
+A line without `sig` fails when a signed line comes before it, or when `dataDir` holds an agent key and the line is dated after the key was created or one of the two dates cannot be read. A line without `seq` and `prevHash` fails when it follows a chained line.
+
+`verifyAuditLog()` passes over what is not there: a `dataDir`, a log file or an identity file that does not exist. A directory, log file or identity file that is there and cannot be read makes it throw, so it gives no result for a log it did not read. `logEvent()` throws in the same way, and adds no line, when the log is there and its last line cannot be read. When `dataDir` takes no lock file (a read-only directory), or the wait for the lock runs out, `verifyAuditLog()` reads the log without the lock and says so in `notes`. Logs written by earlier versions stay readable: `readAuditLog()` returns their lines as before.
 
 ## Storage
 
