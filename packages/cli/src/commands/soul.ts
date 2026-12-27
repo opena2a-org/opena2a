@@ -6,7 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { printable } from '../util/printable.js';
-import { refuseUnusableTarget } from '../util/refused-target.js';
+import { checkedTarget, refuseUnusableTarget } from '../util/refused-target.js';
 import { shellPath } from '../util/shell-word.js';
 
 export interface SoulOptions {
@@ -117,12 +117,16 @@ export async function hardenSoul(options: SoulOptions): Promise<number> {
   // command error, distinct from a refused write (1); stdout stays empty in
   // every format, so no output claims a write.
   if (await refuseUnusableTarget('harden-soul', targetDir, 'nothing was written')) return 2;
+  // The scanner reads and writes under the path the check accepted: the
+  // target resolved, which the file system can read otherwise than the target
+  // as given (`missing/../ab` beside a directory `ab`).
+  const writeDir = checkedTarget(targetDir);
 
   const scanner = await getSoulScanner();
   if (!scanner) return 1;
 
   try {
-    const result = await scanner.hardenSoul(targetDir, {
+    const result = await scanner.hardenSoul(writeDir, {
       profile: options.profile,
       tier: tier.tier,
       dryRun: options.dryRun,

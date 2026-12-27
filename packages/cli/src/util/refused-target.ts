@@ -1,6 +1,7 @@
 /**
- * A target directory a command refuses before it does any work: one that does
- * not exist, is not a directory or cannot be read.
+ * A target directory a command refuses before it does any work: one that is
+ * empty (no path at all), does not exist, is not a directory or cannot be
+ * read.
  *
  * Shared by `benchmark` and `harden-soul`, so a mistyped path is reported the
  * same way by both and never reads as a run that succeeded.
@@ -10,10 +11,37 @@ import { accessSync, constants, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { shellWord } from './shell-word.js';
 
-export type TargetProblem = 'does not exist' | 'is not a directory' | 'could not be read';
+export type TargetProblem = 'is empty' | 'does not exist' | 'is not a directory' | 'could not be read';
+
+/**
+ * The one path a target stands for: the path the probes look at, the path a
+ * refusal names and the path the command then works on. It is the target
+ * resolved against the current directory, and resolving it again returns it
+ * unchanged, so it can be passed on and is still this path.
+ *
+ * An empty target stays empty. `resolve('')` is the current directory, which
+ * the user did not name: `opena2a benchmark "$DIR"` with DIR unset is neither
+ * a statement about the directory it was typed in nor a run over it.
+ */
+export function checkedTarget(dir: string): string {
+  return dir === '' ? '' : resolve(dir);
+}
 
 /**
  * Why a target directory cannot be used, or null when it can.
+ *
+ * An empty target is "is empty", decided before any probe: it names no path
+ * to look at.
+ *
+ * Every other target is resolved once (`checkedTarget`) and all three probes
+ * look at that resolved path, the same one `refusedTarget` prints. The file
+ * system and `resolve` read some targets differently: with `ab` present and
+ * `missing` absent, the system does not find `missing/../ab` and `resolve`
+ * makes it `ab`; a file named `afile/` is not found with its slash and
+ * resolves to `afile`. Probing the target as given and printing it resolved
+ * reported both as a path that exists "does not exist". Probed resolved,
+ * `missing/../ab` is the directory `ab` and can be used, and `afile/` is not
+ * a directory.
  *
  * Three probes, each answering what the one before cannot:
  *
@@ -39,17 +67,19 @@ export type TargetProblem = 'does not exist' | 'is not a directory' | 'could not
  * reports a write that fails itself.
  */
 export function unusableTargetDir(dir: string): TargetProblem | null {
+  if (dir === '') return 'is empty';
+  const checked = checkedTarget(dir);
   let isDirectory: boolean;
   try {
-    isDirectory = statSync(dir).isDirectory();
+    isDirectory = statSync(checked).isDirectory();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     return code === 'ENOENT' || code === 'ENOTDIR' ? 'does not exist' : 'could not be read';
   }
   if (!isDirectory) return 'is not a directory';
   try {
-    readdirSync(dir);
-    accessSync(dir, constants.R_OK | constants.X_OK);
+    readdirSync(checked);
+    accessSync(checked, constants.R_OK | constants.X_OK);
   } catch {
     return 'could not be read';
   }
@@ -58,7 +88,9 @@ export function unusableTargetDir(dir: string): TargetProblem | null {
 
 /**
  * A refused target as the refusal prints it: `shown` names it on the message
- * line, `operand` is what the Verify command takes.
+ * line, `operand` is what the Verify command takes. Both name the path
+ * `unusableTargetDir` probed (`checkedTarget`). An empty target prints as the
+ * empty shell word `''` and never as the current directory.
  *
  * A path that prints as itself is bare when it holds only [A-Za-z0-9_./-] and
  * shell-quoted otherwise, the same string on both lines, so the Verify line
@@ -71,8 +103,9 @@ export function unusableTargetDir(dir: string): TargetProblem | null {
  * instead.
  */
 export async function refusedTarget(dir: string): Promise<{ shown: string; operand: string }> {
+  if (dir === '') return { shown: "''", operand: "''" };
   const { hasDisplayHazard, quotePathForDisplay } = await import('@opena2a/cli-ui');
-  const resolved = resolve(dir);
+  const resolved = checkedTarget(dir);
   if (hasDisplayHazard(resolved)) return { shown: quotePathForDisplay(resolved), operand: '<dir>' };
   const word = /^[A-Za-z0-9_./-]+$/.test(resolved) ? resolved : shellWord(resolved);
   return { shown: word, operand: word };
@@ -82,11 +115,24 @@ export async function refusedTarget(dir: string): Promise<{ shown: string; opera
  * Write the two-line refusal for an unusable target to stderr and return its
  * problem, or return null (writing nothing) when the target can be used.
  * `outcome` ends the first line: "nothing was scanned", "nothing was written".
+ *
+ * The target is resolved once here, and that one path is probed and printed.
+ * A caller that goes on after null works on `checkedTarget(dir)`, the path
+ * that was accepted, not on the target as given.
+ *
+ * An empty target has no path to show to `ls`, so its second line says what
+ * to pass instead of a Verify command.
  */
 export async function refuseUnusableTarget(command: string, dir: string, outcome: string): Promise<TargetProblem | null> {
-  const problem = unusableTargetDir(dir);
+  if (dir === '') {
+    process.stderr.write(`opena2a ${command}: the target is empty (''), so ${outcome}.\n`);
+    process.stderr.write(`  Name a directory, or . for the current one: opena2a ${command} .\n`);
+    return 'is empty';
+  }
+  const checked = checkedTarget(dir);
+  const problem = unusableTargetDir(checked);
   if (!problem) return null;
-  const { shown, operand } = await refusedTarget(dir);
+  const { shown, operand } = await refusedTarget(checked);
   process.stderr.write(`opena2a ${command}: ${shown} ${problem}, so ${outcome}.\n`);
   process.stderr.write(`  Verify: ls -ld ${operand}\n`);
   return problem;

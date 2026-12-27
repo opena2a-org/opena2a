@@ -30,7 +30,7 @@ const CATEGORIES = [
 
 /** Records every scan the command starts, so a refusal can prove none ran. */
 const scanner = vi.hoisted(() => ({ scan: vi.fn(async () => ({ findings: [] as unknown[] })) }));
-const credentialScan = vi.hoisted(() => ({ calls: 0 }));
+const credentialScan = vi.hoisted(() => ({ calls: 0, dirs: [] as string[] }));
 
 vi.mock('hackmyagent', () => ({
   OASB_1_NAME: 'OASB-1',
@@ -49,8 +49,9 @@ vi.mock('../../src/util/credential-patterns.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/util/credential-patterns.js')>();
   return {
     ...actual,
-    scanCredentialsWithCoverage: async () => {
+    scanCredentialsWithCoverage: async (dir: string) => {
       credentialScan.calls += 1;
+      credentialScan.dirs.push(dir);
       return { matches: [], filesScanned: 0, placeholdersSkipped: 0, skippedDirs: [] };
     },
   };
@@ -83,6 +84,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(tmpdir(), 'bench-target-'));
   scanner.scan.mockClear();
   credentialScan.calls = 0;
+  credentialScan.dirs = [];
 });
 
 afterEach(() => {
@@ -282,5 +284,54 @@ describe('benchmark refuses a target it cannot scan', () => {
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain('Rating:');
     expect(r.stderr).toBe('');
+  });
+});
+
+describe('benchmark scans the path its target check looked at', () => {
+  it('missing/../ab beside an existing ab is scanned as ab, by both scans', async () => {
+    const ab = path.join(tmp, 'ab');
+    fs.mkdirSync(ab);
+    const given = `${tmp}${path.sep}missing${path.sep}..${path.sep}ab`;
+    const r = await captureOutput(() => benchmark({ targetDir: given }));
+
+    expect(r.stderr).toBe('');
+    expect(r.exitCode).toBe(0);
+    expect(scanner.scan).toHaveBeenCalledTimes(1);
+    expect(scanner.scan).toHaveBeenCalledWith({ targetDir: ab });
+    expect(credentialScan.dirs).toEqual([ab]);
+    expect(r.stdout).toContain('Rating:');
+  });
+
+  it('missing/../ab with no ab is refused, and the refusal names ab', async () => {
+    const ab = path.join(tmp, 'ab');
+    const given = `${tmp}${path.sep}missing${path.sep}..${path.sep}ab`;
+    const r = await captureOutput(() => benchmark({ targetDir: given }));
+
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toBe(
+      `opena2a benchmark: ${ab} does not exist, so nothing was scanned.\n`
+      + `  Verify: ls -ld ${ab}\n`,
+    );
+    expect(scanner.scan).not.toHaveBeenCalled();
+    expect(credentialScan.calls).toBe(0);
+  });
+
+  it.each([['text'], ['json']])('an empty target exits 2 as empty with --format %s, and the current directory is not scanned', async (format) => {
+    const cwd = process.cwd();
+    process.chdir(tmp);
+    try {
+      const r = await captureOutput(() => benchmark({ targetDir: '', format }));
+
+      expect(r.exitCode).toBe(2);
+      expect(r.stderr).toBe(
+        "opena2a benchmark: the target is empty (''), so nothing was scanned.\n"
+        + '  Name a directory, or . for the current one: opena2a benchmark .\n',
+      );
+      expect(r.stdout).toBe('');
+      expect(scanner.scan).not.toHaveBeenCalled();
+      expect(credentialScan.calls).toBe(0);
+    } finally {
+      process.chdir(cwd);
+    }
   });
 });
