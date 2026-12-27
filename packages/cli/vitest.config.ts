@@ -10,7 +10,7 @@ const maxWorkers = deriveMaxWorkers(cgroupPidsMax(), availableParallelism());
 export default defineConfig({
   test: {
     include: ['__tests__/**/*.test.ts'],
-    // No test reaches a non-loopback host: see the file for why.
+    // fetch in a test process refuses non-loopback hosts; child processes are not covered: see the file.
     setupFiles: ['__tests__/setup/offline-fetch.ts'],
     environment: 'node',
     testTimeout: 10000,
