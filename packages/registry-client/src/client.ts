@@ -705,7 +705,15 @@ function validateTrustAnswer(
   if (!isRecord(value)) {
     throw invalidShape(`${where} is not an object`, status);
   }
-  const { packageId, trustLevel, trustScore } = value;
+  const { name, packageId, trustLevel, trustScore } = value;
+  // The registry names the package in every answer, found or not. A body
+  // without a name (`{}`, an error object sent with status 200) is not one.
+  if (typeof name !== "string") {
+    throw invalidShape(
+      name === undefined || name === null ? `${where} has no name` : `${where}.name is not a string`,
+      status,
+    );
+  }
   if (packageId !== undefined && packageId !== null && typeof packageId !== "string") {
     throw invalidShape(`${where}.packageId is not a string`, status);
   }
