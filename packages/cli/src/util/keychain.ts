@@ -34,7 +34,12 @@ import { execFileSync } from 'node:child_process';
 
 export const KEYCHAIN_SERVICE = 'opena2a-cli';
 
-export type TokenKind = 'access' | 'refresh';
+/**
+ * `access` and `refresh` are the login tokens. `machine-key` is the private
+ * key of a machine enrolled with an organization's AIM server
+ * (`opena2a enroll`); logout, which clears the login tokens, leaves it.
+ */
+export type TokenKind = 'access' | 'refresh' | 'machine-key';
 
 export interface KeychainBackend {
   /** Display name, e.g. "macOS Keychain", "GNOME Keyring (libsecret)". */

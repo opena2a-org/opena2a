@@ -30,7 +30,7 @@ import * as path from 'node:path';
  * there is nothing to import; if it lands later the two may share a walker, but
  * the literal set stays, because the set is what this criterion pins.
  *
- * The corpus is clean today: 61 occurrences over 15 walked files, 56 in fences,
+ * The corpus is clean today: 61 occurrences over 16 walked files, 56 in fences,
  * 5 in code spans, 0 in bare prose. This suite is what keeps it that way.
  */
 
@@ -49,7 +49,7 @@ import * as path from 'node:path';
  */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
-/** The two literal roots; `docs/**\/*.md` is walked. Together: 15 files today. */
+/** The two literal roots; `docs/**\/*.md` is walked. Together: 16 files today. */
 const LITERAL_FILES = ['README.md', 'packages/cli/README.md'] as const;
 const DOCS_DIR = 'docs';
 
@@ -71,7 +71,7 @@ const INVOCATION_ONCE = new RegExp(INVOCATION.source);
  * A fence delimiter: optional leading whitespace, then three backticks or three
  * tildes. Tracking is a toggle, so a file with an odd number of these lines
  * would leave the walker "inside" a fence to EOF and swallow every later
- * violation. That the count is even in all 15 files is measured below rather
+ * violation. That the count is even in all 16 files is measured below rather
  * than assumed.
  */
 const FENCE_LINE = /^\s*(?:`{3}|~{3})/;
@@ -208,6 +208,7 @@ const WALKED_SET = [
   'packages/cli/README.md',
   'docs/USE-CASES.md',
   'docs/commands.md',
+  'docs/enrollment.md',
   'docs/getting-started.md',
   'docs/post-incident-review.md',
   'docs/readme-header.md',
@@ -221,12 +222,13 @@ const WALKED_SET = [
   'docs/verifying-npm-packages.md',
 ] as const;
 
-/** Fence delimiter lines per walked file. Every count is even; total 208. */
+/** Fence delimiter lines per walked file. Every count is even; total 220. */
 const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 10,
   'packages/cli/README.md': 8,
   'docs/USE-CASES.md': 0,
   'docs/commands.md': 14,
+  'docs/enrollment.md': 12,
   'docs/getting-started.md': 8,
   'docs/post-incident-review.md': 2,
   'docs/readme-header.md': 12,
@@ -240,12 +242,13 @@ const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/verifying-npm-packages.md': 10,
 };
 
-/** Occurrences per walked file. 61 in total, on 60 lines, in 7 of the 15 files. */
+/** Occurrences per walked file. 61 in total, on 60 lines, in 7 of the 16 files. */
 const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 5,
   'packages/cli/README.md': 1,
   'docs/USE-CASES.md': 0,
   'docs/commands.md': 0,
+  'docs/enrollment.md': 0,
   'docs/getting-started.md': 1,
   'docs/post-incident-review.md': 0,
   'docs/readme-header.md': 0,
@@ -466,7 +469,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   it('walks exactly README.md, packages/cli/README.md and every docs/**/*.md', () => {
     expect(walkedFiles()).toEqual([...WALKED_SET]);
-    expect(walkedFiles()).toHaveLength(15);
+    expect(walkedFiles()).toHaveLength(16);
   });
 
   it('is collected by the required check with no workflow edit', () => {
@@ -571,7 +574,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     ]);
   });
 
-  it('fence tracking closes in every walked file: an even count, 208 in total', () => {
+  it('fence tracking closes in every walked file: an even count, 220 in total', () => {
     const { fenceLines } = classify(readWalkedSet());
 
     expect(Object.fromEntries(fenceLines)).toEqual(FENCE_LINES_PER_FILE);
@@ -580,7 +583,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
         0,
       );
     }
-    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(208);
+    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(220);
   });
 
   it('no tilde fence and no indented fence line in the walked set', () => {
@@ -595,7 +598,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const fences = lineKeys(sources, (l) => FENCE_LINE.test(l));
 
     expect(doubles).toEqual(fences);
-    expect(doubles).toHaveLength(208);
+    expect(doubles).toHaveLength(220);
   });
 
   it('the admit rule discriminates on backtick parity before the match', () => {

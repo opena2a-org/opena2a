@@ -141,12 +141,12 @@ npx opena2a-cli review my-agent --format json      # Full review
 
 Each command has its own exit codes, listed at the end of its `--help` under `Exit codes:`. A step fails on any status other than 0. For the commands this guide runs:
 
-| Command | Exit 0 | Exit 1 | Exit 2 |
-|---------|--------|--------|--------|
-| `detect` | discovery finished, whatever it found, critical findings included | the directory cannot be read, or the `--export-csv` file could not be written | an unsupported `--format`, or the `--report` file could not be written |
-| `review` | the composite score is 50 or higher | the score is below 50 | the directory does not exist, an unsupported `--format`, `--quiet` together with `--verbose`, or the HTML report could not be written |
-| `scan-soul` | the governance score is 60 or higher (with `--strict`, also no critical control missing) | the score is below 60 (a directory with no SOUL.md scores 0), a critical control is missing under `--strict`, the scanner is unavailable, or the scan failed | not returned |
-| `protect --dry-run` | nothing was found, or text credentials were found (count them with `.totalFound`) | the directory does not exist, or no text credential was found but key files were, which protect cannot migrate | not returned without `--grant`; `opena2a protect --help` lists 2 to 6 |
+| Command | Exit 0 | Exit 1 | Exit 2 | Exit 7 |
+|---------|--------|--------|--------|--------|
+| `detect` | discovery finished, whatever it found, critical findings included | the directory cannot be read, or the `--export-csv` file could not be written | an unsupported `--format`, or the `--report` file could not be written | not returned |
+| `review` | the composite score is 50 or higher | the score is below 50 | the directory does not exist, an unsupported `--format`, `--quiet` together with `--verbose`, or the HTML report could not be written | with `--ci` on a machine enrolled with an AIM server (`opena2a enroll`): the server says the machine is suspended or removed, or no policy from the server is available. Not returned on a machine that is not enrolled; see [Enrolment](../enrollment.md) |
+| `scan-soul` | the governance score is 60 or higher (with `--strict`, also no critical control missing) | the score is below 60 (a directory with no SOUL.md scores 0), a critical control is missing under `--strict`, the scanner is unavailable, or the scan failed | not returned | not returned |
+| `protect --dry-run` | nothing was found, or text credentials were found (count them with `.totalFound`) | the directory does not exist, or no text credential was found but key files were, which protect cannot migrate | not returned without `--grant`; `opena2a protect --help` lists 2 to 6 | not returned on a machine that is not enrolled; with `--ci` on an enrolled one, as for `review` |
 
 To fail on what `detect` finds, read its JSON, as the score gates in this guide do. `--strict` adds the critical SOUL controls to the `scan-soul` score check:
 

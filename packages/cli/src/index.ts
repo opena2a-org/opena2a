@@ -48,7 +48,13 @@ const TOOL = 'opena2a-cli';
 // User-facing brand (matches the `bin` name and the --version header).
 const BRAND = 'opena2a';
 // Subcommands not tracked: pure config / self-referential commands.
-const NON_TRACKED_COMMANDS = new Set<string>(['telemetry', 'help']);
+// enroll and unenroll send no usage event: what an enrolled machine sends is
+// the list in docs/enrollment.md, and nothing else.
+const NON_TRACKED_COMMANDS = new Set<string>(['telemetry', 'help', 'enroll', 'unenroll']);
+// The commands that read scan policy. On a machine enrolled with an
+// organization's AIM server (`opena2a enroll`) each resolves the policy
+// before it runs and prints which source governs the run.
+const POLICY_COMMANDS = new Set<string>(['init', 'review', 'protect']);
 // Per-invocation start times keyed by subcommand name (preAction → postAction).
 const telemetryStartedAt = new Map<string, number>();
 
@@ -125,6 +131,22 @@ async function main(): Promise<void> {
       if (opts.json) {
         thisCommand.setOptionValue('format', 'json');
       }
+    })
+    // On an enrolled machine, a command that reads scan policy first says
+    // which policy governs the run. Nothing is printed, and no request is
+    // made, on a machine that is not enrolled.
+    .hook('preAction', async (thisCommand, actionCommand) => {
+      if (!POLICY_COMMANDS.has(trackedCommandName(actionCommand))) return;
+      const { announcePolicy } = await import('./commands/enroll.js');
+      const opts = thisCommand.opts();
+      const own = actionCommand.opts();
+      const directory = own.dir ?? actionCommand.args[0];
+      const code = await announcePolicy({
+        directory: typeof directory === 'string' ? directory : undefined,
+        ci: opts.ci === true || own.ci === true,
+        json: opts.format === 'json',
+      });
+      if (code !== 0) process.exit(code);
     })
     // Telemetry tracking — records command start time, fires on postAction.
     // The 'telemetry' subcommand itself is excluded to avoid self-referential
@@ -673,6 +695,43 @@ analysis runs and results can be shared with the community.
       const { whoami } = await import('./commands/login.js');
       const globalOpts = program.opts();
       process.exitCode = await whoami({
+        format: globalOpts.format,
+        json: opts.json,
+      });
+    });
+
+  // Enroll command (register this machine with an organization's AIM server)
+  program
+    .command('enroll [action]')
+    .description("Register this machine with your organization's AIM server, which then sets its scan policy (enroll --server <url>, enroll status)")
+    .option('--server <url>', "Your organization's AIM server URL")
+    .option('--name <label>', 'The label the server shows for this machine (default: its host name)')
+    .option('--json', 'Output as JSON')
+    .addHelpText('after', `
+The organization enrolment token is read from OPENA2A_ENROLL_TOKEN, or asked
+for at a hidden prompt. No option takes it.`)
+    .action(async (action: string | undefined, opts) => {
+      const { enroll } = await import('./commands/enroll.js');
+      const globalOpts = program.opts();
+      process.exitCode = await enroll({
+        action,
+        server: opts.server,
+        name: opts.name,
+        ci: globalOpts.ci,
+        format: globalOpts.format,
+        json: opts.json,
+      });
+    });
+
+  // Unenroll command
+  program
+    .command('unenroll')
+    .description("Remove this machine's enrolment and tell the server; scan policy is read from the repository file again")
+    .option('--json', 'Output as JSON')
+    .action(async (opts) => {
+      const { unenroll } = await import('./commands/enroll.js');
+      const globalOpts = program.opts();
+      process.exitCode = await unenroll({
         format: globalOpts.format,
         json: opts.json,
       });

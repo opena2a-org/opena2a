@@ -18,6 +18,7 @@ export const CORE_COMMAND_NAMES: readonly string[] = [
   'config', 'self-register', 'verify', 'baselines', 'benchmark',
   'check', 'status', 'publish', 'detect', 'mcp', 'demo', 'setup', 'watch',
   'trust', 'claim', 'create', 'login', 'logout', 'whoami', 'admin',
+  'enroll', 'unenroll',
   // Registered on the program but missing here until #291, which let
   // `opena2a skill create a b` reach the NL matcher before Commander.
   // __tests__/natural/known-commands.test.ts now fails on any drift.
