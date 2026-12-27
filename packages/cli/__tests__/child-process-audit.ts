@@ -443,6 +443,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited to exit before the next, asynchronous so the in-process registry stub ' +
       'keeps answering while it runs',
   },
+  'repo/readme-walk.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(/bin/sh -c <a README command>) in a scratch HOME, OPENA2A_HOME, TMPDIR and cwd, ' +
+      'where opena2a and npx opena2a-cli on the PATH start node dist/index.js, one at a time',
+  },
   'repo/readme-walk-commands.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
