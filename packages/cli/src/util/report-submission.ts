@@ -247,7 +247,12 @@ export async function submitScanReport(
 
     try {
       const result = await client.publishScan(submission, signer);
-      recordAcceptedShare(submission, `${registryUrl}/api/v1/trust/publish`);
+      // The client checks only that the answer is a JSON object, so an answer
+      // that did not throw is not yet an accepted share: the share is noted
+      // only when the answer says `accepted: true`.
+      if (result.accepted === true) {
+        recordAcceptedShare(submission, `${registryUrl}/api/v1/trust/publish`);
+      }
 
       if (verbose && result.publishId) {
         process.stderr.write(dim(`Published to registry (${result.publishId.slice(0, 8)})\n`));

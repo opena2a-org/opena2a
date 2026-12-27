@@ -78,6 +78,11 @@ function refuse(): void {
   });
 }
 
+/** The publish endpoint answers 2xx once, with a body that does not say the scan was accepted. */
+function answerOnce(body: Record<string, unknown>): void {
+  registry.publishScan.mockImplementationOnce(async () => body as { accepted: boolean; publishId: string });
+}
+
 function answer404Once(): void {
   registry.publishScan.mockImplementationOnce(async () => {
     throw Object.assign(new registry.RegistryApiError('not found'), { statusCode: 404 });
@@ -150,6 +155,41 @@ describe('opena2a config contribute counts what this machine shared', () => {
 
     expect(await status()).toContain('Shared from this machine: 2 scans, last on ');
     expect(getLastSharedScan('refused-server')).toBeNull();
+  });
+
+  it('prints zero scans after an answer that says accepted: false', async () => {
+    answerOnce({ accepted: false, publishId: 'published-0002' });
+    await submitScanReport(REGISTRY_URL, report());
+
+    expect(registry.publishScan).toHaveBeenCalledTimes(1);
+    expect(await status()).toContain('Shared from this machine: 0 scans\n');
+    expect(getLastSharedScan(PACKAGE)).toBeNull();
+    expect(existsSync(historyPath())).toBe(false);
+  });
+
+  it.each([
+    ['leaves accepted out', { publishId: 'published-0003' }],
+    ['says accepted: null', { accepted: null }],
+    ['says accepted in a string', { accepted: 'true' }],
+    ['says accepted: 1', { accepted: 1 }],
+  ])('prints zero scans after an answer that %s', async (_what, body) => {
+    answerOnce(body);
+    await submitScanReport(REGISTRY_URL, report());
+
+    expect(await status()).toContain('Shared from this machine: 0 scans\n');
+    expect(existsSync(historyPath())).toBe(false);
+  });
+
+  it('counts the accepted shares and skips an answer that says accepted: false between them', async () => {
+    await submitScanReport(REGISTRY_URL, report());
+    answerOnce({ accepted: false });
+    await submitScanReport(REGISTRY_URL, report({ packageName: 'not-accepted-server' }));
+    await submitScanReport(REGISTRY_URL, report({ packageName: 'second-server' }));
+
+    expect(await status()).toContain('Shared from this machine: 2 scans, last on ');
+    expect(getLastSharedScan('not-accepted-server')).toBeNull();
+    const stored = JSON.parse(readFileSync(historyPath(), 'utf-8'));
+    expect(stored.shared.map((share: { packageName: string }) => share.packageName)).toStrictEqual([PACKAGE, 'second-server']);
   });
 
   it('does not count a report that is not sent', async () => {
@@ -341,6 +381,14 @@ describe('the check block of a package in the local record', () => {
     expect(scansRow(shared?.timestamp)).toBe(
       `5 shared scans (unverified), includes your scan of ${shared!.timestamp.slice(0, 10)}`,
     );
+  });
+
+  it('says nothing of the kind for a package whose share was answered with accepted: false', async () => {
+    answerOnce({ accepted: false });
+    await submitScanReport(REGISTRY_URL, report());
+
+    expect(getLastSharedScan(PACKAGE)).toBeNull();
+    expect(scansRow(getLastSharedScan(PACKAGE)?.timestamp)).toBe('5 shared scans (unverified)');
   });
 
   it('says nothing of the kind for a package that is not in the record', async () => {
