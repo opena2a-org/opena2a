@@ -10,19 +10,14 @@
  * These cells pin the RUNTIME contract: both shapes queue, survive
  * buildBatch, and the omitted field stays omitted — nothing fills it in.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { queueEvent, getQueuedEvents, clearQueue, buildBatch } from '../src/queue.js';
+import { describe, it, expect } from 'vitest';
+import { queueEvent, getQueuedEvents, buildBatch } from '../src/queue.js';
 import type { ContributionEvent } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
+
+useScratchHome();
 
 describe('scan_ping and optional totalChecks (0.2.0)', () => {
-  beforeEach(() => {
-    clearQueue();
-  });
-
-  afterEach(() => {
-    clearQueue();
-  });
-
   it('a scan_ping event queues and rides the batch unchanged', () => {
     const ping: ContributionEvent = {
       type: 'scan_ping',

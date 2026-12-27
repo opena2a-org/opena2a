@@ -10,26 +10,14 @@
  * request left it pending and held the process open for up to 10s.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-
-const { home } = await vi.hoisted(async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { tmpdir } = await import('node:os');
-  return { home: fs.mkdtempSync(path.join(tmpdir(), 'contribute-edges-home-')) };
-});
-
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: () => home };
-});
-
-const { submitBatch } = await import('../src/client.js');
-const { contribute } = await import('../src/index.js');
-const { queueEvent, clearQueue, getQueuedEvents } = await import('../src/queue.js');
-
+import { writeFileSync } from 'node:fs';
+import { submitBatch } from '../src/client.js';
+import { contribute } from '../src/index.js';
+import { queueEvent, getQueuedEvents } from '../src/queue.js';
 import type { ContributionBatch, ContributionEvent } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
+
+const scratch = useScratchHome();
 
 const originalFetch = globalThis.fetch;
 let stderr = '';
@@ -54,16 +42,13 @@ beforeEach(() => {
     stderr += String(chunk);
     return true;
   });
-  mkdirSync(join(home, '.opena2a'), { recursive: true });
-  writeFileSync(join(home, '.opena2a', 'config.json'), JSON.stringify({ contribute: { enabled: true } }));
-  clearQueue();
+  writeFileSync(scratch('config.json'), JSON.stringify({ contribute: { enabled: true } }));
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.useRealTimers();
   vi.restoreAllMocks();
-  clearQueue();
 });
 
 describe('submitBatch with nothing to submit (#299 item 2)', () => {
@@ -146,5 +131,3 @@ describe('flush() return (#299 item 3, documented)', () => {
     expect(getQueuedEvents()).toHaveLength(0);
   });
 });
-
-process.on('exit', () => rmSync(home, { recursive: true, force: true }));

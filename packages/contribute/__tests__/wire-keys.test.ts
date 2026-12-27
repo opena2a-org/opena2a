@@ -11,6 +11,9 @@ import {
   toWire,
 } from '../src/wire.js';
 import type { ContributionBatch, ContributionEvent } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
+
+useScratchHome();
 
 const originalFetch = globalThis.fetch;
 

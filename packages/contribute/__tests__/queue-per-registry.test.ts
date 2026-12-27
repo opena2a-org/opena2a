@@ -5,27 +5,14 @@
  * events from an older version with no recorded Registry are dropped, not sent.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-
-const { home } = await vi.hoisted(async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const { tmpdir } = await import('node:os');
-  return { home: fs.mkdtempSync(path.join(tmpdir(), 'contribute-per-registry-home-')) };
-});
-
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: () => home };
-});
-
-const { contribute } = await import('../src/index.js');
-const { queueEvent, clearQueue, getQueuedEvents, buildBatch } = await import('../src/queue.js');
-
+import { writeFileSync, readFileSync } from 'node:fs';
+import { contribute } from '../src/index.js';
+import { queueEvent, getQueuedEvents, buildBatch } from '../src/queue.js';
 import type { ContributionBatch, ContributionEvent } from '../src/types.js';
+import { useScratchHome } from './scratch-home.js';
 
-const QUEUE_PATH = join(home, '.opena2a', 'contribute-queue.json');
+const scratch = useScratchHome();
+
 const REGISTRY_A = 'https://registry-a.example';
 const REGISTRY_B = 'https://registry-b.example';
 const originalFetch = globalThis.fetch;
@@ -48,15 +35,9 @@ function sent(fetchMock: ReturnType<typeof vi.fn>): Array<{ url: string; tools: 
   });
 }
 
-beforeEach(() => {
-  mkdirSync(join(home, '.opena2a'), { recursive: true });
-  clearQueue();
-});
-
 afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
-  clearQueue();
 });
 
 describe('a queue shared by tools on two Registries', () => {
@@ -134,7 +115,7 @@ describe('a queue shared by tools on two Registries', () => {
   });
 
   it('scanResult and detection record the registryUrl they were given', async () => {
-    writeFileSync(join(home, '.opena2a', 'config.json'), JSON.stringify({ contribute: { enabled: true } }));
+    writeFileSync(scratch('config.json'), JSON.stringify({ contribute: { enabled: true } }));
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500 }) as unknown as typeof fetch;
 
     await contribute.detection({
@@ -155,7 +136,7 @@ describe('legacy events with no recorded Registry', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    writeFileSync(QUEUE_PATH, JSON.stringify({ events: [event('legacy-1'), event('legacy-2')] }));
+    writeFileSync(scratch('contribute-queue.json'), JSON.stringify({ events: [event('legacy-1'), event('legacy-2')] }));
     queueEvent(event('tool-a'), REGISTRY_A);
 
     expect(getQueuedEvents().map((e) => e.tool)).toEqual(['tool-a']);
@@ -163,19 +144,17 @@ describe('legacy events with no recorded Registry', () => {
 
     expect(await contribute.flush(REGISTRY_A)).toBe(true);
     expect(sent(fetchMock)[0].tools).toEqual(['tool-a']);
-    expect(JSON.parse(readFileSync(QUEUE_PATH, 'utf-8')).events).toEqual([]);
+    expect(JSON.parse(readFileSync(scratch('contribute-queue.json'), 'utf-8')).events).toEqual([]);
   });
 
   it('a queue of only legacy events makes no request on flush', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    writeFileSync(QUEUE_PATH, JSON.stringify({ events: [event('legacy')] }));
+    writeFileSync(scratch('contribute-queue.json'), JSON.stringify({ events: [event('legacy')] }));
 
     expect(await contribute.flush()).toBe(true);
     expect(await contribute.flush(REGISTRY_A)).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
-
-process.on('exit', () => rmSync(home, { recursive: true, force: true }));
