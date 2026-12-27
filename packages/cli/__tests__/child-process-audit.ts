@@ -470,4 +470,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'at a time; one spawnSync(node dist/index.js benchmark run) in a clean environment ' +
       'with usage events printed and sent to a port fetch refuses',
   },
+  'offline-fetch.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'execFile(node --input-type=module -e <a fetch of a host that never resolves>) once, ' +
+      'awaited, with a server of the test on 127.0.0.1 as its only proxy; on a runtime that ' +
+      'ignores NODE_USE_ENV_PROXY, execFile(tsx offline-scope-proxy-child.ts) after it, ' +
+      'awaited, never alongside the first (#556)',
+  },
 };
