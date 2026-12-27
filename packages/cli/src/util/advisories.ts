@@ -400,8 +400,11 @@ const NPM_COMPARATOR = /^(\^|~|>=|<=|>|<|=)?\s*v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d
  * The span of a declared npm range, or null when its bounds cannot be read
  * (`||`, a hyphen range, a tag, a URL, `*`). Read are one comparator (`^2.5.0`,
  * `~2.5`, `>=2.5.0`, `2.x`, `2.5`) and a lower comparator followed by an upper
- * one (`>=2.5.0 <3.0.0`). The span never leaves out a version the range
- * allows: `>2.5.0` is read from 2.5.0, `<=3.0.0` as having no upper bound.
+ * one (`>=2.5.0 <3.0.0`). `>` starts at the first version after the one it
+ * names, and after every version of a partial one, as npm reads it: `>2` at
+ * 3.0.0, `>2.1` at 2.2.0, `>2.5.0` at 2.5.1 and `>2.5.0-rc.1` at
+ * 2.5.0-rc.1.0. The span never leaves out a version the range allows: `<=`
+ * is read as having no upper bound, so `<=2` leaves out no 2.x.y.
  */
 function npmSpan(spec: string): DeclaredSpan | null {
   const parts = spec.trim().replace(/(\^|~|>=|<=|>|<|=)\s+/g, '$1').split(/\s+/);
@@ -426,7 +429,10 @@ function npmSpan(spec: string): DeclaredSpan | null {
       if (below !== null) return null;
     } else {
       if (min !== null) return null;
-      min = lowest;
+      if (op !== '>') min = lowest;
+      else if (minor === null) min = `${major + 1}.0.0`;
+      else if (patch === null) min = `${major}.${minor + 1}.0`;
+      else min = pre ? `${lowest}.0` : `${major}.${minor}.${patch + 1}`;
       let upper: string | null = null;
       if (op === '>=' || op === '>') upper = null;
       else if (minor === null) upper = `${major + 1}.0.0`;

@@ -308,6 +308,84 @@ describe('advisories', () => {
       expect(result.affectedDependencies.map(d => d[0].declared)).toEqual(['1.0.0', '1.0.0', '2.0.0', null, null]);
     });
 
+    // `>` leaves out the version it names, and every version of a partial
+    // one: `>2` starts at 3.0.0 and `>2.1` at 2.2.0. Each row holds the range,
+    // the lowest version it allows, and an advisory fixed in that version,
+    // which therefore affects no version the range allows.
+    it.each([
+      ['>2', '3.0.0'],
+      ['>2.1', '2.2.0'],
+      ['>2.x', '3.0.0'],
+      ['>2.X', '3.0.0'],
+      ['>2.*', '3.0.0'],
+      ['>2.1.x', '2.2.0'],
+      ['>2.x.x', '3.0.0'],
+      ['> 2', '3.0.0'],
+      ['>v2.1', '2.2.0'],
+      ['>2.1.0', '2.1.1'],
+      ['>2.1.0-rc.1', '2.1.0-rc.1.0'],
+      ['>2 <5', '3.0.0'],
+      ['>2.1 <3.0.0', '2.2.0'],
+      ['>2.x <5.0.0', '3.0.0'],
+      ['>2.1.0 <3.0.0', '2.1.1'],
+      ['<5 >2', '3.0.0'],
+      ['>2 <=4', '3.0.0'],
+      ['>2.1 <=2', '2.2.0'],
+    ])('reads the declared range %s as starting at %s', async (range, lowest) => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ dependencies: { 'open-pkg': range, 'fixed-pkg': range } }));
+      serve([
+        advisory('OA2A-2026-0280', [{ package: { name: 'open-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }]) }]),
+        advisory('OA2A-2026-0281', [{ package: { name: 'fixed-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: lowest }]) }]),
+      ]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(ids(result)).toEqual(['OA2A-2026-0280']);
+      expect(result.affectedDependencies).toEqual([
+        [{ package: 'open-pkg', ecosystem: 'npm', declared: lowest, installed: null, fixed: [] }],
+      ]);
+    });
+
+    // A range that holds `||` is not read, so a `>` after it or before it
+    // gives no declared version, and the dependency cannot be ruled out.
+    it.each([
+      '^1.0.0 || >2',
+      '>2 || >5',
+      '>2.1 || ^4.0.0',
+      '^1.0.0 || >2.x <5',
+    ])('gives no declared version for the range %s', async (range) => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ dependencies: { 'or-pkg': range } }));
+      serve([advisory('OA2A-2026-0282', [{ package: { name: 'or-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: '0' }, { fixed: '2.1.0' }]) }])]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(result.affectedDependencies).toEqual([
+        [{ package: 'or-pkg', ecosystem: 'npm', declared: null, installed: null, fixed: ['2.1.0'] }],
+      ]);
+    });
+
+    // `<=` with a partial version allows every version of it: `<=2` allows
+    // 2.9.9 and `<=2.1` allows 2.1.9. Each row holds the range, the lowest
+    // version it allows, and a version the range allows that the advisory
+    // affects from there on.
+    it.each([
+      ['>=1.0.0 <=2', '1.0.0', '2.9.9'],
+      ['>=1.0.0 <=2.1', '1.0.0', '2.1.9'],
+      ['>=1.0.0 <=2.x', '1.0.0', '2.9.9'],
+      ['>=1.0.0 <=2.1.x', '1.0.0', '2.1.9'],
+      ['>1 <=2', '2.0.0', '2.9.9'],
+      ['>1.4 <=2.1', '1.5.0', '2.1.9'],
+    ])('reads the declared range %s as allowing every version from %s to %s', async (range, lowest, allowed) => {
+      fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ dependencies: { 'upper-pkg': range } }));
+      serve([advisory('OA2A-2026-0283', [{ package: { name: 'upper-pkg', ecosystem: 'npm' }, ranges: semverRange([{ introduced: allowed }]) }])]);
+
+      const result = await checkAdvisories(tempDir, 'https://registry.test');
+
+      expect(result.affectedDependencies).toEqual([
+        [{ package: 'upper-pkg', ecosystem: 'npm', declared: lowest, installed: null, fixed: [] }],
+      ]);
+    });
+
     it('compares the versions a requirements.txt specifier allows', async () => {
       fs.writeFileSync(path.join(tempDir, 'requirements.txt'), [
         'above-req>=2.5', 'inside-req[extra] >= 1.0, <2.0 ; python_version >= "3.8"', 'capped-req>=1.0,<1.2',

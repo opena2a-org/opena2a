@@ -453,6 +453,73 @@ describe('advisory findings, scope and reasons in review and init (#464)', () =>
     expect(f.advice).toBe('Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package 1.3.0, or later.');
   });
 
+  // `>2` allows 3.0.0 and up, so an advisory fixed in 2.1.0 affects no
+  // version it allows, and 2.1.0 is older than every one of them.
+  it('a declared range of >2 with nothing installed gives no finding for an advisory fixed in 2.1.0', async () => {
+    declare({ 'vulnerable-package': '>2' });
+    mockFetch.mockResolvedValue(listResponse([{
+      ...ADVISORY,
+      affected: [{ package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '2.1.0' }] }] }],
+    }]));
+
+    const { report, stdout } = await runReview();
+
+    expect(report.initData.advisoriesChecked).toBe(true);
+    expect(report.initData.advisoryCount).toBe(0);
+    expect(report.initData.matchedPackages).toEqual([]);
+    expect(report.initData.advisories).toEqual([]);
+    expect(advisoryFinding(report)).toBeUndefined();
+    expect(JSON.stringify(report.reportFindings)).not.toContain('vulnerable-package@');
+    expect(stdout).not.toContain('npm install vulnerable-package');
+  });
+
+  // The installed copy is older than the range allows and is affected. The
+  // fixed version is the one a `>` range names, or one of a partial version
+  // it leaves out, so it is older than every version the range allows.
+  it.each([
+    ['>2', '2.1.0', '3.0.0'],
+    ['>2.1', '2.1.5', '2.2.0'],
+    ['>2.x', '2.9.0', '3.0.0'],
+    ['>2.1.0', '2.1.0', '2.1.1'],
+    ['>2 <5', '2.1.0', '3.0.0'],
+    ['>2.1 <=4', '2.1.5', '2.2.0'],
+  ])('no install command is offered for the declared range %s and a fix in %s, older than the %s it starts at', async (range, fixed, lowest) => {
+    declare({ 'vulnerable-package': range });
+    install('vulnerable-package', '1.2.0');
+    mockFetch.mockResolvedValue(listResponse([{
+      ...ADVISORY,
+      affected: [{ package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed }] }] }],
+    }]));
+
+    const { report } = await runReview();
+    const f = advisoryFinding(report);
+
+    expect(report.initData.advisories[0].matched).toEqual([
+      { package: 'vulnerable-package', ecosystem: 'npm', declared: lowest, installed: '1.2.0', fixed: [fixed] },
+    ]);
+    expect(f.fix).toBeNull();
+    expect(f.verify).toBeNull();
+    expect(f.advice).toBe(`Upgrade to the version OA2A-2026-0001 names as fixed: vulnerable-package ${fixed}, or later.`);
+  });
+
+  // A `>` in a range that holds `||` is not read, so no version is offered.
+  it.each([
+    '^1.0.0 || >2',
+    '>2 || >5',
+  ])('no install command is offered for the declared range %s and a fix in 2.1.0', async (range) => {
+    declare({ 'vulnerable-package': range });
+    install('vulnerable-package', '1.2.0');
+    mockFetch.mockResolvedValue(listResponse([{
+      ...ADVISORY,
+      affected: [{ package: { name: 'vulnerable-package', ecosystem: 'npm' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '2.1.0' }] }] }],
+    }]));
+
+    const f = advisoryFinding((await runReview()).report);
+
+    expect(f.fix).toBeNull();
+    expect(f.verify).toBeNull();
+  });
+
   it('no install command names a version older than the one installed', async () => {
     declare({ 'vulnerable-package': '1.0.0' });
     install('vulnerable-package', '2.5.0');
