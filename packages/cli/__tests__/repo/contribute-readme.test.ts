@@ -16,14 +16,18 @@
  *    `CONTRIBUTION_WIRE_KEYS` (what `toWire` lets out) and exactly the keys
  *    the types in src/types.ts declare. The table under "Which call builds
  *    which key" lists, for each function that writes keys, exactly the keys
- *    its object literal holds. The rows of the closed lists name exactly the
- *    values the source allows.
+ *    its object literal holds, and the sentence on every other key names
+ *    exactly the exports a tool can hand its own event or batch to. The rows
+ *    of the closed lists name exactly the values the source allows.
  * 3. When it is sent: the table under "Which call reads the switch" says
  *    "yes" for exactly the calls whose code reaches `isContributeEnabled`.
  *    The config key, the file names, the limits (flush threshold, queue size,
  *    timeout), the default address, the path and the method are the ones in
  *    the source, the source makes one `fetch` call, and every environment
  *    variable the page names is one the source reads, and the other way round.
+ *    What "The request" says about the queue names the call whose code does
+ *    it. The entry of `contribute.flush` gives, under the value it resolves
+ *    to, every case the code is run through here with a stand-in for `fetch`.
  * 4. Paths and links: every repository path in a code span exists, every
  *    `@opena2a/...` name is a workspace package, every `npm run` script is in
  *    the root package.json, every relative link resolves to a file in the
@@ -35,8 +39,9 @@
  * Every expected value is read from disk. No network, and no build: the
  * source is read as TypeScript, never from dist/.
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import ts from 'typescript';
 import {
@@ -48,6 +53,8 @@ import {
 } from '../../../contribute/src/wire.js';
 import { CONTRIBUTION_ORIGINS, SEND_ORIGIN } from '../../../contribute/src/origin.js';
 import { DEFAULT_REGISTRY_URL } from '../../../contribute/src/queue.js';
+import { contribute, getQueuedEvents, queueEvent, submitBatch } from '../../../contribute/src/index.js';
+import type { ContributionBatch, ContributionEvent } from '../../../contribute/src/index.js';
 
 /** packages/cli/__tests__/repo/ -> four levels up is the repository root. */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
@@ -60,6 +67,7 @@ const EXPORTS_HEADING = 'Exports';
 const FORMAT_HEADING = 'Contribution format';
 const BUILDERS_HEADING = 'Which call builds which key';
 const SWITCH_HEADING = 'Which call reads the switch';
+const REQUEST_HEADING = 'The request';
 
 /** Hosts a link of the page may point at. None of them receives a contribution. */
 const LINK_HOSTS = new Set(['github.com', 'www.npmjs.com', 'img.shields.io', 'opensource.org']);
@@ -301,6 +309,8 @@ interface FunctionInfo {
   signature: string;
   /** The keys of the object type the first parameter takes, when it takes one. */
   optionKeys: string[];
+  /** The type of each parameter, as the source writes it. */
+  paramTypes: string[];
   body: ts.Node;
 }
 
@@ -314,7 +324,8 @@ function describeFunction(name: string, node: ts.FunctionLikeDeclaration, source
     first && ts.isTypeLiteralNode(first)
       ? first.members.flatMap((m) => (ts.isPropertySignature(m) && ts.isIdentifier(m.name) ? [m.name.text] : []))
       : [];
-  return { name, signature: `${name}(${params.join(', ')}): ${returns}`, optionKeys, body: node.body ?? node };
+  const paramTypes = node.parameters.map((p) => p.type?.getText(source) ?? '');
+  return { name, signature: `${name}(${params.join(', ')}): ${returns}`, optionKeys, paramTypes, body: node.body ?? node };
 }
 
 /** Every exported function of the source, and every method of the exported `contribute` object. */
@@ -354,18 +365,23 @@ function calledNames(body: ts.Node): Set<string> {
   return names;
 }
 
-/** Whether the code of `name` reaches `isContributeEnabled`, itself or through a function it calls. */
-function readsSwitch(name: string, seen = new Set<string>()): boolean {
+/** Whether the code of `name` calls `target`, itself or through a function it calls. */
+function reaches(name: string, target: string, seen = new Set<string>()): boolean {
   if (seen.has(name)) return false;
   seen.add(name);
   const info = FUNCTIONS.get(name);
   if (!info) return false;
   for (const called of calledNames(info.body)) {
-    if (called === 'isContributeEnabled') return true;
+    if (called === target) return true;
     const next = FUNCTIONS.has(called) ? called : name.includes('.') ? `${name.split('.')[0]}.${called}` : called;
-    if (readsSwitch(next, seen)) return true;
+    if (reaches(next, target, seen)) return true;
   }
   return false;
+}
+
+/** Whether the code of `name` reaches `isContributeEnabled`, itself or through a function it calls. */
+function readsSwitch(name: string): boolean {
+  return reaches(name, 'isContributeEnabled');
 }
 
 /** The keys of an object literal as paths, nested literals included. */
@@ -762,6 +778,103 @@ function fieldProblems(readme: string): string[] {
   return problems;
 }
 
+/** The functions of the package the code spans of `text` name, without their arguments. */
+function functionsNamed(text: string): string[] {
+  return spansOf(text)
+    .map((span) => span.replace(/\(.*$/, ''))
+    .filter((name) => FUNCTIONS.has(name));
+}
+
+/**
+ * The exports a tool can hand an event or a batch it built itself, and whose
+ * code then queues it or sends it. A key no builder writes gets into a
+ * request through one of these.
+ */
+function handInCalls(): string[] {
+  return [...FUNCTIONS.values()]
+    .filter((info) => EXPORT_NAMES.includes(info.name))
+    .filter((info) => info.paramTypes.some((type) => /\bContribution(Event|Batch)\b/.test(type)))
+    .filter((info) => reaches(info.name, 'saveQueue') || reaches(info.name, 'fetch'))
+    .map((info) => info.name);
+}
+
+/** What the page says about the keys no function of the package writes. */
+function otherKeyProblems(readme: string): string[] {
+  const opening = 'Every other key of the ';
+  const paragraph = (section(readme, BUILDERS_HEADING) ?? '').split('\n').find((line) => line.startsWith(opening));
+  if (!paragraph) return [`"${BUILDERS_HEADING}" has no paragraph that opens with "${opening.trim()}"`];
+  return difference(
+    functionsNamed(paragraph),
+    handInCalls(),
+    `"${opening}..." names it, and it neither queues nor sends an event or a batch a tool built`,
+    `takes an event or a batch a tool built and queues or sends it, and "${opening}..." leaves it out`,
+  );
+}
+
+/** What "The request" says about the queue, where it does not name the call whose code does it. */
+function queueProblems(readme: string): string[] {
+  const problems: string[] = [];
+  const bullets = (section(readme, REQUEST_HEADING) ?? '').split('\n').filter((line) => line.startsWith('- '));
+  const claims: Array<[RegExp, string]> = [
+    [/\b(?:those|events) queued for that Registry\b/, 'buildBatch'],
+    [/\bremove[sd]?\b.*\bfrom the queue\b/, 'removeSentEvents'],
+  ];
+  for (const label of ['Which events', 'Afterwards']) {
+    const bullet = bullets.find((line) => line.startsWith(`- **${label}**: `));
+    if (!bullet) {
+      problems.push(`"${REQUEST_HEADING}" has no **${label}** item`);
+      continue;
+    }
+    for (const sentence of bullet.replace(/^- \*\*[^*]+\*\*: /, '').split(/(?<=\.)\s+/)) {
+      for (const [claim, target] of claims) {
+        if (!claim.test(sentence)) continue;
+        const calls = functionsNamed(sentence).filter((name) => reaches(name, 'fetch'));
+        if (calls.length === 0) problems.push(`"${sentence}": does not name the call it holds for`);
+        for (const call of calls) {
+          if (!reaches(call, target)) problems.push(`"${sentence}": the code of ${call} does not reach ${target}`);
+        }
+      }
+    }
+    if (!functionsNamed(bullet).includes('submitBatch')) {
+      problems.push(`**${label}**: does not say what holds for a direct call of submitBatch`);
+    }
+  }
+  const apart = !['loadQueue', 'saveQueue', 'getQueuedEvents'].some((name) => reaches('submitBatch', name));
+  if (/`submitBatch` itself neither reads nor changes the queue/.test(bullets.join('\n')) !== apart) {
+    problems.push(`"${REQUEST_HEADING}": submitBatch ${apart ? 'neither reads nor changes' : 'reads or changes'} the queue, and the page does not say so`);
+  }
+  return problems;
+}
+
+/** One way a call of `contribute.flush` can go, and the words the page has for it. */
+interface FlushCase {
+  what: string;
+  /** The tool name of the one queued event; no event is queued without it. */
+  tool?: string;
+  /** How the endpoint behaves: a status, no connection, or no answer. */
+  endpoint: number | 'unreachable' | 'silent';
+  stated: RegExp;
+}
+
+const FLUSH_CASES: FlushCase[] = [
+  { what: 'the batch is accepted', tool: 'hackmyagent', endpoint: 200, stated: /the batch was accepted and its events removed/ },
+  { what: 'nothing is queued', endpoint: 200, stated: /nothing was queued for that Registry and no request was made/ },
+  { what: 'the Registry answers with an error', tool: 'hackmyagent', endpoint: 503, stated: /the Registry answered with an error/ },
+  { what: 'the Registry cannot be reached', tool: 'hackmyagent', endpoint: 'unreachable', stated: /the request failed, as it does when the Registry cannot be reached/ },
+  { what: 'the Registry does not answer', tool: 'hackmyagent', endpoint: 'silent', stated: /no answer came within \d+ seconds/ },
+  { what: 'toWire drops every queued event', tool: 'my tool', endpoint: 200, stated: /`toWire` dropped every queued event and no request was made/ },
+];
+
+/** The cases the entry of `contribute.flush` does not give under the value the code resolved to. */
+function flushProblems(readme: string, results: Array<{ stated: RegExp; what: string; result: boolean }>): string[] {
+  const entry = referenceEntries(section(readme, EXPORTS_HEADING) ?? '').find((e) => e.head.startsWith('contribute.flush('));
+  const parts = /resolves `true`(.*?)`false`(.*)$/.exec(entry?.text ?? '');
+  if (!parts) return ['the entry of contribute.flush does not say when it resolves `true` and then when `false`'];
+  return results
+    .filter(({ stated, result }) => !stated.test(result ? parts[1] : parts[2]))
+    .map(({ what, result }) => `contribute.flush resolves ${result} when ${what}, and its entry does not say so`);
+}
+
 /** Repository paths, package names and npm scripts the page names that are not there. */
 function pathProblems(readme: string): string[] {
   const problems: string[] = [];
@@ -807,7 +920,7 @@ describe('packages/contribute/README.md and the package agree', () => {
   });
 
   it('has the sections this test reads', () => {
-    for (const heading of [EXPORTS_HEADING, FORMAT_HEADING, BUILDERS_HEADING, SWITCH_HEADING]) {
+    for (const heading of [EXPORTS_HEADING, FORMAT_HEADING, BUILDERS_HEADING, SWITCH_HEADING, REQUEST_HEADING]) {
       expect(section(README, heading), `README.md has no "${heading}" heading`).toBeDefined();
     }
   });
@@ -993,6 +1106,104 @@ describe('packages/contribute/README.md and the package agree', () => {
   });
 });
 
+describe('what packages/contribute/README.md says of a request is what a run of the code does', () => {
+  let home: string;
+  let bodies: ContributionBatch[];
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'contribute-readme-'));
+    vi.stubEnv('OPENA2A_HOME', home);
+    vi.stubEnv('OPENA2A_CONTRIBUTE_DEBUG', '');
+    bodies = [];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  /** Put a stand-in in the place of `fetch`. No request leaves the process. */
+  function standIn(endpoint: FlushCase['endpoint']): void {
+    vi.stubGlobal('fetch', (_url: string, init: { body: string; signal: AbortSignal }) => {
+      bodies.push(JSON.parse(init.body) as ContributionBatch);
+      if (typeof endpoint === 'number') return Promise.resolve(new Response('{}', { status: endpoint }));
+      if (endpoint === 'unreachable') return Promise.reject(new TypeError('fetch failed'));
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      });
+    });
+  }
+
+  function eventOf(tool: string): ContributionEvent {
+    return {
+      type: 'detection',
+      tool,
+      toolVersion: '1.0.0',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      detectionSummary: { agentsFound: 1, mcpServersFound: 0 },
+    };
+  }
+
+  it('gives every case of contribute.flush under the value it resolves to', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const results: Array<{ stated: RegExp; what: string; result: boolean }> = [];
+    for (const { what, tool, endpoint, stated } of FLUSH_CASES) {
+      fs.rmSync(path.join(home, 'contribute-queue.json'), { force: true });
+      bodies = [];
+      standIn(endpoint);
+      if (tool) queueEvent(eventOf(tool));
+      const flushed = contribute.flush();
+      await vi.advanceTimersByTimeAsync(numberConst('client.ts', 'TIMEOUT_MS'));
+      const result = await flushed;
+      results.push({ what, stated, result });
+      // The entry says of these two cases that no request is made, and of `false` that the events stay.
+      expect(bodies, what).toHaveLength(/no request was made/.test(stated.source) ? 0 : 1);
+      expect(getQueuedEvents(), what).toHaveLength(result ? 0 : 1);
+    }
+    expect(flushProblems(README, results)).toEqual([]);
+
+    // submitBatch returns false in four places: an empty batch, which flush never
+    // hands it, every event dropped, an error answer, and a failed request. A
+    // fifth is a case the page has to give and FLUSH_CASES has to run.
+    let falses = 0;
+    visit((FUNCTIONS.get('submitBatch') as FunctionInfo).body, (node) => {
+      if (ts.isReturnStatement(node) && node.expression?.kind === ts.SyntaxKind.FalseKeyword) falses++;
+    });
+    expect(falses).toBe(4);
+  });
+
+  it('sends what a direct call of submitBatch is handed, and leaves the queue as it was', async () => {
+    // Two keys no function of the package writes, in a batch that never was in the queue.
+    const batch: ContributionBatch = {
+      contributorToken: 'a token the tool chose',
+      submittedAt: '2026-01-01T00:00:00.000Z',
+      events: [{ ...eventOf('secretless'), type: 'adoption', adoptionSummary: { backendType: 'vault' } }],
+    };
+    const written = new Set([...BUILDERS.values()].flat());
+    expect(written.has('events[].adoptionSummary.backendType')).toBe(false);
+
+    queueEvent(eventOf('hackmyagent'));
+    const queued = fs.readFileSync(path.join(home, 'contribute-queue.json'), 'utf-8');
+    for (const status of [200, 503]) {
+      standIn(status);
+      expect(await submitBatch(batch)).toBe(status === 200);
+      expect(fs.readFileSync(path.join(home, 'contribute-queue.json'), 'utf-8')).toBe(queued);
+    }
+    expect(bodies).toEqual([batch, batch]);
+  });
+
+  it('names every call a tool can hand its own event or batch to', () => {
+    expect(handInCalls().sort()).toEqual(['queueEvent', 'submitBatch']);
+    expect(otherKeyProblems(README)).toEqual([]);
+  });
+
+  it('names the call each statement about the queue holds for', () => {
+    expect(queueProblems(README)).toEqual([]);
+  });
+});
+
 describe('the checks above fail when they should, naming the statement', () => {
   /** The page with `from` replaced by `to`; fails when the page no longer holds `from`. */
   function changed(from: string, to: string): string {
@@ -1068,6 +1279,29 @@ describe('the checks above fail when they should, naming the statement', () => {
       'scan_trace: the row of events[].type names it, and the source does not allow it',
       'scan_ping: the source allows it for events[].type, and the row leaves it out',
     ]);
+  });
+
+  it('a call a tool can hand its own batch to, left out of the sentence on every other key', () => {
+    expect(otherKeyProblems(changed(', or a batch it hands to `submitBatch`', ''))).toEqual([
+      'submitBatch: takes an event or a batch a tool built and queues or sends it, and "Every other key of the ..." leaves it out',
+    ]);
+  });
+
+  it('a statement about the queue that names no call, or a call that does not do it', () => {
+    expect(queueProblems(changed('`contribute.flush` sends the events queued for that Registry.', 'those queued for that Registry.'))).toEqual([
+      '"those queued for that Registry.": does not name the call it holds for',
+    ]);
+    const page = changed('`contribute.flush` removes the events of its batch', '`submitBatch` removes the events of its batch');
+    expect(queueProblems(page)).toEqual([expect.stringMatching(/the code of submitBatch does not reach removeSentEvents$/)]);
+  });
+
+  it('a case of contribute.flush the entry leaves out, or gives under the other value', () => {
+    const [accepted, , , , , dropped] = FLUSH_CASES;
+    const page = changed('; or `toWire` dropped every queued event and no request was made', '');
+    expect(flushProblems(page, [{ ...accepted, result: true }, { ...dropped, result: false }])).toEqual([
+      'contribute.flush resolves false when toWire drops every queued event, and its entry does not say so',
+    ]);
+    expect(flushProblems(README, [{ ...accepted, result: false }])).toHaveLength(1);
   });
 
   it('a path, a package or a script that is not there', () => {

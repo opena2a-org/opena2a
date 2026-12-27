@@ -19,8 +19,8 @@ npm install @opena2a/contribute
 
 - **Off until switched on**: `contribute.scanResult` and `contribute.detection` queue nothing and send nothing until `contribute.enabled` is `true` in the user's `config.json`. [When a contribution is sent](#when-a-contribution-is-sent) gives the whole rule, and names the calls that do not read the switch.
 - **Counts and outcomes**: a batch holds the keys in the [contribution format](#contribution-format) table and no others. The format has no key for file content, finding text or matched bytes.
-- **One identifier per machine and user**: every batch carries a contributor token, the same value each time, so batches from one machine and user can be linked to each other.
-- **Batched**: events are queued in a file on the machine and sent together, to one address, by one `POST`.
+- **One identifier per machine and user**: every batch `buildBatch` builds, and so every batch `contribute.flush` sends, carries a contributor token, the same value each time, so batches from one machine and user can be linked to each other.
+- **Batched**: events are queued in a file on the machine, and `contribute.flush` sends those queued for one Registry together, by one `POST`.
 - **One format**: `submitBatch` copies the keys of the table at the moment of sending and leaves the rest behind.
 
 ## When a contribution is sent
@@ -52,8 +52,8 @@ A request is made in one place, `submitBatch`, which `contribute.flush` calls. N
 
 - **Where**: `POST` to `/api/v1/contribute` at the Registry address the caller passes as `registryUrl`, with trailing slashes removed. When the caller passes none, the address is `https://api.oa2a.org`. The package contacts no other address.
 - **What**: the body is `toWire(batch)` as JSON, the keys of the [contribution format](#contribution-format). The one header the package sets is `Content-Type: application/json`; it adds no credential.
-- **Which events**: those queued for that Registry. Each queued event is recorded with the address it was queued for, and a flush for one Registry neither sends nor removes the events of another. That record is kept in the queue file and is not part of the request.
-- **Afterwards**: when the Registry answers with success, the events of the batch are removed from the queue, those `toWire` left out of the body among them. When it answers with an error, cannot be reached, or does not answer within 10 seconds, they stay queued for the next flush.
+- **Which events**: `contribute.flush` sends the events queued for that Registry. Each queued event is recorded with the address it was queued for, and a flush for one Registry neither sends nor removes the events of another. That record is kept in the queue file and is not part of the request. A tool that calls `submitBatch` itself sends the events of the batch it hands over, whether or not they were ever queued.
+- **Afterwards**: when the Registry answers with success, `contribute.flush` removes the events of its batch from the queue, those `toWire` left out of the body among them. When it answers with an error, cannot be reached, or does not answer within 10 seconds, they stay queued for the next flush. `submitBatch` itself neither reads nor changes the queue, whatever the answer.
 
 The queue file holds at most 100 events. When one more is queued, the oldest is removed without being sent.
 
@@ -105,7 +105,7 @@ Everything the entry point `src/index.ts` exports. `registryUrl` is the address 
 - `contribute` is an object with the three functions below. It is the way in for a tool that reports scans or detections.
 - `contribute.scanResult(params): Promise<void>` takes one object: `tool`, `toolVersion`, `packageName`, `passed`, `critical`, `high`, `medium`, `low`, `score`, `verdict` and `durationMs`, and optionally `packageVersion`, `ecosystem`, `totalChecks`, `registryUrl` and `verbose`. While contribution is off it resolves at once. While it is on, it queues one `scan_result` event for `registryUrl` and, when 10 events or more are then queued for that Registry, awaits `contribute.flush(registryUrl, verbose)`. It resolves to nothing either way, whether or not a flush was accepted. It rejects when the queue file cannot be written.
 - `contribute.detection(params): Promise<void>` takes one object: `tool`, `toolVersion`, `agentsFound` and `mcpServersFound`, and optionally `frameworkTypes`, `registryUrl` and `verbose`. It behaves as `contribute.scanResult` does, for one `detection` event.
-- `contribute.flush(registryUrl?, verbose?): Promise<boolean>` takes the Registry to send to and whether to print the outcome to stderr. It submits the events queued for `registryUrl` to that Registry; events queued for another Registry are neither sent nor removed. It resolves `true` when the batch was accepted and its events removed, or nothing was queued for that Registry and no request was made; `false` when the Registry refused the batch or could not be reached, and the events stay queued. It does not read the switch.
+- `contribute.flush(registryUrl?, verbose?): Promise<boolean>` takes the Registry to send to and whether to print the outcome to stderr. It submits the events queued for `registryUrl` to that Registry; events queued for another Registry are neither sent nor removed. It resolves `true` when the batch was accepted and its events removed, or when nothing was queued for that Registry and no request was made. It resolves `false`, and the events stay queued, in four cases: the Registry answered with an error; the request failed, as it does when the Registry cannot be reached; no answer came within 10 seconds; or `toWire` dropped every queued event and no request was made. It does not read the switch.
 - `isContributeEnabled(): boolean` takes nothing and returns whether contribution is on: `true` only when `contribute.enabled` is `true` in `config.json`, `false` when the file is missing, unreadable or holds anything else.
 
 ### Queue
@@ -146,6 +146,8 @@ Everything the entry point `src/index.ts` exports. `registryUrl` is the address 
 ## Contribution format
 
 A batch is one JSON object sent with `POST` to `/api/v1/contribute` on the Registry. The table lists every key it can hold; `[]` marks a list. A key that is not in the table is not sent: `submitBatch` builds the request body with `toWire(batch)`, which copies only these keys. The same list is exported as `CONTRIBUTION_WIRE_KEYS`, and a test fails when it and this table differ. One key in the table, `origin`, is not sent in this version; its row says why. A key whose value is left out or undefined is not in the JSON.
+
+The columns "Meaning" and "Who fills it" describe a batch `buildBatch` builds. In a batch a tool builds itself and hands to `submitBatch`, every value is the one the tool put there, `contributorToken` and `submittedAt` among them.
 
 The string keys hold what the calling tool puts in them. This package checks the characters of `tool`, `package.name` and `checkId` and the values of the four closed lists, as set out under the table; it copies every other string as it was given, without shortening or hashing it.
 
@@ -210,7 +212,7 @@ The string keys hold what the calling tool puts in them. This package checks the
 
 `type` and `tool` are read on every event. `package.name` is read when the event has a `package`, `scanSummary.verdict` when it has a `scanSummary`, and `severity` and `checkId` on every row of `suppressed` and `outOfScope`; one that is missing rules the event out as a wrong value does. `package.ecosystem` is read only when it is there.
 
-A value of another type than the table gives for its key is not copied; `null` is copied as `null`. When every event of a batch is left out, no request is made and the events stay queued.
+A value of another type than the table gives for its key is not copied; `null` is copied as `null`. When every event of a batch is left out, no request is made and the queue is left as it is.
 
 ### Origin
 
@@ -241,7 +243,7 @@ Three functions of this package put keys into a contribution. The table lists th
 
 The two helpers set `type` themselves and set `timestamp` to the time of the call; every other value is the one the tool passed, unchanged. `buildBatch` sets `submittedAt` to the time it is called and writes `origin` only while `SEND_ORIGIN` is `true`, which it is not in this version.
 
-Every other key of the [contribution format](#contribution-format) reaches a batch one way only: a tool builds the event itself and hands it to `queueEvent`.
+Every other key of the [contribution format](#contribution-format) reaches a batch only when a tool builds the data itself: an event it hands to `queueEvent`, or a batch it hands to `submitBatch`. A batch a tool builds can hold any key of the format, those in the table above among them.
 
 ## What a run sends
 
