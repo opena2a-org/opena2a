@@ -221,12 +221,12 @@ const WALKED_SET = [
   'docs/verifying-npm-packages.md',
 ] as const;
 
-/** Fence delimiter lines per walked file. Every count is even; total 208. */
+/** Fence delimiter lines per walked file. Every count is even; total 210. */
 const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 10,
   'packages/cli/README.md': 8,
   'docs/USE-CASES.md': 0,
-  'docs/commands.md': 14,
+  'docs/commands.md': 16,
   'docs/getting-started.md': 8,
   'docs/post-incident-review.md': 2,
   'docs/readme-header.md': 12,
@@ -575,7 +575,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     ]);
   });
 
-  it('fence tracking closes in every walked file: an even count, 208 in total', () => {
+  it('fence tracking closes in every walked file: an even count, 210 in total', () => {
     const { fenceLines } = classify(readWalkedSet());
 
     expect(Object.fromEntries(fenceLines)).toEqual(FENCE_LINES_PER_FILE);
@@ -584,7 +584,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
         0,
       );
     }
-    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(208);
+    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(210);
   });
 
   it('no tilde fence and no indented fence line in the walked set', () => {
@@ -599,7 +599,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const fences = lineKeys(sources, (l) => FENCE_LINE.test(l));
 
     expect(doubles).toEqual(fences);
-    expect(doubles).toHaveLength(208);
+    expect(doubles).toHaveLength(210);
   });
 
   it('the admit rule discriminates on backtick parity before the match', () => {

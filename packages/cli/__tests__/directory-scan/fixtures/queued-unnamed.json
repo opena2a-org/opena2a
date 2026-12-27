@@ -1,0 +1,25 @@
+{
+  "type": "scan_result",
+  "tool": "hackmyagent",
+  "toolVersion": "0.33.0",
+  "timestamp": "2026-12-27T15:03:54.546Z",
+  "package": {
+    "name": "folder-without-package-file",
+    "ecosystem": "github"
+  },
+  "scanSummary": {
+    "totalChecks": 63,
+    "passed": 0,
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 1,
+    "score": 93,
+    "verdict": "warn",
+    "durationMs": 3487,
+    "exitCode": 0,
+    "rawScore": 93,
+    "scoreClamped": false
+  },
+  "registry": "https://api.oa2a.org"
+}
