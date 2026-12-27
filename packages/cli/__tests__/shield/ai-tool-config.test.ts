@@ -108,15 +108,33 @@ describe('ai-tool-config', () => {
   });
 
   describe('configureAiTools', () => {
-    it('always configures Claude Code', () => {
+    // Replaces "always configures Claude Code": no assistant is configured by default.
+    it('writes no file and says which assistants it looked for when none is found', () => {
       const result = configureAiTools(tempDir, []);
-      expect(result.toolsConfigured).toContain('Claude Code (CLAUDE.md)');
+      expect(result.toolsConfigured).toEqual([]);
+      expect(result.toolsSkipped).toEqual([]);
+      expect(fs.readdirSync(tempDir)).toEqual([]);
+      expect(result.lookedFor).toEqual(['Claude Code', 'Cursor', 'GitHub Copilot', 'Windsurf', 'Cline']);
     });
 
-    it('configures Cursor when detected', () => {
+    it('creates no CLAUDE.md in a project that has only .cursorrules', () => {
+      fs.writeFileSync(path.join(tempDir, '.cursorrules'), 'existing rules\n');
+      const result = configureAiTools(tempDir, []);
+      expect(result.toolsConfigured).toEqual(['Cursor (.cursorrules)']);
+      expect(fs.existsSync(path.join(tempDir, 'CLAUDE.md'))).toBe(false);
+      expect(fs.readdirSync(tempDir)).toEqual(['.cursorrules']);
+      expect(hasShieldMarker(path.join(tempDir, '.cursorrules'))).toBe(true);
+    });
+
+    it('configures Claude Code when detected', () => {
+      const result = configureAiTools(tempDir, ['Claude Code']);
+      expect(result.toolsConfigured).toEqual(['Claude Code (CLAUDE.md)']);
+    });
+
+    it('configures Cursor, and only Cursor, when it alone is detected', () => {
       const result = configureAiTools(tempDir, ['Cursor']);
-      expect(result.toolsConfigured).toContain('Claude Code (CLAUDE.md)');
-      expect(result.toolsConfigured).toContain('Cursor (.cursorrules)');
+      expect(result.toolsConfigured).toEqual(['Cursor (.cursorrules)']);
+      expect(fs.existsSync(path.join(tempDir, 'CLAUDE.md'))).toBe(false);
     });
 
     it('configures Windsurf when .windsurfrules exists', () => {
@@ -126,8 +144,8 @@ describe('ai-tool-config', () => {
     });
 
     it('reports already-configured tools as skipped', () => {
-      configureAiTools(tempDir, ['Cursor']);
-      const result = configureAiTools(tempDir, ['Cursor']);
+      configureAiTools(tempDir, ['Claude Code', 'Cursor']);
+      const result = configureAiTools(tempDir, ['Claude Code', 'Cursor']);
       expect(result.toolsSkipped).toContain('Claude Code (already configured)');
       expect(result.toolsSkipped).toContain('Cursor (already configured)');
       expect(result.toolsConfigured).toHaveLength(0);

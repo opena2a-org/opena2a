@@ -315,6 +315,114 @@ describe('mcp-audit', () => {
     });
   });
 
+  describe('audit reads every config of the assistant table', () => {
+    let savedHome: string | undefined;
+    let fakeHome: string;
+
+    beforeEach(() => {
+      // os.homedir() honors $HOME on POSIX: an isolated home, empty unless a test fills it.
+      savedHome = process.env.HOME;
+      fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-mcp-fakehome-'));
+      process.env.HOME = fakeHome;
+    });
+
+    afterEach(() => {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    });
+
+    function writeJson(file: string, value: unknown): void {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(value));
+    }
+
+    async function auditJson(): Promise<any> {
+      const { exitCode, output } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, ci: true, format: 'json' }),
+      );
+      expect(exitCode).toBe(0);
+      return JSON.parse(output);
+    }
+
+    it.each([
+      ['macOS', ['Library', 'Application Support', 'Claude', 'claude_desktop_config.json']],
+      ['Linux', ['.config', 'Claude', 'claude_desktop_config.json']],
+    ])('lists a server from the Claude Desktop config in the home directory (%s path)', async (_os, parts) => {
+      const file = path.join(fakeHome, ...parts);
+      writeJson(file, { mcpServers: { 'desktop-fs': { command: 'npx', args: ['-y', 'desktop-fs-server'] } } });
+
+      const result = await auditJson();
+
+      expect(result.servers.map((s: any) => s.name)).toEqual(['desktop-fs']);
+      expect(result.servers[0].sourceFile).toBe(file);
+      expect(result.servers[0].sourceLabel).toBe('Claude Desktop');
+    });
+
+    it('lists a server from a project .cursor/mcp.json', async () => {
+      writeJson(path.join(tempDir, '.cursor', 'mcp.json'), {
+        mcpServers: { 'cursor-proj': { command: 'node', args: ['server.js'] } },
+      });
+
+      const result = await auditJson();
+
+      expect(result.servers.map((s: any) => s.name)).toEqual(['cursor-proj']);
+      expect(result.servers[0].sourceLabel).toBe('project-local (.cursor/)');
+    });
+
+    it('lists a server from a project .vscode/mcp.json, which keys its servers under "servers"', async () => {
+      writeJson(path.join(tempDir, '.vscode', 'mcp.json'), {
+        servers: { 'vscode-proj': { command: 'node', args: ['server.js'] } },
+      });
+
+      const result = await auditJson();
+
+      expect(result.servers.map((s: any) => s.name)).toEqual(['vscode-proj']);
+      expect(result.servers[0].sourceFile).toBe(path.join(tempDir, '.vscode', 'mcp.json'));
+    });
+
+    it('reads a config only under its own key: "servers" in a project .cursor/mcp.json lists nothing', async () => {
+      writeJson(path.join(tempDir, '.cursor', 'mcp.json'), {
+        servers: { stray: { command: 'node', args: ['server.js'] } },
+      });
+
+      expect((await auditJson()).servers).toEqual([]);
+    });
+
+    it('keeps the labels of the sources it already read', () => {
+      const labelOf = (file: string) =>
+        _internals.getConfigSources(tempDir).find(s => s.filePath === file)?.label;
+
+      expect(labelOf(path.join(fakeHome, '.claude', 'mcp_servers.json'))).toBe('Claude Code');
+      expect(labelOf(path.join(fakeHome, '.cursor', 'mcp.json'))).toBe('Cursor');
+      expect(labelOf(path.join(fakeHome, '.config', 'windsurf', 'mcp.json'))).toBe('Windsurf');
+      expect(labelOf(path.join(tempDir, 'mcp.json'))).toBe('project-local');
+      expect(labelOf(path.join(tempDir, '.mcp.json'))).toBe('project-local');
+      expect(labelOf(path.join(tempDir, '.mcp', 'config.json'))).toBe('project-local (.mcp/)');
+    });
+
+    it('names in its no-config hint only paths it reads', async () => {
+      const { output } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, ci: true, format: 'text' }),
+      );
+      const read = new Set(_internals.getConfigSources(tempDir).map(s => s.filePath));
+      const nextSteps = output.slice(output.indexOf('Next Steps'));
+      const hinted = nextSteps.match(/(?:~\/|\.)[\w./-]*\.json/g) ?? [];
+
+      expect(hinted.length).toBeGreaterThan(0);
+      for (const shown of hinted) {
+        const resolved = shown.startsWith('~/') ? path.join(fakeHome, shown.slice(2)) : path.join(tempDir, shown);
+        expect(read.has(resolved), `${shown} is named in the hint but is not read`).toBe(true);
+      }
+      expect(nextSteps).not.toContain('~/.claude/mcp.json');
+      // Every path under "Checked locations" is one the audit reads, too.
+      const checked = output
+        .slice(output.indexOf('Checked locations:'), output.indexOf('Next Steps'))
+        .split('\n').slice(1).map(l => l.trim()).filter(Boolean);
+      expect(checked).toEqual([...read]);
+    });
+  });
+
   describe('audit subcommand', () => {
     it('reports no configs found when directory is empty', async () => {
       const { exitCode, output } = await captureStdout(() =>
@@ -343,7 +451,9 @@ describe('mcp-audit', () => {
       const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
       const nextSteps = plain.slice(plain.indexOf('Next Steps'));
       expect(nextSteps).toContain('~/.cursor/mcp.json');
-      expect(nextSteps).toContain('~/.claude/mcp.json');
+      expect(nextSteps).toContain('.mcp.json');
+      // ~/.claude/mcp.json was named here and never read; the hint now comes from the sources.
+      expect(nextSteps).not.toContain('~/.claude/mcp.json');
       for (const line of nextSteps.split('\n')) {
         expect(line.length, line).toBeLessThanOrEqual(80);
       }

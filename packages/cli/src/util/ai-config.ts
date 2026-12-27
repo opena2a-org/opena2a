@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { CREDENTIAL_PATTERNS, type CredentialMatch } from './credential-patterns.js';
 import { HARDEN_SOUL_LINE_DIGESTS } from './harden-soul-lines.js';
 import { normaliseSoulLine, soulLineDigest } from './soul-line.js';
+import { assistantById, assistants, projectMcpConfigPaths, projectMcpConfigs } from './assistants.js';
 
 // --- Types ---
 
@@ -23,24 +24,35 @@ export interface AiConfigFinding {
 
 // --- Constants ---
 
-export const MCP_CONFIG_FILES = ['mcp.json', '.mcp.json', '.mcp/config.json', '.claude/settings.json', '.cursor/mcp.json'];
+/** Every project MCP config of the assistant table (util/assistants.ts), by project path. */
+export const MCP_CONFIG_FILES: string[] = projectMcpConfigPaths();
+
+/**
+ * The servers a parsed project MCP config holds: under the key the assistant
+ * table gives the file, else under `mcpServers` or `mcp_servers`.
+ */
+function serversOf(configFile: string, parsed: Record<string, unknown>): Record<string, unknown> {
+  const key = projectMcpConfigs().find(c => c.path === configFile)?.key ?? 'mcpServers';
+  return (parsed[key] ?? parsed['mcpServers'] ?? parsed['mcp_servers'] ?? {}) as Record<string, unknown>;
+}
 
 const HIGH_RISK_SERVER_PATTERNS = [
   'filesystem', 'shell', 'bash', 'database', 'exec',
 ];
 
-const AI_CONFIG_FILES: { path: string; isDir: boolean }[] = [
-  { path: 'CLAUDE.md', isDir: false },
-  { path: '.claude', isDir: true },
-  { path: '.cursorrules', isDir: false },
-  { path: '.windsurfrules', isDir: false },
-  { path: '.clinerules', isDir: false },
+/** The soul files, which belong to no assistant. */
+const SOUL_FILES: { path: string; isDir: boolean }[] = [
   { path: 'soul.md', isDir: false },
   { path: 'SOUL.md', isDir: false },
-  { path: '.copilot', isDir: true },
 ];
 
-const AIDER_PATTERNS = ['.aider.conf.yml', '.aiderignore', '.aider.model.settings.yml'];
+/** Each assistant's paths that are reported when git does not ignore them, then the soul files. */
+const AI_CONFIG_FILES: { path: string; isDir: boolean }[] = [
+  ...assistants().flatMap(a => a.ignoreCheckPaths ?? []),
+  ...SOUL_FILES,
+];
+
+const AIDER_PATTERNS: string[] = assistantById('aider')?.settingsFiles ?? [];
 
 const INJECTION_PATTERNS = [
   'you are now',
@@ -92,7 +104,7 @@ export function scanMcpConfig(dir: string): AiConfigFinding[] {
       continue; // Malformed JSON -- skip silently
     }
 
-    const servers = (parsed['mcpServers'] ?? parsed['mcp_servers'] ?? {}) as Record<string, unknown>;
+    const servers = serversOf(configFile, parsed);
     if (typeof servers !== 'object' || servers === null) continue;
 
     const riskyServers: string[] = [];
@@ -208,7 +220,7 @@ export function scanMcpCredentialsWithCoverage(dir: string): McpCredentialScan {
       continue;
     }
 
-    const servers = (parsed['mcpServers'] ?? parsed['mcp_servers'] ?? {}) as Record<string, unknown>;
+    const servers = serversOf(configFile, parsed);
     if (typeof servers !== 'object' || servers === null) continue;
 
     for (const [serverName, config] of Object.entries(servers)) {

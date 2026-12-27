@@ -383,6 +383,75 @@ describe('scanMcpServers', () => {
   });
 });
 
+describe('scanMcpServers reads the configs of the assistant table', () => {
+  let tempDir: string;
+  let fakeHome: string;
+  let origHome: string | undefined;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-detect-table-'));
+    fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-detect-table-home-'));
+    origHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+  });
+
+  afterEach(() => {
+    if (origHome === undefined) delete process.env.HOME;
+    else process.env.HOME = origHome;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  });
+
+  function writeJson(file: string, value: unknown): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value));
+  }
+
+  it.each([
+    ['macOS', ['Library', 'Application Support', 'Claude', 'claude_desktop_config.json']],
+    ['Linux', ['.config', 'Claude', 'claude_desktop_config.json']],
+  ])('lists a server from the Claude Desktop config in the home directory (%s path)', (_os, parts) => {
+    writeJson(path.join(fakeHome, ...parts), {
+      mcpServers: { 'desktop-fs': { command: 'npx', args: ['-y', 'desktop-fs-server'] } },
+    });
+
+    const servers = scanMcpServers(tempDir);
+
+    expect(servers.map((s) => s.name)).toEqual(['desktop-fs']);
+    expect(servers[0].source).toBe('Claude Desktop (global)');
+    expect(servers[0].transport).toBe('stdio');
+  });
+
+  it('keeps the labels of the home sources it already read', () => {
+    for (const [rel, name] of [
+      ['.claude/mcp_servers.json', 'a'],
+      ['.cursor/mcp.json', 'b'],
+      ['.config/windsurf/mcp.json', 'c'],
+      ['.vscode/globalStorage/saoudrizwan.claude-dev/mcp_servers.json', 'd'],
+    ]) {
+      writeJson(path.join(fakeHome, rel), { mcpServers: { [name]: { command: 'node' } } });
+    }
+
+    const sourceOf = Object.fromEntries(scanMcpServers(tempDir).map((s) => [s.name, s.source]));
+
+    expect(sourceOf).toEqual({
+      a: 'Claude Code (global)',
+      b: 'Cursor (global)',
+      c: 'Windsurf (global)',
+      d: 'Cline (global)',
+    });
+  });
+
+  it('reads a project .vscode/mcp.json under "servers" and a project .cursor/mcp.json under "mcpServers"', () => {
+    writeJson(path.join(tempDir, '.vscode', 'mcp.json'), { servers: { one: { command: 'node' } } });
+    writeJson(path.join(tempDir, '.cursor', 'mcp.json'), { mcpServers: { two: { command: 'node' } } });
+
+    const sourceOf = Object.fromEntries(scanMcpServers(tempDir).map((s) => [s.name, s.source]));
+
+    expect(sourceOf).toEqual({ one: '.vscode/mcp.json (project)', two: '.cursor/mcp.json (project)' });
+  });
+});
+
 describe('scanIdentity', () => {
   let tempDir: string;
 

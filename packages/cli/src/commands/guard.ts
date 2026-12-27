@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { bold, green, yellow, red, dim, gray, cyan } from '../util/colors.js';
 import { Spinner } from '../util/spinner.js';
 import { getAimCoreDir } from '../util/aim-core-dir.js';
+import { projectMcpConfigPaths } from '../util/assistants.js';
 
 // --- Types ---
 
@@ -89,7 +90,8 @@ export interface ConfigIntegritySummary {
 // --- Default guarded files ---
 
 export const GUARD_FILES = [
-  'mcp.json', '.mcp.json', '.mcp/config.json', '.claude/settings.json',
+  // Every project MCP config of the assistant table (util/assistants.ts).
+  ...projectMcpConfigPaths(),
   'package.json', 'package-lock.json',
   'arp.yaml', 'arp.yml', 'arp.json',
   'openclaw.json', '.openclaw/config.json',

@@ -8,6 +8,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { assistantsWithInstructionFile } from './assistants.js';
 
 // --- Types ---
 
@@ -36,14 +37,19 @@ const SERVICE_METADATA: Record<string, { service: string; authHeader: string }> 
 const START_MARKER = '<!-- secretless:managed -->';
 const END_MARKER = '<!-- /secretless:managed -->';
 
-/** AI tool config files: [relative path, createIfMissing] */
-const AI_TOOL_CONFIGS: [string, boolean][] = [
-  ['CLAUDE.md', true],
-  ['.cursorrules', false],
-  ['.windsurfrules', false],
-  ['.clinerules', false],
-  ['.github/copilot-instructions.md', false],
-];
+/**
+ * The one instruction file `protect` creates when it is missing. Every other
+ * file is updated only where it already exists.
+ */
+const CREATED_WHEN_MISSING = 'CLAUDE.md';
+
+/**
+ * AI tool config files: [relative path, createIfMissing]. One per assistant
+ * of the table (util/assistants.ts) that has an instruction file.
+ */
+const AI_TOOL_CONFIGS: [string, boolean][] = assistantsWithInstructionFile().map(
+  (a): [string, boolean] => [a.instructionFiles[0], a.instructionFiles[0] === CREATED_WHEN_MISSING],
+);
 
 // --- Public API ---
 
