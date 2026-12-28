@@ -7,6 +7,14 @@ import { getVersion } from '../util/version.js';
 import { registryNameFor } from '../util/mcp-registry-name.js';
 import { describeRegistryFailure } from '../util/registry-failure.js';
 import {
+  HINT_PROJECT_MCP_CONFIG,
+  assistantById,
+  homeMcpConfigs,
+  mcpServerMap,
+  projectMcpConfigs,
+  type McpConfigRef,
+} from '../util/assistants.js';
+import {
   findMcpIdentityFile,
   legacyMcpIdentityPath,
   mcpIdentityStoreDir,
@@ -74,26 +82,56 @@ export async function mcpCommand(options: McpCommandOptions): Promise<number> {
 interface ConfigSource {
   filePath: string;
   label: string;
+  /** The key the file keeps its servers under, from the assistant table. */
+  ref: Pick<McpConfigRef, 'key' | 'bareMap'>;
+  /** The path as shown in a hint: `~/…` for a home file, project-relative for a project file. */
+  display: string;
 }
 
+/** A project file's label: `project-local`, or `project-local (<folder>/)` for a file in a folder. */
+function projectLabel(relPath: string): string {
+  const folder = path.posix.dirname(relPath);
+  return folder === '.' ? 'project-local' : `project-local (${folder}/)`;
+}
+
+/**
+ * Every MCP config the audit reads: each assistant's home config, then each
+ * project config, all from the assistant table (util/assistants.ts).
+ */
 function getConfigSources(targetDir: string): ConfigSource[] {
-  const home = os.homedir();
   return [
-    { filePath: path.join(home, '.claude', 'mcp_servers.json'), label: 'Claude Code' },
-    { filePath: path.join(home, '.cursor', 'mcp.json'), label: 'Cursor' },
-    { filePath: path.join(home, '.config', 'windsurf', 'mcp.json'), label: 'Windsurf' },
-    { filePath: path.join(targetDir, 'mcp.json'), label: 'project-local' },
-    { filePath: path.join(targetDir, '.mcp.json'), label: 'project-local' },
-    { filePath: path.join(targetDir, '.mcp', 'config.json'), label: 'project-local (.mcp/)' },
+    ...homeMcpConfigs(os.homedir()).map(cfg => ({
+      filePath: cfg.filePath,
+      label: cfg.owner.name,
+      ref: cfg,
+      display: cfg.display,
+    })),
+    ...projectMcpConfigs().map(cfg => ({
+      filePath: path.join(targetDir, cfg.path),
+      label: projectLabel(cfg.path),
+      ref: cfg,
+      display: cfg.path,
+    })),
   ];
 }
 
-function parseConfigFile(filePath: string, label: string): McpServerEntry[] {
+/** The paths the no-config hint names: taken from the sources the audit reads, so it names none it does not read. */
+function hintPaths(sources: ConfigSource[]): string[] {
+  const cursorHome = assistantById('cursor')?.homeMcpConfigs[0];
+  const wanted = [HINT_PROJECT_MCP_CONFIG.path, ...(cursorHome ? [`~/${cursorHome.path}`] : [])];
+  return wanted.filter(display => sources.some(s => s.display === display));
+}
+
+function parseConfigFile(
+  filePath: string,
+  label: string,
+  ref: Pick<McpConfigRef, 'key' | 'bareMap'> = { key: 'mcpServers', bareMap: true },
+): McpServerEntry[] {
   try {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
-    const servers: Record<string, any> = parsed.mcpServers ?? parsed;
-    if (typeof servers !== 'object' || servers === null) return [];
+    const servers: Record<string, any> | null = mcpServerMap(parsed, ref);
+    if (servers === null) return [];
 
     const entries: McpServerEntry[] = [];
     for (const [name, config] of Object.entries(servers)) {
@@ -287,7 +325,7 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
   // Collect all servers grouped by source
   const grouped: { source: ConfigSource; servers: McpServerEntry[] }[] = [];
   for (const source of sources) {
-    const servers = parseConfigFile(source.filePath, source.label);
+    const servers = parseConfigFile(source.filePath, source.label, source.ref);
     if (servers.length > 0) {
       grouped.push({ source, servers });
     }
@@ -376,8 +414,10 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
     }
     process.stdout.write('\n');
     process.stdout.write(bold('Next Steps') + '\n');
-    process.stdout.write(`  ${cyan('Add MCP servers:')}    Register servers in ${dim('~/.cursor/mcp.json')}\n`);
-    process.stdout.write(`                      or ${dim('~/.claude/mcp.json')}\n`);
+    hintPaths(sources).forEach((display, i) => {
+      const lead = i === 0 ? `  ${cyan('Add MCP servers:')}    Register servers in` : '                      or';
+      process.stdout.write(`${lead} ${dim(display)}\n`);
+    });
     process.stdout.write(`  ${cyan('Full command list:')}  opena2a --help\n`);
     return 0;
   }
@@ -702,7 +742,7 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
 function findServer(targetDir: string, serverName: string): McpServerEntry | null {
   const sources = getConfigSources(targetDir);
   for (const source of sources) {
-    const servers = parseConfigFile(source.filePath, source.label);
+    const servers = parseConfigFile(source.filePath, source.label, source.ref);
     const found = servers.find(s => s.name === serverName);
     if (found) return found;
   }
@@ -724,6 +764,7 @@ async function loadAimCore(): Promise<any | null> {
 export const _internals = {
   parseConfigFile,
   getConfigSources,
+  hintPaths,
   computeConfigHash,
   findServer,
   getIdentityPath,

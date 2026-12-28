@@ -522,12 +522,20 @@ describe('Shield E2E Integration', () => {
       expect(session!.agent).toBe('cursor');
     });
 
-    it('detects VS Code / Copilot session from VSCODE_PID env var', () => {
+    it('attributes a session with only VSCODE_PID to the editor, not to an assistant', () => {
       process.env['VSCODE_PID'] = '99999';
 
       const session = identifySession();
       expect(session).not.toBeNull();
-      expect(session!.agent).toBe('copilot');
+      expect(session!.agent).toBe('vscode');
+      expect(session!.sessionId).toMatch(/^vscode-[0-9a-f]{12}$/);
+    });
+
+    it('attributes a session inside the editor to an assistant when that assistant has a signal', () => {
+      process.env['VSCODE_PID'] = '99999';
+      process.env['CURSOR'] = '1';
+
+      expect(identifySession()!.agent).toBe('cursor');
     });
 
     it('returns null when no AI coding assistant is detected', () => {

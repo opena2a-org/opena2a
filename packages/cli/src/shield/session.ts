@@ -17,6 +17,20 @@ import type {
 } from './types.js';
 
 import { SESSION_TIMEOUT_MS } from './types.js';
+import { ASSISTANTS, envSignalMatches, type AssistantRecord, type EnvSignal } from '../util/assistants.js';
+
+/** Every env signal of the assistant table a session can be attributed on, with its record. */
+const SESSION_SIGNALS: { record: AssistantRecord; signal: EnvSignal }[] = ASSISTANTS.flatMap((record) =>
+  record.envSignals.filter((signal) => signal.sessionConfidence !== undefined).map((signal) => ({ record, signal })),
+);
+
+/** The weight of a TERM_PROGRAM value no record names. */
+const TERM_PROGRAM_OTHER_CONFIDENCE = 0.3;
+
+/** The variables to collect: TERM_PROGRAM first, then each other variable of SESSION_SIGNALS once. */
+function sessionSignalNames(): string[] {
+  return [...new Set(['TERM_PROGRAM', ...SESSION_SIGNALS.map((s) => s.signal.name)])];
+}
 
 // ---------------------------------------------------------------------------
 // Signal collection
@@ -35,33 +49,20 @@ export function collectSignals(): SessionSignal[] {
 
   // -- Environment variable signals --
 
-  const termProgram = process.env['TERM_PROGRAM'];
-  if (termProgram) {
+  // The signals of the assistant table (util/assistants.ts): each variable a
+  // record names with a session weight. A variable several records name by
+  // value (TERM_PROGRAM) is collected once, at the weight of the record whose
+  // value it holds, or TERM_PROGRAM_OTHER_CONFIDENCE when it holds none.
+  for (const name of sessionSignalNames()) {
+    const value = process.env[name];
+    if (!value) continue;
+    const match = SESSION_SIGNALS.find((s) => s.signal.name === name && envSignalMatches(s.signal, value));
+    if (!match && name !== 'TERM_PROGRAM') continue;
     signals.push({
       type: 'env' as SessionSignalType,
-      name: 'TERM_PROGRAM',
-      value: termProgram,
-      confidence: termProgram.toLowerCase() === 'claude' ? 0.9 : 0.3,
-    });
-  }
-
-  const claudeCode = process.env['CLAUDE_CODE'];
-  if (claudeCode) {
-    signals.push({
-      type: 'env' as SessionSignalType,
-      name: 'CLAUDE_CODE',
-      value: claudeCode,
-      confidence: 0.95,
-    });
-  }
-
-  const cursor = process.env['CURSOR'];
-  if (cursor) {
-    signals.push({
-      type: 'env' as SessionSignalType,
-      name: 'CURSOR',
-      value: cursor,
-      confidence: 0.9,
+      name,
+      value,
+      confidence: match?.signal.sessionConfidence ?? TERM_PROGRAM_OTHER_CONFIDENCE,
     });
   }
 
@@ -97,18 +98,6 @@ export function collectSignals(): SessionSignal[] {
     });
   }
 
-  // -- VS Code / Copilot signals --
-
-  const vscodePid = process.env['VSCODE_PID'];
-  if (vscodePid) {
-    signals.push({
-      type: 'env' as SessionSignalType,
-      name: 'VSCODE_PID',
-      value: vscodePid,
-      confidence: 0.7,
-    });
-  }
-
   // -- X11 terminal detection --
 
   const windowId = process.env['WINDOWID'];
@@ -137,53 +126,31 @@ interface AgentRule {
   relevant: (signals: SessionSignal[]) => SessionSignal[];
 }
 
+/** True when a collected signal is the one the table's env signal describes. */
+function isSignal(sig: SessionSignal, signal: EnvSignal): boolean {
+  return sig.name === signal.name && envSignalMatches(signal, sig.value);
+}
+
+/**
+ * One rule per record of the assistant table that has a session signal, in
+ * table order, so an assistant's own signal is tried before the editor's: a
+ * terminal inside the editor with no assistant signal is attributed to the
+ * editor (`vscode`), not to an assistant.
+ */
 const AGENT_RULES: AgentRule[] = [
-  {
-    agent: 'claude-code',
-    match: (s) =>
-      s.some(
-        (sig) =>
-          sig.name === 'CLAUDE_CODE' ||
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'claude'),
-      ),
-    relevant: (s) =>
-      s.filter(
-        (sig) =>
-          sig.name === 'CLAUDE_CODE' ||
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'claude') ||
-          sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'cursor',
-    match: (s) => s.some((sig) => sig.name === 'CURSOR'),
-    relevant: (s) =>
-      s.filter(
-        (sig) => sig.name === 'CURSOR' || sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'copilot',
-    match: (s) => s.some((sig) => sig.name === 'VSCODE_PID'),
-    relevant: (s) =>
-      s.filter(
-        (sig) => sig.name === 'VSCODE_PID' || sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
-  {
-    agent: 'aider',
-    match: (s) =>
-      s.some(
-        (sig) =>
-          sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'aider',
-      ),
-    relevant: (s) =>
-      s.filter(
-        (sig) =>
-          (sig.name === 'TERM_PROGRAM' && sig.value.toLowerCase() === 'aider') ||
-          sig.name === 'TERM_PROGRAM_VERSION',
-      ),
-  },
+  ...ASSISTANTS.map((record) => ({
+    record,
+    own: record.envSignals.filter((s) => s.sessionConfidence !== undefined),
+  }))
+    .filter(({ own }) => own.length > 0)
+    .map(({ record, own }): AgentRule => ({
+      agent: record.id,
+      match: (s) => s.some((sig) => own.some((signal) => isSignal(sig, signal))),
+      relevant: (s) =>
+        s.filter(
+          (sig) => own.some((signal) => isSignal(sig, signal)) || sig.name === 'TERM_PROGRAM_VERSION',
+        ),
+    })),
   {
     agent: 'unknown',
     match: () => true,
@@ -210,8 +177,8 @@ function combineConfidences(signals: SessionSignal[]): number {
  * Determine which AI coding assistant is active based on the
  * collected signals.
  *
- * Rules are evaluated in priority order: claude-code, cursor, copilot,
- * aider, unknown.  The first rule whose `match` predicate succeeds
+ * Rules are evaluated in the order of the assistant table, each assistant
+ * before the editor (`vscode`), then unknown.  The first rule whose `match` predicate succeeds
  * wins.  If the combined confidence of matching signals falls below
  * 0.3, null is returned -- the session is likely not driven by any
  * known AI agent.

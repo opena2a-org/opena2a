@@ -17,6 +17,7 @@ import { calculateGovernanceScore } from '../util/governance-scoring.js';
 import type { RegistryEnrichment, RegistryLookupsSetAside } from '../util/registry-enrichment.js';
 import { registryPackageFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
+import { assistants, homeMcpConfigs, mcpServerMap, projectMcpConfigs, type McpConfigRef } from '../util/assistants.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -135,19 +136,10 @@ export interface Finding {
 // ---------------------------------------------------------------------------
 
 const AGENT_PATTERNS: { name: string; category: DetectedAgent['category']; patterns: RegExp[] }[] = [
-  // AI coding assistants
-  { name: 'Claude Code', category: 'ai-assistant', patterns: [/@anthropic-ai\/claude-code/i, /\bclaude\s*$/im, /\bclaude\s+/i] },
-  { name: 'Cursor', category: 'ai-assistant', patterns: [/Cursor\.app/i, /cursor-agent/i] },
-  { name: 'GitHub Copilot', category: 'ai-assistant', patterns: [/\bcopilot\b/i] },
-  { name: 'Windsurf', category: 'ai-assistant', patterns: [/Windsurf\.app/i, /windsurf-agent/i] },
-  { name: 'Aider', category: 'ai-assistant', patterns: [/\baider\b/] },
-  { name: 'Continue', category: 'ai-assistant', patterns: [/continue-server/i, /\bcontinue\.dev\b/i] },
-  { name: 'Cline', category: 'ai-assistant', patterns: [/\bcline\b/] },
-  { name: 'Amazon Q', category: 'ai-assistant', patterns: [/\bamazon-q\b/i, /\bq-developer\b/i] },
-  { name: 'Tabnine', category: 'ai-assistant', patterns: [/\btabnine\b/i] },
-  { name: 'Sourcegraph Cody', category: 'ai-assistant', patterns: [/\bcody\b/i, /sourcegraph.*cody/i] },
-  { name: 'Supermaven', category: 'ai-assistant', patterns: [/\bsupermaven\b/i] },
-  { name: 'Augment Code', category: 'ai-assistant', patterns: [/\baugment\b/i] },
+  // AI coding assistants: one entry per record of the assistant table that has a process pattern
+  ...assistants()
+    .filter((a) => a.processPatterns.length > 0)
+    .map((a) => ({ name: a.name, category: 'ai-assistant' as const, patterns: a.processPatterns })),
 
   // Local LLM runtimes
   { name: 'Ollama', category: 'local-llm', patterns: [/\bollama\b/] },
@@ -164,19 +156,8 @@ const AGENT_PATTERNS: { name: string; category: DetectedAgent['category']; patte
 // MCP config locations
 // ---------------------------------------------------------------------------
 
-interface McpConfigLocation {
-  path: string;
-  label: string;
-}
-
-const MCP_CONFIG_LOCATIONS: McpConfigLocation[] = [
-  { path: '.claude/mcp_servers.json', label: 'Claude Code (global)' },
-  { path: '.cursor/mcp.json', label: 'Cursor (global)' },
-  { path: '.config/windsurf/mcp.json', label: 'Windsurf (global)' },
-  { path: '.vscode/globalStorage/saoudrizwan.claude-dev/mcp_servers.json', label: 'Cline (global)' },
-];
-
-const PROJECT_MCP_FILES = ['mcp.json', '.mcp.json', '.mcp/config.json'];
+// Home and project MCP configs come from the assistant table
+// (util/assistants.ts), so `detect`, `mcp audit` and `shield` read the same files.
 
 // High-risk MCP capability keywords
 const HIGH_RISK_CAPABILITIES = ['execute', 'shell', 'bash', 'terminal', 'run', 'eval'];
@@ -194,12 +175,10 @@ interface AiConfigPattern {
 }
 
 const AI_CONFIG_PATTERNS: AiConfigPattern[] = [
-  { files: ['.cursorrules', '.cursor/config.json', '.cursor/rules'], tool: 'Cursor' },
-  { files: ['.claude/settings.json', '.claude/settings.local.json', 'CLAUDE.md'], tool: 'Claude Code' },
-  { files: ['.github/copilot-instructions.md', '.copilot'], tool: 'GitHub Copilot' },
-  { files: ['.windsurfrules', '.windsurf/config.json'], tool: 'Windsurf' },
-  { files: ['.aider.conf.yml', '.aiderignore'], tool: 'Aider' },
-  { files: ['.continue/config.json', '.continuerules'], tool: 'Continue' },
+  // One entry per assistant of the table that has an instruction or settings file.
+  ...assistants()
+    .map((a) => ({ files: [...a.instructionFiles, ...a.settingsFiles], tool: a.name }))
+    .filter((p) => p.files.length > 0),
   // SOUL.md is a governance file, not a risk config -- detected by scanIdentity() instead
   { files: ['arp.config.yml', 'arp.config.yaml', '.opena2a/arp.config.yml'], tool: 'Agent Runtime Protection' },
   { files: ['langchain.config.js', 'langchain.config.ts'], tool: 'LangChain' },
@@ -256,15 +235,17 @@ export function scanProcesses(psOutput?: string): DetectedAgent[] {
 
 export function parseMcpConfig(
   filePath: string,
-  label: string
+  label: string,
+  /** The key the file keeps its servers under. Without it the file is read as any MCP config: `mcpServers`, `servers`, or the map itself. */
+  ref: Pick<McpConfigRef, 'key' | 'bareMap'> = { key: 'mcpServers', bareMap: true },
 ): DetectedMcpServer[] {
   try {
     const content = fs.readFileSync(filePath, 'utf-8');
     const config = JSON.parse(content);
     const servers: DetectedMcpServer[] = [];
 
-    const serversObj = config.mcpServers ?? config.servers ?? config;
-    if (typeof serversObj !== 'object' || serversObj === null || Array.isArray(serversObj)) return [];
+    const serversObj = mcpServerMap(config, ref);
+    if (serversObj === null) return [];
 
     for (const [name, entry] of Object.entries(serversObj)) {
       if (typeof entry !== 'object' || entry === null) continue;
@@ -393,22 +374,15 @@ export function scanMcpServers(targetDir: string): DetectedMcpServer[] {
   const home = os.homedir();
   const servers: DetectedMcpServer[] = [];
 
-  for (const loc of MCP_CONFIG_LOCATIONS) {
-    servers.push(...parseMcpConfig(path.join(home, loc.path), loc.label));
+  // Every home MCP config of the assistant table, each read under its own key.
+  // These are the user's HOST-global configs, not the scanned project, so they
+  // are labelled (global): global/machine-wide servers are shown for awareness
+  // and do not count toward a project-local check. See #175.
+  for (const cfg of homeMcpConfigs(home)) {
+    servers.push(...parseMcpConfig(cfg.filePath, `${cfg.owner.name} (global)`, cfg));
   }
 
   servers.push(...scanClaudePluginMcpServers());
-
-  // ~/.claude/.mcp.json is the user's HOST-global Claude config, not the scanned
-  // project. Label it (global) — matching the sibling .claude/mcp_servers.json
-  // entry and the documented intent in governance-scoring (global/machine-wide
-  // servers are shown for awareness but are NOT project-local). Mislabeling it
-  // "(project)" made the host file count toward every project-local check
-  // (governance score, review's dominant-analyzer floor, report submission), so
-  // a server in the developer's personal config could penalize/clamp an
-  // unrelated clean project. See #175.
-  const claudeGlobalMcp = path.join(home, '.claude', '.mcp.json');
-  servers.push(...parseMcpConfig(claudeGlobalMcp, 'Claude Code (global)'));
 
   const vscodeExtDir = path.join(home, '.vscode', 'extensions');
   try {
@@ -421,8 +395,8 @@ export function scanMcpServers(targetDir: string): DetectedMcpServer[] {
     }
   } catch { /* directory may not exist */ }
 
-  for (const filename of PROJECT_MCP_FILES) {
-    servers.push(...parseMcpConfig(path.join(targetDir, filename), `${filename} (project)`));
+  for (const cfg of projectMcpConfigs()) {
+    servers.push(...parseMcpConfig(path.join(targetDir, cfg.path), `${cfg.path} (project)`, cfg));
   }
 
   return servers;
