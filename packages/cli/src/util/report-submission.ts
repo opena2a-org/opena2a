@@ -28,6 +28,7 @@
 import { readFileSync } from 'node:fs';
 import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
+import { describeRegistryFailure } from './registry-failure.js';
 import { getVersion } from './version.js';
 import { recordSharedScan, recordLookups } from '@opena2a/shared';
 import type { ScanSubmission } from '@opena2a/registry-client' with { 'resolution-mode': 'import' };
@@ -275,8 +276,14 @@ export async function submitScanReport(
       }
       throw err;
     }
-  } catch {
-    // Network errors are non-critical
+  } catch (err) {
+    // A share that fails does not fail the scan. With --verbose the reason is
+    // printed: the registry client's message names the cause of a network
+    // failure, and the wait the registry asked for is added when it named one.
+    if (verbose) {
+      const reason = describeRegistryFailure(err);
+      process.stderr.write(dim(`Scan report not shared${reason ? `: ${reason}` : '.'}\n`));
+    }
     return false;
   }
 }

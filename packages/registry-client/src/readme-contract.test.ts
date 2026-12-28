@@ -247,6 +247,44 @@ function registryErrorCodes(): string[] {
   );
 }
 
+interface CodeRow {
+  code: string;
+  whatHappened: string;
+  whatToDo: string;
+}
+
+/**
+ * The rows of the error-code table: every table row of `text`, heading rows
+ * apart, whose first cell is one name in backticks and that has two more cells.
+ */
+function codeTableRows(text: string): CodeRow[] {
+  const rows: CodeRow[] = [];
+  const lines = text.split("\n");
+  lines.forEach((line, index) => {
+    // The row above the |---| line is the table's heading, not a code.
+    if (/^\|\s*:?-{3,}/.test(lines[index + 1] ?? "")) return;
+    const row = /^\|\s*`([a-z_]+)`\s*\|(.*)\|(.*)\|\s*$/.exec(line);
+    if (row) rows.push({ code: row[1], whatHappened: row[2].trim(), whatToDo: row[3].trim() });
+  });
+  return rows;
+}
+
+/** What is wrong with the rows as a table of `codes`: one line for each fault, none when it is right. */
+function codeTableFaults(rows: CodeRow[], codes: string[]): string[] {
+  const faults: string[] = [];
+  for (const code of codes) {
+    const matching = rows.filter((r) => r.code === code);
+    if (matching.length === 0) faults.push(`${code}: no row`);
+    if (matching.length > 1) faults.push(`${code}: ${matching.length} rows`);
+  }
+  for (const row of rows) {
+    if (!codes.includes(row.code)) faults.push(`${row.code}: a row for a code the client does not have`);
+    if (row.whatHappened === "") faults.push(`${row.code}: does not say when it occurs`);
+    if (row.whatToDo === "") faults.push(`${row.code}: does not say what to do`);
+  }
+  return faults;
+}
+
 const RUNTIME_EXPORTS = Object.keys(entry).sort();
 const ERROR_CLASSES = Object.entries(entry)
   .filter(([, value]) => typeof value === "function" && value.prototype instanceof Error)
@@ -296,6 +334,64 @@ describe("README.md and the entry point agree", () => {
       `Codes of RegistryErrorCode (src/errors.ts) that the "${ERRORS_HEADING}" section of README.md does not name in backticks. ` +
         "Add a row for each that says what happened and what the caller should do next.",
     ).toEqual([]);
+  });
+
+  it(`has one table row under "${ERRORS_HEADING}" for every RegistryErrorCode, saying when it occurs and what to do`, () => {
+    const rows = codeTableRows(section(README, ERRORS_HEADING) ?? "");
+    expect(
+      codeTableFaults(rows, registryErrorCodes()),
+      `The table of codes under "${ERRORS_HEADING}" in README.md and RegistryErrorCode (src/errors.ts) do not agree. ` +
+        "The table has one row for each code: the code in backticks, what happened, what to do next.",
+    ).toEqual([]);
+  });
+
+  it("the client can produce every code of the table that is an HTTP status", async () => {
+    // The statuses the table names, and the code the client gives each.
+    const statuses: Record<number, string> = {
+      400: "bad_request",
+      401: "unauthorized",
+      403: "forbidden",
+      404: "not_found",
+      408: "request_timeout",
+      409: "conflict",
+      413: "payload_too_large",
+      418: "client_error",
+      422: "unprocessable",
+      429: "rate_limited",
+      500: "server_error",
+      304: "invalid_response",
+    };
+    const table = section(README, ERRORS_HEADING) ?? "";
+    for (const [status, code] of Object.entries(statuses)) {
+      const client = new entry.RegistryClient({
+        baseUrl: "https://registry.example",
+        userAgent: "readme-test/0.0.0",
+        fetch: (async () => ({ ok: false, status: Number(status), text: async () => "" })) as unknown as typeof fetch,
+      });
+      const err = await client.batchQuery([{ name: "p" }]).catch((e: unknown) => e);
+      expect(err, `status ${status}`).toBeInstanceOf(entry.RegistryApiError);
+      expect((err as entry.RegistryApiError).code, `status ${status}`).toBe(code);
+      expect(namesInCode(table, code), `README.md does not name \`${code}\``).toBe(true);
+    }
+  });
+
+  it("quotes the message of a refused connection as the client writes it", async () => {
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8080"), { code: "ECONNREFUSED" }),
+    });
+    const client = new entry.RegistryClient({
+      baseUrl: "http://localhost:8080",
+      userAgent: "readme-test/0.0.0",
+      fetch: (async () => {
+        throw refused;
+      }) as unknown as typeof fetch,
+    });
+    const err = (await client.checkTrust("p").catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(entry.RegistryApiError);
+    expect(
+      README.includes(`\`${err.message}\``),
+      `README.md does not quote the client's message for a refused connection, which is now: ${err.message}`,
+    ).toBe(true);
   });
 
   it("imports only exported names in its code blocks", () => {
@@ -369,6 +465,26 @@ describe("the checks above fail when they should", () => {
       "Elsewhere",
     ]);
     expect(notNamed(section(sample, "Reference") ?? "", ["InFence"])).toEqual(["InFence"]);
+  });
+
+  it("reports a code without a row, a row without a code, and an empty cell", () => {
+    const table = [
+      "| `code` | What happened | What to do next |",
+      "|---|---|---|",
+      "| `late` | The answer was late. | Retry. |",
+      "| `gone` | | Check the address. |",
+      "| `extra` | Something. | |",
+      "`missing` is named here, but not in a row.",
+    ].join("\n");
+    const rows = codeTableRows(table);
+    expect(rows.map((r) => r.code)).toEqual(["late", "gone", "extra"]);
+    expect(codeTableFaults(rows, ["late", "gone", "missing"])).toEqual([
+      "missing: no row",
+      "gone: does not say when it occurs",
+      "extra: a row for a code the client does not have",
+      "extra: does not say what to do",
+    ]);
+    expect(codeTableFaults(rows.slice(0, 1), ["late"])).toEqual([]);
   });
 
   it("reports a missing section as undefined", () => {
