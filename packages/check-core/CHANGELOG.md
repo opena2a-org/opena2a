@@ -2,7 +2,7 @@
 
 All notable changes to `@opena2a/check-core`.
 
-## Unreleased
+## 0.4.0 — 2026-12-28
 
 ### Added
 - `FindingV1` and `findingV1Schema`: one finding shape for the tools to
