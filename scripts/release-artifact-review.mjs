@@ -184,16 +184,29 @@ function* walkFiles(dir, rel = '') {
 // Structural checks (no network, no execution of tarball content).
 // ---------------------------------------------------------------------------
 
-function checkEntryAllowlist(entries) {
+/**
+ * The entries a package ships on purpose beside `dist/`, README.md, LICENSE and
+ * package.json: package name to exact entry paths. @opena2a/check-core ships
+ * its finding schema as a JSON file for a consumer that does not run
+ * JavaScript (its README says so and its `files` lists `schemas`).
+ */
+const SHIPPED_ON_PURPOSE = {
+  '@opena2a/check-core': ['package/schemas/finding-v1.schema.json'],
+};
+
+function checkEntryAllowlist(entries, packageName) {
   // packages/*/package.json `files` is ["dist", "README.md"] across the
   // workspace, plus what npm always includes (package.json, LICENSE). Anything
   // else in a tarball got there by accident or by attack; either way it does
-  // not ship.
+  // not ship. A file a package ships on purpose is named above, by package
+  // and by exact path.
+  const onPurpose = Object.hasOwn(SHIPPED_ON_PURPOSE, packageName ?? '') ? SHIPPED_ON_PURPOSE[packageName] : [];
   const allowedFile = (e) =>
     e === 'package/README.md' ||
     e === 'package/LICENSE' ||
     e === 'package/package.json' ||
-    e.startsWith('package/dist/');
+    e.startsWith('package/dist/') ||
+    onPurpose.includes(e);
   const allowedDir = (e) => e === 'package/' || e === 'package/dist/' || (e.startsWith('package/dist/') && e.endsWith('/'));
   const bad = entries.filter((e) => (e.endsWith('/') ? !allowedDir(e) : !allowedFile(e)));
   if (bad.length > 0) {
@@ -202,7 +215,8 @@ function checkEntryAllowlist(entries) {
       detail: bad.slice(0, 20).map((e) => `entry outside the allowlist: ${e}`),
     };
   }
-  return { status: 'pass', detail: [`${entries.length} entries, all inside package/dist/ + README.md + LICENSE + package.json`] };
+  const named = entries.filter((e) => onPurpose.includes(e)).map((e) => ` + ${e.replace('package/', '')}`).join('');
+  return { status: 'pass', detail: [`${entries.length} entries, all inside package/dist/ + README.md + LICENSE + package.json${named}`] };
 }
 
 function checkNoDotfiles(entries) {
@@ -1337,7 +1351,7 @@ async function main() {
       for (const line of result.detail) console.log(`    ${line}`);
     };
 
-    record('entry-allowlist', checkEntryAllowlist(entries));
+    record('entry-allowlist', checkEntryAllowlist(entries, manifest?.name));
     record('no-dotfiles', checkNoDotfiles(entries));
     record('no-test-material', checkNoTestMaterial(entries));
     record('no-install-scripts', checkNoInstallScripts(manifest));
