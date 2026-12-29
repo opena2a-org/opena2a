@@ -200,7 +200,7 @@ Every export of the package. A function that takes a `dataDir` and has the name 
 
 ### Entry point
 
-- `AIMCore`: the class most callers need. It ties identity, audit log, policy, trust score, signing, reporting and vault to one data directory; its methods are listed under [API](#api).
+- `AIMCore`: the class most callers need. It ties identity, audit log, policy, trust score, signing and reporting to one data directory; its methods are listed under [API](#api). The vault is not among them: `getVault()` opens the default vault directory, whatever `dataDir` is (see [Vault](#vault)).
 - `AIMCoreOptions`: the type of the options of `new AIMCore()`. `agentName` is required; `dataDir`, `serverUrl` and `agentType` are optional.
 - `VERSION`: the version of this package as a string, for a log line or a bug report.
 

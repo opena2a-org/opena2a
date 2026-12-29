@@ -17,6 +17,9 @@
  *    resolves, and every `#anchor` is a heading of the page it points at.
  *    Other URLs are not fetched.
  * 5. Node.js: the version the page asks for is the one in package.json.
+ * 6. Data directory: what the `AIMCore` entry says the class ties to its data
+ *    directory is what a method of the class reads from it. `getVault()` does
+ *    not, so the vault is not on that list.
  *
  * Every expected value is read from disk. No network, and no build: the source
  * is read by the TypeScript compiler, never imported from dist/.
@@ -257,6 +260,56 @@ function unknownNames(markdown: string, api: PublicApi): string[] {
   return [...unknown];
 }
 
+/** The `AIMCore` method that does each thing the page may tie to the data directory. */
+const METHOD_OF: Record<string, string> = {
+  identity: 'getIdentity',
+  'audit log': 'logEvent',
+  policy: 'loadPolicy',
+  'trust score': 'calculateTrust',
+  signing: 'sign',
+  reporting: 'enableReporting',
+  vault: 'getVault',
+};
+
+/** The methods of `AIMCore` whose body reads `this.dataDir`. */
+function methodsReadingDataDir(): Set<string> {
+  const source = ts.createSourceFile(ENTRY, fs.readFileSync(ENTRY, 'utf-8'), ts.ScriptTarget.ES2022, true);
+  const core = source.statements.find(
+    (s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && s.name?.text === 'AIMCore',
+  );
+  if (!core) throw new Error(`${ENTRY} declares no class AIMCore`);
+  const reading = new Set<string>();
+  for (const member of core.members) {
+    if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name) || !member.body) continue;
+    const name = member.name.text;
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+        node.name.text === 'dataDir'
+      ) {
+        reading.add(name);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(member.body);
+  }
+  return reading;
+}
+
+/** What the `AIMCore` entry says the class ties to one data directory. */
+function tiedToDataDir(markdown: string): string[] {
+  const entry = referenceEntries(section(markdown, 'Reference')).find((e) => e.name === 'AIMCore');
+  const list = /\bties (.+?) to one data directory/.exec(entry?.explanation ?? '');
+  return list ? list[1].split(/\s*,\s*|\s+and\s+/).filter(Boolean) : [];
+}
+
+/** The parts of that list that no method of `AIMCore` reads from the data directory. */
+function notInDataDir(markdown: string): string[] {
+  const reading = methodsReadingDataDir();
+  return tiedToDataDir(markdown).filter((part) => !reading.has(METHOD_OF[part] ?? ''));
+}
+
 /**
  * Compile every `typescript` block of the page as a module of its own. Returns
  * the diagnostics as `README.md:<line>: <message>`; an import of a name the
@@ -342,6 +395,14 @@ describe('packages/aim-core/README.md and the package agree', () => {
     expect(stated.map((m) => m[2])).toEqual([PACKAGE_JSON.engines.node]);
     expect(PACKAGE_JSON.engines.node).toMatch(new RegExp(`^>=${stated[0][1]}\\.`));
   });
+
+  it('ties to the data directory only what AIMCore reads from it', () => {
+    expect(tiedToDataDir(README)).not.toEqual([]);
+    expect(notInDataDir(README), 'said to be in the data directory, and not read from it').toEqual([]);
+    // getVault() opens the default vault directory, and the page says so where it names the class
+    expect(methodsReadingDataDir()).not.toContain('getVault');
+    expect(tiedToDataDir(README)).not.toContain('vault');
+  });
 });
 
 describe('the checks above fail when they should', () => {
@@ -377,6 +438,15 @@ describe('the checks above fail when they should', () => {
     expect(unknownNames(`${README}\n${prose}\n`, API).sort()).toEqual(
       ['GhostOptions', 'getSecretKey', 'ghostField', 'rotateIdentity', 'vault.openVault'].sort(),
     );
+  });
+
+  it('reports a part AIMCore does not keep in the data directory', () => {
+    const before = README.replace('signing and reporting to one data directory', 'signing, reporting and vault to one data directory');
+    expect(before).not.toBe(README);
+    expect(notInDataDir(before)).toEqual(['vault']);
+    // A part the test knows no method for is reported as well
+    const other = README.replace('signing and reporting to one data directory', 'signing, reporting and secrets to one data directory');
+    expect(notInDataDir(other)).toEqual(['secrets']);
   });
 
   it('reports an import of a name the package does not export', () => {
