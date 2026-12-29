@@ -8,8 +8,8 @@ import type { AddressInfo } from 'node:net';
 // `opena2a identity create --type <type>` records an agent type for the
 // identity. The option did not exist: Commander accepted the unknown flag and
 // no type was stored or sent. The type is one of the ten of AIP section 3.4.
-// It is kept in agent-type.json beside identity.json, bound to the agent ID,
-// and it is sent as agentType when the identity is registered on a server.
+// aim-core stores it in identity.json, as agentType, and it is sent as
+// agentType when the identity is registered on a server.
 //
 // The identity store is a directory of this test's own (OPENA2A_HOME). No
 // login is stored and the server connection is never written: what create
@@ -38,7 +38,7 @@ vi.mock('../../src/util/aim-client.js', async (importOriginal) => {
 });
 
 import { identity } from '../../src/commands/identity.js';
-import { AGENT_TYPES, readAgentType, writeAgentType } from '../../src/identity/agent-type.js';
+import { AGENT_TYPES } from '../../src/identity/agent-type.js';
 
 type IdentityOptions = Parameters<typeof identity>[0];
 
@@ -58,8 +58,7 @@ describe('identity create --type', () => {
 
   const dataDir = (): string => path.join(home, 'aim-core');
   const identityFile = (): string => path.join(dataDir(), 'identity.json');
-  const typeFile = (): string => path.join(dataDir(), 'agent-type.json');
-  const storedAgentId = (): string => (JSON.parse(fs.readFileSync(identityFile(), 'utf-8')) as { agentId: string }).agentId;
+  const stored = (): Record<string, unknown> => JSON.parse(fs.readFileSync(identityFile(), 'utf-8')) as Record<string, unknown>;
 
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-create-type-home-'));
@@ -95,11 +94,14 @@ describe('identity create --type', () => {
     const doc = JSON.parse(created.out);
     expect(doc).toMatchObject({ agentName: 'deploy-agent', agentType: 'custom', created: true });
 
-    expect(JSON.parse(fs.readFileSync(typeFile(), 'utf-8'))).toEqual({ agentId: doc.agentId, agentType: 'custom' });
+    expect(doc).not.toHaveProperty('secretKey');
+
+    expect(stored()).toMatchObject({ agentId: doc.agentId, agentName: 'deploy-agent', agentType: 'custom' });
     if (process.platform !== 'win32') {
-      expect(fs.statSync(typeFile()).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(identityFile()).mode & 0o777).toBe(0o600);
     }
-    expect(fs.readdirSync(dataDir()).filter((name) => name.includes('.tmp.'))).toEqual([]);
+    // The type is in the identity itself: no file of its own beside it.
+    expect(fs.readdirSync(dataDir()).sort()).toEqual(['audit.jsonl', 'identity.json']);
 
     const listed = await run({ subcommand: 'list', format: 'json' });
     expect(JSON.parse(listed.out)).toMatchObject({ agentId: doc.agentId, agentType: 'custom' });
@@ -135,7 +137,6 @@ describe('identity create --type', () => {
       expect(created.err).toContain(`Valid values: ${AGENT_TYPES.join(', ')}`);
       expect(created.out).toBe('');
       expect(fs.existsSync(identityFile())).toBe(false);
-      expect(fs.existsSync(typeFile())).toBe(false);
     });
   }
 
@@ -143,7 +144,7 @@ describe('identity create --type', () => {
     const created = await run({ subcommand: 'create', name: 'deploy-agent', format: 'json' });
     expect(created.code).toBe(0);
     expect(JSON.parse(created.out)).not.toHaveProperty('agentType');
-    expect(fs.existsSync(typeFile())).toBe(false);
+    expect(stored()).not.toHaveProperty('agentType');
 
     const listed = await run({ subcommand: 'list', format: 'json' });
     expect(JSON.parse(listed.out)).not.toHaveProperty('agentType');
@@ -151,13 +152,13 @@ describe('identity create --type', () => {
 
   it('records the type for an identity that exists without one, and keeps the identity', async () => {
     expect((await run({ subcommand: 'create', name: 'deploy-agent' })).code).toBe(0);
-    const keyFile = fs.readFileSync(identityFile(), 'utf-8');
+    const before = stored();
 
     const again = await run({ subcommand: 'create', name: 'deploy-agent', type: 'langchain', format: 'json' });
     expect(again.code).toBe(0);
     expect(JSON.parse(again.out)).toMatchObject({ agentType: 'langchain', created: false });
-    expect(fs.readFileSync(identityFile(), 'utf-8')).toBe(keyFile);
-    expect(readAgentType(dataDir(), storedAgentId())).toBe('langchain');
+    // The key pair, the name and the creation time are the ones it had.
+    expect(stored()).toEqual({ ...before, agentType: 'langchain' });
   });
 
   it('exits 0 when the same type is given again', async () => {
@@ -174,7 +175,7 @@ describe('identity create --type', () => {
     expect(other.code).toBe(1);
     expect(other.err).toContain('The identity that already exists has the type custom; --type claude was not applied.');
     expect(other.out).toBe('');
-    expect(readAgentType(dataDir(), storedAgentId())).toBe('custom');
+    expect(stored().agentType).toBe('custom');
 
     // Without --type the stored type is shown, not changed.
     const plain = await run({ subcommand: 'create', name: 'deploy-agent', format: 'json' });
@@ -182,18 +183,17 @@ describe('identity create --type', () => {
     expect(JSON.parse(plain.out)).toMatchObject({ agentType: 'custom', created: false });
   });
 
-  it('never reads a type recorded for another identity as the type of this one', async () => {
-    fs.mkdirSync(dataDir(), { recursive: true });
-    writeAgentType(dataDir(), 'aim_another-identity', 'gemini');
+  it('shows a type another aim-core caller stored, without its control characters, and does not replace it', async () => {
+    expect((await run({ subcommand: 'create', name: 'deploy-agent' })).code).toBe(0);
+    fs.writeFileSync(identityFile(), JSON.stringify({ ...stored(), agentType: 'ro\u001b[31mbot' }), 'utf-8');
 
-    const created = await run({ subcommand: 'create', name: 'deploy-agent', format: 'json' });
-    expect(created.code).toBe(0);
-    expect(JSON.parse(created.out)).not.toHaveProperty('agentType');
-    expect(readAgentType(dataDir(), storedAgentId())).toBeUndefined();
+    const listed = await run({ subcommand: 'list' });
+    expect(listed.out).toMatch(/^ {2}Type: {8}ro\[31mbot$/m);
 
-    // A record with a value outside the vocabulary is not a type either.
-    fs.writeFileSync(typeFile(), JSON.stringify({ agentId: storedAgentId(), agentType: 'robot' }), 'utf-8');
-    expect(readAgentType(dataDir(), storedAgentId())).toBeUndefined();
+    const other = await run({ subcommand: 'create', name: 'deploy-agent', type: 'custom' });
+    expect(other.code).toBe(1);
+    expect(other.err).toContain('The identity that already exists has the type ro[31mbot; --type custom was not applied.');
+    expect(stored().agentType).toBe('ro\u001b[31mbot');
   });
 
   describe('with --server', () => {
@@ -236,7 +236,17 @@ describe('identity create --type', () => {
       const doc = JSON.parse(created.out);
       expect(doc.server).toMatchObject({ id: 'agent-public', agentType: 'crewai' });
       expect(doc.local).toMatchObject({ agentName: 'deploy-agent', agentType: 'crewai' });
-      expect(readAgentType(dataDir(), storedAgentId())).toBe('crewai');
+      expect(stored().agentType).toBe('crewai');
+    });
+
+    it('records the type for a local identity that existed without one, and keeps its key', async () => {
+      expect((await run({ subcommand: 'create', name: 'deploy-agent' })).code).toBe(0);
+      const before = stored();
+
+      const created = await run({ subcommand: 'create', name: 'deploy-agent', type: 'crewai', server: url, apiKey: TYPED_KEY, json: true });
+      expect(created.code, created.err).toBe(0);
+      expect(JSON.parse(created.out).local).toMatchObject({ agentId: before.agentId, agentType: 'crewai' });
+      expect(stored()).toEqual({ ...before, agentType: 'crewai' });
     });
 
     it('sends custom without --type, as before, and records no local type', async () => {
@@ -247,7 +257,7 @@ describe('identity create --type', () => {
       const doc = JSON.parse(created.out);
       expect(doc.server).not.toHaveProperty('agentType');
       expect(doc.local).not.toHaveProperty('agentType');
-      expect(fs.existsSync(typeFile())).toBe(false);
+      expect(stored()).not.toHaveProperty('agentType');
     });
 
     it('sends nothing for a type outside the vocabulary', async () => {
