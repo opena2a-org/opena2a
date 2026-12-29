@@ -1,4 +1,4 @@
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 // Re-export all types
 export type {
@@ -19,7 +19,7 @@ export type {
 
 // Re-export module functions for advanced usage
 export { sign, verify } from './crypto';
-export { createIdentity, loadIdentity, getOrCreateIdentity, hasIdentity } from './identity';
+export { createIdentity, loadIdentity, getOrCreateIdentity, hasIdentity, setAgentType } from './identity';
 export { logEvent, readAuditLog, hasAuditLog, verifyAuditLog } from './audit';
 export { loadPolicy, savePolicy, checkCapability, hasPolicy } from './policy';
 export { calculateTrust } from './trust';
@@ -112,6 +112,7 @@ export class AIMCore {
   private readonly agentName: string;
   private readonly dataDir: string;
   private readonly serverUrl: string;
+  private readonly agentType: string | undefined;
   private cachedPolicy: CapabilityPolicy | null = null;
   private trustHints: TrustHints = {};
   private reporter: AIMServerReporter | null = null;
@@ -121,11 +122,17 @@ export class AIMCore {
     this.agentName = options.agentName;
     this.dataDir = options.dataDir ?? this.defaultDataDir();
     this.serverUrl = options.serverUrl ?? '';
+    this.agentType = options.agentType;
   }
 
   /** Get or create the agent's Ed25519 identity */
   getIdentity(): AIMIdentity {
-    return identity.getOrCreateIdentity(this.dataDir, this.agentName);
+    return identity.getOrCreateIdentity(this.dataDir, this.agentName, this.agentType);
+  }
+
+  /** Store the type of the existing identity, in place of the one it has. Throws when there is no identity. */
+  setAgentType(agentType: string): AIMIdentity {
+    return identity.setAgentType(this.dataDir, agentType);
   }
 
   /** Whether this agent already has an identity. Never creates one. */

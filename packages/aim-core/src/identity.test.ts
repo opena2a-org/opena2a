@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createIdentity, loadIdentity, getOrCreateIdentity, getSecretKey, getPublicKey, hasIdentity } from './identity';
+import { createIdentity, loadIdentity, getOrCreateIdentity, getSecretKey, getPublicKey, hasIdentity, setAgentType } from './identity';
 import { readAuditLog } from './audit';
 
 describe('identity', () => {
@@ -200,6 +200,62 @@ describe('identity', () => {
       const second = getOrCreateIdentity(tmpDir, 'test-agent');
       expect(first.agentId).toBe(second.agentId);
       expect(first.publicKey).toBe(second.publicKey);
+    });
+  });
+
+  describe('agent type', () => {
+    const identityPath = () => path.join(tmpDir, 'identity.json');
+    const onDisk = () => JSON.parse(fs.readFileSync(identityPath(), 'utf-8')) as Record<string, unknown>;
+
+    it('createIdentity stores the type in identity.json, and every read returns it', () => {
+      const created = createIdentity(tmpDir, 'test-agent', 'custom');
+
+      expect(created.agentType).toBe('custom');
+      expect(onDisk().agentType).toBe('custom');
+      expect(loadIdentity(tmpDir)?.agentType).toBe('custom');
+      expect(getOrCreateIdentity(tmpDir, 'test-agent').agentType).toBe('custom');
+    });
+
+    it('an identity created without a type has no agentType key', () => {
+      createIdentity(tmpDir, 'test-agent');
+
+      expect(onDisk()).not.toHaveProperty('agentType');
+      expect(getOrCreateIdentity(tmpDir, 'test-agent')).not.toHaveProperty('agentType');
+    });
+
+    it('getOrCreateIdentity stores the type only when it creates the identity', () => {
+      expect(getOrCreateIdentity(tmpDir, 'test-agent', 'claude').agentType).toBe('claude');
+      expect(getOrCreateIdentity(tmpDir, 'test-agent', 'custom').agentType).toBe('claude');
+      expect(onDisk().agentType).toBe('claude');
+    });
+
+    it('setAgentType changes the type and no other field, returns no secret key and logs nothing', () => {
+      createIdentity(tmpDir, 'test-agent');
+      // A field this version does not know is kept too
+      fs.writeFileSync(identityPath(), JSON.stringify({ ...onDisk(), later: 1 }), { mode: 0o600 });
+      const before = onDisk();
+
+      const updated = setAgentType(tmpDir, 'langchain');
+
+      expect(updated.agentType).toBe('langchain');
+      expect(updated).not.toHaveProperty('secretKey');
+      expect(onDisk()).toEqual({ ...before, agentType: 'langchain' });
+      expect(readAuditLog(tmpDir)).toHaveLength(1);
+      expect(fs.readdirSync(tmpDir).filter((name) => name.includes('.tmp.'))).toEqual([]);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(identityPath()).mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it('setAgentType throws without an identity and creates none', () => {
+      expect(() => setAgentType(tmpDir, 'custom')).toThrow('No identity found');
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+    });
+
+    it('setAgentType throws on an identity file it cannot read and leaves it as it is', () => {
+      fs.writeFileSync(identityPath(), '{not json');
+      expect(() => setAgentType(tmpDir, 'custom')).toThrow('does not hold an agent key');
+      expect(fs.readFileSync(identityPath(), 'utf-8')).toBe('{not json');
     });
   });
 

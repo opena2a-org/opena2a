@@ -72,6 +72,15 @@ A tag pushed on this commit publishes nothing. The `review` job reviews all elev
 | Would skip | `@opena2a/contribute@0.3.0`, `@opena2a/ai-classifier@0.1.1`, `@opena2a/aim-core@0.2.0`, `@opena2a/registry-client@0.2.0`, `@opena2a/telemetry@0.3.0` | npm serves the version and every check passes. |
 | Stands in the way | `opena2a-cli@0.11.0` (`consumer-closure`) | A check fails. npm does not serve `0.11.0`, so `publish` would publish it once the check passes. |
 
+### Since this run: `@opena2a/aim-core@0.3.0`
+
+`@opena2a/aim-core` is raised to `0.3.0` and the CLI's pin moves to it, because the agent type `identity create` takes is stored by `aim-core`, and code under `0.2.0` would never ship. Where this page says `@opena2a/aim-core@0.2.0`, it describes the tree before that. The script was run again on 2026-12-29 for these two packages only:
+
+- `@opena2a/aim-core@0.3.0`: npm does not serve it, so `publish` would publish it, and every check passes.
+- `opena2a-cli@0.11.0`: `consumer-closure` still fails, on the same two copies of the scanner, and every other check passes.
+
+The review puts the tarball beside the CLI in place of an unpublished pin only for `dependencies`. `aim-core` is in `optionalDependencies`, which npm leaves out without an error when the version is not served, so until `0.3.0` is published the review's install of the CLI does not hold it, and the pass of `global-install-smoke` says nothing about it. `publish` uploads `aim-core` before the CLI.
+
 ## Each check that failed
 
 ### `opena2a-cli@0.11.0`: `consumer-closure`
