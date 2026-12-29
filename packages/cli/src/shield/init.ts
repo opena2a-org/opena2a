@@ -32,7 +32,9 @@ export const SHIELD_INIT_PROJECT_DIR_COMMAND =
 
 interface InitResult {
   scan: EnvironmentScan;
-  policy: ShieldPolicy;
+  /** The policy at `policyPath`; null when init kept a file there that holds
+   *  no JSON object. */
+  policy: ShieldPolicy | null;
   shellHookInstalled: boolean;
   policyPath: string;
   secretlessConfigured: boolean;
@@ -44,6 +46,7 @@ interface InitResult {
   /** Files the credential audit opened and read; null when the audit did not
    *  run. Zero findings over zero files is "nothing examined", not "clean". */
   credentialFilesScanned: number | null;
+  /** `Policy generation` is `skipped` when the policy already on disk was kept. */
   steps: { name: string; status: 'done' | 'skipped' | 'warn' }[];
 }
 
@@ -289,7 +292,8 @@ export async function shieldInit(options: {
   // --- Step 6: Generate Policy ---
   if (isText) process.stdout.write(bold('Step 6: Generate Policy\n'));
 
-  const policy = generatePolicyFromScan(scan);
+  let policy: ShieldPolicy | null;
+  let policyKept = true;
   const shieldDir = getShieldDir();
   const policyPath = join(shieldDir, SHIELD_POLICY_FILE);
   // A policy edited after it was recorded is kept as it is, under --ci too,
@@ -299,6 +303,7 @@ export async function shieldInit(options: {
   const policyChanged = existsSync(policyPath) && policyChangedSinceRecorded(policyPath);
 
   if (policyChanged) {
+    policy = readKeptPolicy(policyPath);
     const kept = '  Existing policy kept. It has changed since it was recorded.\n' +
       '  See what changed: opena2a shield policy diff\n';
     if (isText) {
@@ -309,24 +314,28 @@ export async function shieldInit(options: {
       process.stderr.write(kept);
     }
   } else if (existsSync(policyPath) && !ci) {
+    policy = readKeptPolicy(policyPath);
     if (isText) {
       process.stdout.write(yellow('  Existing policy found. Preserving current policy.\n'));
       process.stdout.write(dim('  To regenerate: delete ~/.opena2a/shield/policy.yaml and re-run init\n'));
     }
   } else {
-    savePolicy(policy, policyPath);
+    const generated = generatePolicyFromScan(scan);
+    policy = generated;
+    policyKept = false;
+    savePolicy(generated, policyPath);
     // Records the hash and keeps a copy of the bytes for `shield policy diff`.
     recordPolicyHash(policyPath);
     if (isText) {
       process.stdout.write(green('  Policy generated (adaptive mode)\n'));
       process.stdout.write(`  Shield will learn agent behavior before suggesting rules.\n`);
-      const denyProcs = policy.default.processes.deny;
+      const denyProcs = generated.default.processes.deny;
       if (denyProcs.length > 0) {
         process.stdout.write(`  Recommended blocks: ${denyProcs.join(', ')}\n`);
       }
     }
   }
-  steps.push({ name: 'Policy generation', status: 'done' });
+  steps.push({ name: 'Policy generation', status: policyKept ? 'skipped' : 'done' });
   if (isText) process.stdout.write('\n');
 
   // --- Step 7: Shell Integration (opt-in via --shell-hook) ---
@@ -535,6 +544,18 @@ export function isShieldInitOutput(targetDir: string, filePath: string, content:
   if (rel === 'arp.yaml') return isGeneratedInitConfig(content);
   if (rel === 'CLAUDE.md') return holdsOnlyManagedSections(content);
   return false;
+}
+
+/** The policy init kept at `policyPath`, or null when the file cannot be read as a JSON object. */
+function readKeptPolicy(policyPath: string): ShieldPolicy | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(policyPath, 'utf-8'));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as ShieldPolicy
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

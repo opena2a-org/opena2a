@@ -12,7 +12,9 @@
  *  - poisoned tarballs, built in a temp dir with `tar` so entries npm would
  *    refuse to pack (dotfiles, fixtures/) can exist at all;
  *  - a clean fixture tarball that must come back green on every check;
- *  - the real `opena2a-cli` tarball packed from THIS tree, which must pass
+ *  - the real `opena2a-cli` tarball packed from THIS tree, with the release
+ *    manifest the release job writes into it (`dist/manifest.json`, by
+ *    scripts/generate-release-manifest.mjs), which must pass
  *    every check whose verdict needs no network reading. Its
  *    `consumer-closure` verdict may honestly be `fail` (a pinned dependency
  *    inside a published advisory blocks the release and is upstream's defect,
@@ -39,7 +41,8 @@
  */
 import { describe, expect, it, type TestContext } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +50,16 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'release-artifact-review.mjs');
 const CLI_DIR = path.join(REPO_ROOT, 'packages', 'cli');
+/** The one script that writes the release manifest; release.yml's build job writes the same file before it packs. */
+const GENERATE_MANIFEST = path.join(REPO_ROOT, 'scripts', 'generate-release-manifest.mjs');
+
+/** Write `<distDir>/manifest.json` with the release's own script. */
+function generateReleaseManifest(distDir: string, label: string): string {
+  execFileSync(process.execPath, [GENERATE_MANIFEST, '--version', label, '--dist', distDir, '--quiet'], {
+    encoding: 'utf8',
+  });
+  return path.join(distDir, 'manifest.json');
+}
 
 /** Every check the script runs, in the order its census line names them. */
 const ALL_CHECKS = [
@@ -207,6 +220,12 @@ interface FixtureSpec {
   version: string;
   files?: Record<string, string>;
   manifestExtra?: Record<string, unknown>;
+  /**
+   * Give the fixture a release manifest: `dist/manifest.json`, written by the
+   * release's own script over the fixture's `dist`, then handed to this
+   * function to change before the tarball is made.
+   */
+  releaseManifest?: (manifest: { artifacts: Record<string, string> } & Record<string, unknown>) => void;
 }
 
 /**
@@ -227,6 +246,12 @@ function buildTarball(scratch: string, spec: FixtureSpec): string {
     const dest = path.join(root, rel);
     mkdirSync(path.dirname(dest), { recursive: true });
     writeFileSync(dest, content);
+  }
+  if (spec.releaseManifest) {
+    const file = generateReleaseManifest(path.join(root, 'dist'), `fixture-v${spec.version}`);
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    spec.releaseManifest(manifest);
+    writeFileSync(file, JSON.stringify(manifest, null, 2));
   }
   const tgz = path.join(dir, `${spec.name.replace('@', '').replace('/', '-')}-${spec.version}.tgz`);
   execFileSync('tar', ['-czf', tgz, '-C', dir, 'package'], { encoding: 'utf8' });
@@ -250,6 +275,21 @@ const WELL_BEHAVED_BIN = [
  * scanner's raw-content format gate needs it.
  */
 const CONTROL_CLASS_LINE = `const OPENAI_API_KEY = '${'sk-' + 'proj-' + 'A'.repeat(48)}';\nmodule.exports = { OPENAI_API_KEY };\n`;
+
+/** The value of the control's class, alone. Assembled at test runtime, as above. */
+const CONTROL_VALUE = 'sk-' + 'proj-' + 'A'.repeat(48);
+
+/**
+ * The `dist` of the release-manifest fixtures. Two base names carry a
+ * credential noun, as eleven of the CLI's own do: a manifest that maps such a
+ * name to a SHA-256 is what the scanner reports as AST-CRED-003.
+ */
+const MANIFEST_FIXTURE_FILES: Record<string, string> = {
+  'dist/index.js': 'module.exports = {};\n',
+  'dist/token-cache.js': 'module.exports = { cache: new Map() };\n',
+  'dist/credential-store.js': 'module.exports = { open() { return null; } };\n',
+  'dist/credential-store.d.ts': 'export declare function open(): null;\n',
+};
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'release-artifact-review-tests-'));
 
@@ -336,12 +376,32 @@ function packOwn(): string {
       if (name && name in cliDeps) pack(path.join(packagesDir, entry));
     }
     const before = new Set(readdirSync(dir));
-    pack(CLI_DIR);
+    // release.yml's build job writes dist/manifest.json before it runs the
+    // tests and before it packs, so the tarball a tag publishes carries it. A
+    // tree packed without it is another subject: ci.yml was green on the commit
+    // whose release run failed on exactly this file (shared-v0.1.4,
+    // 2026-12-26). So the manifest is written here, by the same script, and the
+    // tree is put back as it was found: the file is removed again, or, where
+    // the release job had already written one, its bytes are restored.
+    const manifestFile = path.join(CLI_DIR, 'dist', 'manifest.json');
+    const found = existsSync(manifestFile) ? readFileSync(manifestFile) : null;
+    try {
+      generateReleaseManifest(path.join(CLI_DIR, 'dist'), `cli-v${cliVersion()}`);
+      pack(CLI_DIR);
+    } finally {
+      if (found === null) rmSync(manifestFile, { force: true });
+      else writeFileSync(manifestFile, found);
+    }
     const tgz = readdirSync(dir).find((f) => f.endsWith('.tgz') && !before.has(f));
     if (!tgz) throw new Error('npm pack produced no tarball');
     ownTarball = path.join(dir, tgz);
   }
   return ownTarball;
+}
+
+/** The version in packages/cli/package.json. */
+function cliVersion(): string {
+  return (JSON.parse(readFileSync(path.join(CLI_DIR, 'package.json'), 'utf8')) as { version: string }).version;
 }
 
 let ownResult: ReviewResult | undefined;
@@ -396,7 +456,16 @@ interface PoisonCase {
   title: string;
   check: string;
   spec: FixtureSpec;
+  /**
+   * Hand the review the fixture advisory list, so the case reads nothing from
+   * api.github.com (60 requests an hour without a token). For cases whose
+   * verdict is on a check that reads no advisory.
+   */
+  advisoriesFromFile?: boolean;
 }
+
+/** The arguments that make a review read its advisories from the fixture file. */
+const fixtureAdvisoryArgs = (): string[] => ['--advisory-states', 'published', '--advisories-file', writeCleanAdvisories()];
 
 const POISON_CASES: PoisonCase[] = [
   {
@@ -521,14 +590,58 @@ const POISON_CASES: PoisonCase[] = [
       files: { 'dist/index.js': 'module.exports = {};\n', 'dist/config-helper.js': CONTROL_CLASS_LINE },
     },
   },
+  {
+    // The planted fault for the one finding the scan clears by proof: the
+    // control's value, under the key of a file that does ship. It is not the
+    // digest of that file, so nothing is cleared.
+    title: "a release manifest carrying the control's value under the key of a shipped file fails credential-scan",
+    check: 'credential-scan',
+    advisoriesFromFile: true,
+    spec: {
+      name: 'opena2a-qgf-manifest-control-value',
+      version: '0.0.0',
+      files: MANIFEST_FIXTURE_FILES,
+      releaseManifest: (m) => {
+        m.artifacts['token-cache.js'] = CONTROL_VALUE;
+      },
+    },
+  },
+  {
+    // A digest in every respect but one: it is the SHA-256 of other bytes.
+    title: 'a release manifest carrying a SHA-256 that is not the digest of the file its key names fails credential-scan',
+    check: 'credential-scan',
+    advisoriesFromFile: true,
+    spec: {
+      name: 'opena2a-qgf-manifest-other-digest',
+      version: '0.0.0',
+      files: MANIFEST_FIXTURE_FILES,
+      releaseManifest: (m) => {
+        m.artifacts['token-cache.js'] = createHash('sha256').update('not the bytes of dist/token-cache.js').digest('hex');
+      },
+    },
+  },
+  {
+    // A true digest of a shipped file, under a key that names no shipped file.
+    title: 'a release manifest carrying a digest under a key that names no shipped file fails credential-scan',
+    check: 'credential-scan',
+    advisoriesFromFile: true,
+    spec: {
+      name: 'opena2a-qgf-manifest-unnamed-key',
+      version: '0.0.0',
+      files: MANIFEST_FIXTURE_FILES,
+      releaseManifest: (m) => {
+        m.artifacts['signing-secret.js'] = m.artifacts['token-cache.js'];
+      },
+    },
+  },
 ];
 
 describe('release-artifact-review: poisoned tarballs go red', () => {
-  for (const { title, check, spec } of POISON_CASES) {
+  for (const { title, check, spec, advisoriesFromFile } of POISON_CASES) {
     it(
       title,
       () => {
-        const r = runReview(buildTarball(scratch, spec));
+        const r = runReview(buildTarball(scratch, spec), advisoriesFromFile ? fixtureAdvisoryArgs() : []);
         // The targeted check must report FAIL — a precondition is not a pass,
         // and it is not a red verdict either: it means the check never ran.
         expect(r.census[check], `census: ${JSON.stringify(r.census)}\n${r.out}`).toBe('fail');
@@ -705,6 +818,36 @@ describe('release-artifact-review: clean subjects go green', () => {
       encoding: 'utf8',
     });
     expect(bogus.status).toBe(2);
+  });
+
+  it(
+    'a release manifest whose every value is the SHA-256 of the shipped file its key names passes credential-scan, by proof',
+    () => {
+      const r = runReview(
+        buildTarball(scratch, {
+          name: 'opena2a-qgf-manifest-honest',
+          version: '0.0.0',
+          files: MANIFEST_FIXTURE_FILES,
+          releaseManifest: () => {},
+        }),
+        fixtureAdvisoryArgs()
+      );
+      expect(r.census['credential-scan'], r.out).toBe('pass');
+      // Not passed over: the scanner flagged the file, and the review says what
+      // it proved before it scanned again.
+      expect(r.out).toContain(
+        'manifest.json: the scanner flagged it; all 4 value(s) of its artifacts map are the SHA-256 of a shipped file the key names, computed here from the tarball'
+      );
+    },
+    600_000
+  );
+
+  it('the own tarball carries the release manifest the release job writes, and packing leaves dist as it was found', () => {
+    const manifestFile = path.join(CLI_DIR, 'dist', 'manifest.json');
+    const found = existsSync(manifestFile) ? readFileSync(manifestFile, 'utf8') : null;
+    const entries = execFileSync('tar', ['-tzf', packOwn()], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n');
+    expect(entries).toContain('package/dist/manifest.json');
+    expect(existsSync(manifestFile) ? readFileSync(manifestFile, 'utf8') : null).toBe(found);
   });
 
   it(

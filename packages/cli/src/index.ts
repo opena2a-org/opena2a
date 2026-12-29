@@ -20,8 +20,11 @@ import { printFooter } from './util/footer.js';
 import { checkMinHmaVersion } from './util/hma-version.js';
 import { telemetryHelpLine } from './util/telemetry-help.js';
 import { telemetryJson } from './util/telemetry-json.js';
+import { startUsageTelemetry } from './util/usage-gate.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
+import { trackedCommandName } from './util/tracked-command.js';
+import type { NamedCommand } from './util/tracked-command.js';
 import { HELP_CONTRACTS, adapterSourceLine, formatHelpContract } from './util/help-contract.js';
 import {
   answerHelpRequest,
@@ -74,10 +77,14 @@ async function main(): Promise<void> {
   // or `opena2a telemetry off`. See README \u00a7Telemetry. Disclosure surfaces:
   // README, --version line, --help (live state), telemetry subcommand,
   // opena2a.org/telemetry.
+  //
+  // DO_NOT_TRACK turns it off here, in the CLI, whichever SDK version is
+  // installed (see util/usage-gate.ts). `usage` is where the state that is
+  // printed comes from: the help line, the version line, `telemetry`.
   const tele = await import('@opena2a/telemetry');
   const { versionLineParts, runTelemetryCommand, verdictColor, divider, sanitizeForTerminal } =
     await import('@opena2a/cli-ui');
-  await tele.init({ tool: TOOL, version: VERSION });
+  const usage = await startUsageTelemetry(tele, { tool: TOOL, version: VERSION }, process.env);
 
   // Render the CISO-readable block message when the NanoMind classifier
   // refuses a natural-language input at the trust boundary. All
@@ -121,14 +128,15 @@ async function main(): Promise<void> {
     })
     // Telemetry tracking — records command start time, fires on postAction.
     // The 'telemetry' subcommand itself is excluded to avoid self-referential
-    // events.
+    // events. The name is the top-level command's (see trackedCommandName):
+    // `benchmark run` is tracked as benchmark, not as run.
     .hook('preAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       if (NON_TRACKED_COMMANDS.has(name)) return;
       telemetryStartedAt.set(name, Date.now());
     })
     .hook('postAction', (_thisCommand, actionCommand) => {
-      const name = actionCommand.name();
+      const name = trackedCommandName(actionCommand);
       const startedAt = telemetryStartedAt.get(name);
       if (startedAt === undefined) return;
       telemetryStartedAt.delete(name);
@@ -181,7 +189,7 @@ ${rows([
 ])}
 
 Telemetry:
-${para(telemetryHelpLine(tele.status()))}
+${para(telemetryHelpLine(usage.status()))}
 ${para('Local scans may contribute to the OpenA2A Registry. Disable: --no-contribute')}
 ${para("review and init read the Registry's advisory list, sending no project data. Disable: --no-advisories or OPENA2A_ADVISORIES=off")}
 
@@ -192,7 +200,7 @@ Learn more: https://opena2a.org/docs`;
   // (single parseable line), telemetry disclosure to stderr. Use a manual
   // `option:version` handler rather than Commander's `.version()`, which
   // writes everything to stdout and exits.
-  const vparts = versionLineParts({ tool: 'opena2a', version: VERSION, telemetry: tele.status() });
+  const vparts = versionLineParts({ tool: 'opena2a', version: VERSION, telemetry: usage.status() });
   program.on('option:version', () => {
     process.stdout.write(vparts.stdout + '\n');
     if (vparts.stderr) process.stderr.write(vparts.stderr + '\n');
@@ -285,13 +293,13 @@ Learn more: https://opena2a.org/docs`;
       // creating its salt: printing the status writes nothing.
       const { peekContributorToken } = await import('./util/contributor-token.js');
       if (program.opts().format === 'json') {
-        console.log(JSON.stringify(telemetryJson(action, tele, peekContributorToken), null, 2));
+        console.log(JSON.stringify(telemetryJson(action, usage, peekContributorToken), null, 2));
         return;
       }
       console.log(runTelemetryCommand(action, {
         tool: BRAND,
-        getStatus: tele.status,
-        setOptOut: tele.setOptOut,
+        getStatus: usage.status,
+        setOptOut: usage.setOptOut,
         getContributorToken: peekContributorToken,
       }));
     });
@@ -306,7 +314,8 @@ Learn more: https://opena2a.org/docs`;
     .option('--ci', 'Migrate without prompting (required when stdin is not a terminal)')
     .option('--report <path>', 'Write interactive HTML report')
     .option('--skip-verify', 'Skip verification re-scan')
-    .option('--skip-liveness', 'Skip drift liveness verification (offline/CI)')
+    .option('--check-liveness', 'Ask the issuer whether a found Google API key or AWS key pair is live. Sends the key, or a request signed with it, to that issuer.')
+    .option('--skip-liveness', 'Accepted for older scripts: the check is off unless --check-liveness is passed')
     .option('--skip-sign', 'Skip config signing phase')
     .option('--skip-git', 'Skip git hygiene fixes (.gitignore, .git/info/exclude)')
     .option('--dir <path>', 'Target directory')
@@ -327,6 +336,7 @@ Learn more: https://opena2a.org/docs`;
         ci: opts.ci ?? globalOpts.ci,
         format: globalOpts.format as 'text' | 'json',
         skipVerify: opts.skipVerify,
+        checkLiveness: opts.checkLiveness,
         skipLiveness: opts.skipLiveness,
         skipSign: opts.skipSign,
         skipGit: opts.skipGit,
@@ -671,10 +681,12 @@ analysis runs and results can be shared with the community.
   // Identity command (native, uses @opena2a/aim-core)
   program
     .command('identity [subcommand] [args...]')
-    .description('Agent identity management (list, init, create, trust, audit, log, policy, check, sign, verify, integrate, detach, sync, connect, disconnect, tag, mcp, activity, suspend, reactivate, revoke)')
+    .description('Agent identity management (list, init, create, trust, check-trust, audit, log, policy, check, sign, verify, integrate, detach, sync, connect, disconnect, tag, mcp, activity, suspend, reactivate, revoke)')
     .allowUnknownOption(true)
     .helpOption(false)
     .option('--name <name>', 'Agent name (for create)')
+    .option('--type <type>', 'Agent type to record (for create), e.g. custom')
+    .option('--min-score <score>', 'Lowest passing trust score, 0 to 1 (for check-trust)')
     .option('--limit <n>', 'Number of audit events to show')
     .option('--dir <path>', 'Target directory')
     .option('--server <url>', 'AIM server URL (e.g. localhost:8080, cloud)')
@@ -703,6 +715,8 @@ analysis runs and results can be shared with the community.
       process.exitCode = await identity({
         subcommand: subcommand ?? '',
         name: opts.name,
+        type: opts.type,
+        minScore: opts.minScore,
         limit: opts.limit ? parseInt(opts.limit, 10) : undefined,
         dir: opts.dir,
         ci: globalOpts.ci,
@@ -902,7 +916,7 @@ Output formats:
     });
 
   // Benchmark command (maps a directory to OASB-1 controls, uses hackmyagent programmatic API)
-  program
+  const benchmarkCommand = program
     .command('benchmark [directory]')
     .description('Map a project directory to OASB-1 controls; evaluates only a subset (e.g. 3 of 39 at L1)')
     .option('--dir <path>', 'Target directory')
@@ -918,6 +932,9 @@ before the subcommand; they are also accepted after it:
 
 Example:
   opena2a --format json benchmark ./my-agent
+
+\`benchmark run\` runs the OASB attack-scenario suite instead (see
+opena2a benchmark run --help). A directory named run is written ./run.
 `)
     .action(async (directory: string | undefined, opts) => {
       const { benchmark: runBenchmark } = await import('./commands/benchmark.js');
@@ -925,6 +942,52 @@ Example:
       process.exitCode = await runBenchmark({
         targetDir: opts.dir ?? directory ?? process.cwd(),
         level: opts.level,
+        ci: globalOpts.ci,
+        format: globalOpts.format,
+        verbose: globalOpts.verbose,
+      });
+      printFooter({ ci: globalOpts.ci, json: globalOpts.format === 'json' });
+    });
+
+  // benchmark run (the OASB attack-scenario suite from @opena2a/oasb, run with vitest).
+  // A subcommand of benchmark, not a name on the program: `run` is not a known
+  // command name, so a phrase that starts with it still reaches the
+  // natural-language matcher.
+  const benchmarkRunCommand = new Command('run').copyInheritedSettings(benchmarkCommand);
+  benchmarkCommand.addCommand(benchmarkRunCommand);
+  benchmarkRunCommand
+    .description('Run the OASB attack-scenario suite (@opena2a/oasb) against ARP and print how many scenarios passed')
+    .option('--suite <path>', 'A checkout of the suite to run instead of the installed @opena2a/oasb')
+    .addHelpText('after', `
+The suite, vitest (its scenarios are vitest files) and arp-guard (the product
+they drive) are not bundled. Install them where opena2a-cli is installed:
+  npm install @opena2a/oasb vitest arp-guard
+
+Exit codes:
+  0  every scenario file ran from setup to teardown and the scorecard was
+     printed (the pass rate does not change the exit status)
+  1  the suite, vitest or arp-guard is not installed, --suite is not a
+     checkout of the suite, a scenario file did not run to the end (it did
+     not load, or one of its setup or teardown hooks failed), or the runner
+     reported an error outside any scenario; when nothing ran no scorecard
+     is printed
+
+Global options benchmark run reads (opena2a --help lists them all):
+  --format <type>  text (default) or json; --json is shorthand for
+                   --format json
+  --verbose        lists every failed scenario, and sends the runner's own
+                   output to stderr
+
+Examples:
+  opena2a benchmark run
+  opena2a benchmark run --format json
+  opena2a benchmark run --suite ./oasb
+`)
+    .action(async (opts) => {
+      const { benchmarkRun } = await import('./commands/benchmark-run.js');
+      const globalOpts = program.opts();
+      process.exitCode = await benchmarkRun({
+        suite: opts.suite,
         ci: globalOpts.ci,
         format: globalOpts.format,
         verbose: globalOpts.verbose,
@@ -1435,7 +1498,8 @@ Valid actions:
   } catch (err) {
     // Fire an error event for the subcommand, then re-throw so commander's
     // own error handling runs.
-    const cmdName = (err as { command?: { name?: () => string } })?.command?.name?.() || 'unknown';
+    const errCommand = (err as { command?: Partial<NamedCommand> })?.command;
+    const cmdName = (typeof errCommand?.name === 'function' ? trackedCommandName(errCommand as NamedCommand) : '') || 'unknown';
     if (!NON_TRACKED_COMMANDS.has(cmdName)) {
       tele.error(cmdName, (err as { code?: string; name?: string })?.code || (err as { name?: string })?.name || 'UNKNOWN');
     }

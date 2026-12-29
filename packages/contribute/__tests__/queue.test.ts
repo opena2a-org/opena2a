@@ -1,15 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { queueEvent, getQueuedEvents, clearQueue, shouldFlush, buildBatch } from '../src/queue.js';
+import { useScratchHome } from './scratch-home.js';
+
+useScratchHome();
 
 describe('contribution queue', () => {
-  beforeEach(() => {
-    clearQueue();
-  });
-
-  afterEach(() => {
-    clearQueue();
-  });
-
   it('queues and retrieves events', () => {
     queueEvent({
       type: 'scan_result',
@@ -69,6 +64,19 @@ describe('contribution queue', () => {
 
   it('returns null batch when queue is empty', () => {
     expect(buildBatch()).toBeNull();
+  });
+
+  it('clears one Registry\'s events, or the whole queue', () => {
+    const event = { type: 'scan_ping', tool: 'test', toolVersion: '1.0', timestamp: new Date().toISOString() } as const;
+    queueEvent(event, 'https://registry-a.example');
+    queueEvent(event, 'https://registry-b.example');
+
+    clearQueue('https://registry-a.example');
+    expect(getQueuedEvents('https://registry-a.example')).toHaveLength(0);
+    expect(getQueuedEvents()).toHaveLength(1);
+
+    clearQueue();
+    expect(getQueuedEvents()).toHaveLength(0);
   });
 
   it('caps queue at max size', () => {

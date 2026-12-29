@@ -1,9 +1,15 @@
 // Shield LLM Backend Abstraction
 //
-// Two backends:
-//   1. Claude Code CLI (primary, zero-config): detects `claude` binary and
-//      uses `claude --print` for completions. No API key required.
-//   2. Anthropic API (secondary): uses ANTHROPIC_API_KEY for direct API calls.
+// Stored consent comes first. detectBackend reads the stored choice
+// (isLlmEnabled of @opena2a/shared, off by default) once, before it looks for
+// any backend. When the choice is off, or cannot be read (the shared package
+// does not load, the function is missing, it throws), the answer is 'none':
+// callLlm then starts no program and makes no request.
+//
+// Two backends, looked for in this order once the stored choice is on:
+//   1. Claude Code CLI (first, no API key required): detects `claude` binary
+//      and uses `claude --print` for completions.
+//   2. Anthropic API (second): uses ANTHROPIC_API_KEY for direct API calls.
 //
 // Nesting prevention: if $CLAUDECODE is set, we're already inside a Claude
 // Code session and spawning `claude --print` would nest. Fall back to API.
@@ -49,14 +55,41 @@ export function isClaudeCodeAvailable(): boolean {
 }
 
 /**
+ * Read the stored consent for model-assisted analysis.
+ *
+ * True only when isLlmEnabled of @opena2a/shared answers true. False when the
+ * stored choice is off and when it cannot be read: the shared package does
+ * not load, it has no isLlmEnabled, or isLlmEnabled throws.
+ */
+async function isConsentStored(): Promise<boolean> {
+  try {
+    const shared = await import('@opena2a/shared');
+    const mod = 'default' in shared ? (shared as Record<string, unknown>).default : shared;
+    const config = mod as { isLlmEnabled?: () => unknown } | null | undefined;
+    if (typeof config?.isLlmEnabled !== 'function') return false;
+    return config.isLlmEnabled() === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Detect which LLM backend is available.
  *
- * Priority:
- *   1. Claude Code CLI (zero-config, no API key needed)
- *   2. Anthropic API (requires ANTHROPIC_API_KEY + consent)
+ * The stored consent is read first, once. Off or unreadable: 'none', and no
+ * backend is looked for.
+ *
+ * With consent on, priority:
+ *   1. Claude Code CLI (no API key needed)
+ *   2. Anthropic API (requires ANTHROPIC_API_KEY)
  *   3. None
  */
 export async function detectBackend(): Promise<{ backend: LlmBackend; apiKey?: string }> {
+  // Consent first: nothing is looked for without it.
+  if (!(await isConsentStored())) {
+    return { backend: 'none' };
+  }
+
   // 1. Try Claude Code CLI
   if (isClaudeCodeAvailable()) {
     return { backend: 'claude-code' };
@@ -65,16 +98,6 @@ export async function detectBackend(): Promise<{ backend: LlmBackend; apiKey?: s
   // 2. Try Anthropic API
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (apiKey) {
-    // Check consent via @opena2a/shared
-    try {
-      const shared = await import('@opena2a/shared');
-      const mod = 'default' in shared ? (shared as Record<string, unknown>).default : shared;
-      if (!(mod as { isLlmEnabled: () => boolean }).isLlmEnabled()) {
-        return { backend: 'none' };
-      }
-    } catch {
-      // shared not available -- allow (backward compat)
-    }
     return { backend: 'api', apiKey };
   }
 

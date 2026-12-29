@@ -1,0 +1,10 @@
+{
+  "name": "egress-fixture-project",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fixture project for the egress tests. EGRESS_MARKER_PLACEHOLDER",
+  "main": "src/app.js",
+  "dependencies": {
+    "@modelcontextprotocol/server-filesystem": "0.0.0"
+  }
+}

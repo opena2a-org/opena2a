@@ -13,11 +13,20 @@
  * scratch directories, so no model CLI installed on the test machine can be
  * found or started. ANTHROPIC_API_KEY is unset, so the API backend is never
  * chosen either. No network.
+ *
+ * The stored consent for model-assisted analysis is on in every cell (the
+ * shared package is replaced by one that answers true), so what is chosen and
+ * started here turns on PATH alone; llm-backend.test.ts holds the cells with
+ * consent off and unreadable.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, sep } from 'node:path';
+
+vi.mock('@opena2a/shared', () => ({
+  isLlmEnabled: () => true,
+}));
 
 let root: string;
 let originalCwd: string;

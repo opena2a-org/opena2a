@@ -1,5 +1,5 @@
 import type { TrustScore, TrustFactors, TrustHints } from './types';
-import { hasAuditLog } from './audit';
+import { hasLoggedActivity } from './audit';
 import { hasPolicy } from './policy';
 
 /** Weight for each trust factor (must sum to 1.0) */
@@ -37,7 +37,9 @@ export function calculateTrust(
   const factors: TrustFactors = {
     identity: hasIdentity ? 1.0 : 0.0,
     capabilities: hasPolicy(dataDir) ? 1.0 : 0.0,
-    auditLog: hasAuditLog(dataDir) ? 1.0 : 0.0,
+    // The identity_created event createIdentity writes does not count here: a new identity
+    // scores what it scored before that event existed, until the agent logs an event of its own.
+    auditLog: hasLoggedActivity(dataDir) ? 1.0 : 0.0,
     secretsManaged: hints?.secretsManaged ? 1.0 : 0.0,
     configSigned: hints?.configSigned ? 1.0 : 0.0,
     skillsVerified: hints?.skillsVerified ? 1.0 : 0.0,

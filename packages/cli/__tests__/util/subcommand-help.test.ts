@@ -184,7 +184,7 @@ describe('subcommand help registries (#132)', () => {
   });
 
   it('IDENTITY_HELP covers every subcommand listed in the parent description', () => {
-    const expected = ['list', 'init', 'create', 'trust', 'audit', 'log', 'policy', 'check', 'sign', 'verify', 'integrate', 'detach', 'sync', 'connect', 'disconnect', 'tag', 'mcp', 'activity', 'suspend', 'reactivate'];
+    const expected = ['list', 'init', 'create', 'trust', 'check-trust', 'audit', 'log', 'policy', 'check', 'sign', 'verify', 'integrate', 'detach', 'sync', 'connect', 'disconnect', 'tag', 'mcp', 'activity', 'suspend', 'reactivate'];
     for (const sub of expected) {
       expect(IDENTITY_HELP[sub], `missing IDENTITY_HELP entry for ${sub}`).toBeDefined();
     }

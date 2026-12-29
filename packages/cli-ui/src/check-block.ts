@@ -58,6 +58,14 @@ export interface CheckBlockInput {
   scanStatus?: string;
   /** Number of shared scans the Registry counts for the package in the last 90 days; absent when they carry fewer than three distinct contributor tokens. The Registry does not verify them. */
   communityScans?: number;
+  /**
+   * ISO timestamp of the reader's own most recent share of this package, as
+   * the caller read it from the history file on the reader's machine. When
+   * the Scans row is shown and this time lies within the 90 days the count
+   * covers, the row adds "includes your scan of <date>". The renderer reads
+   * no file and sends nothing.
+   */
+  yourScanAt?: string;
   /** ISO timestamp of the most recent scan. Rendered via `formatScanAge`. */
   lastScannedAt?: string;
   /**
@@ -151,6 +159,22 @@ function revocationDay(raw: string): string {
   return Number.isNaN(t) ? "an unrecorded date" : new Date(t).toISOString().slice(0, 10);
 }
 
+/** The days of shared scans the Registry's count covers. */
+const SHARED_SCAN_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * The day of the reader's own share, as YYYY-MM-DD in UTC, when it falls
+ * inside the window the shared scan count covers; otherwise null, and the
+ * Scans row says nothing about it. A time that does not parse, lies in the
+ * future or is older than the window is not claimed as part of the count.
+ */
+function yourScanDay(raw: string | undefined, now: number): string | null {
+  if (typeof raw !== "string") return null;
+  const t = Date.parse(raw);
+  if (Number.isNaN(t) || t > now || now - t > SHARED_SCAN_WINDOW_MS) return null;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
 export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
   const {
     name,
@@ -161,6 +185,7 @@ export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
     verdict,
     scanStatus,
     communityScans,
+    yourScanAt,
     lastScannedAt,
     publisher,
     permissions,
@@ -241,9 +266,12 @@ export function renderCheckBlock(input: CheckBlockInput): RenderedCheck {
 
   // Community scans — shown when > 0.
   if (typeof communityScans === "number" && communityScans > 0) {
+    const yourDay = yourScanDay(yourScanAt, Date.now());
     lines.push({
       label: "Scans",
-      value: `${communityScans} shared scan${communityScans === 1 ? "" : "s"} (unverified)`,
+      value:
+        `${communityScans} shared scan${communityScans === 1 ? "" : "s"} (unverified)` +
+        (yourDay ? `, includes your scan of ${yourDay}` : ""),
       tone: "default",
     });
   }

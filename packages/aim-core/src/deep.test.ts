@@ -543,8 +543,9 @@ describe('AIMCore (deep integration)', () => {
       target: 'agent',
       result: 'allowed',
     });
+    // The identity's own identity_created event comes first, then the one logged above.
     const events = core.readAuditLog();
-    expect(events.length).toBe(1);
+    expect(events.map((e) => e.action)).toEqual(['identity_created', 'full-test']);
 
     // 4. Policy
     core.savePolicy({
@@ -603,7 +604,6 @@ describe('AIMCore (deep integration)', () => {
     // Create new core on same dir
     const core2 = new AIMCore({ agentName: 'deep-test', dataDir: tmpDir });
     const events = core2.readAuditLog();
-    expect(events.length).toBe(1);
-    expect(events[0].plugin).toBe('p');
+    expect(events.map((e) => e.plugin)).toEqual(['aim-core', 'p']);
   });
 });

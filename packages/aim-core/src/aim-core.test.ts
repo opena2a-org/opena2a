@@ -30,6 +30,22 @@ describe('AIMCore', () => {
     expect(first.agentId).toBe(second.agentId);
   });
 
+  it('stores the agentType option with the identity it creates, and setAgentType changes it', () => {
+    const typed = new AIMCore({ agentName: 'test-bot', dataDir: tmpDir, agentType: 'mcp-server' });
+    const created = typed.getIdentity();
+    expect(created.agentType).toBe('mcp-server');
+
+    // Another instance reads the stored type; its own option does not replace it
+    const other = new AIMCore({ agentName: 'test-bot', dataDir: tmpDir, agentType: 'custom' });
+    expect(other.getIdentity()).toEqual(created);
+
+    expect(other.setAgentType('custom')).toEqual({ ...created, agentType: 'custom' });
+    expect(typed.getIdentity().agentType).toBe('custom');
+    // The key is unchanged: a signature still verifies against the first public key
+    const message = Buffer.from('hello');
+    expect(typed.verify(message, typed.sign(message), created.publicKey)).toBe(true);
+  });
+
   it('logs and reads audit events', () => {
     aim.logEvent({
       plugin: 'credvault',

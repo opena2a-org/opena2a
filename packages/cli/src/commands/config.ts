@@ -10,7 +10,7 @@
  * (#343); before it was accepted, it answered "Unknown config action: set".
  */
 
-import { loadUserConfig, setContributeEnabled, setLlmEnabled } from '@opena2a/shared';
+import { loadUserConfig, setContributeEnabled, setLlmEnabled, getSharingSummary } from '@opena2a/shared';
 
 type Toggle = 'contribute' | 'llm';
 
@@ -47,6 +47,36 @@ export interface ConfigOptions {
   disable?: boolean;
 }
 
+/** The day of an ISO time, as YYYY-MM-DD in UTC, or null when it is not a time. */
+function dayOf(timestamp: string | null): string | null {
+  if (timestamp === null) return null;
+  const t = Date.parse(timestamp);
+  return Number.isNaN(t) ? null : new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * Two lines about sharing, both counted in the history file on this machine
+ * (`~/.opena2a/history.json`) and neither read from the Registry: the scans
+ * the Registry accepted from this machine, and how many of the Registry
+ * lookups made from this machine were answered with at least one shared
+ * scan. An installed shared package that keeps no such record prints neither.
+ */
+function printSharingSummary(): void {
+  if (typeof getSharingSummary !== 'function') return;
+  let summary: ReturnType<typeof getSharingSummary>;
+  try {
+    summary = getSharingSummary();
+  } catch {
+    return;
+  }
+  const day = dayOf(summary.lastSharedAt);
+  const scans = `${summary.sharedCount} scan${summary.sharedCount === 1 ? '' : 's'}`;
+  process.stdout.write(`Shared from this machine: ${scans}${day ? `, last on ${day}` : ''}\n`);
+  process.stdout.write(
+    `Lookups answered with shared scans: ${summary.lookupsWithSharedScans} of ${summary.lookupsAnswered}\n`,
+  );
+}
+
 function applyToggle(key: Toggle, value: string | undefined): number {
   const labels = TOGGLES[key];
 
@@ -56,6 +86,7 @@ function applyToggle(key: Toggle, value: string | undefined): number {
     if (config[key].consentedAt) {
       process.stdout.write(`Consented: ${config[key].consentedAt}\n`);
     }
+    if (key === 'contribute') printSharingSummary();
     return 0;
   }
 

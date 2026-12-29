@@ -1148,6 +1148,46 @@ describe('mcp-audit', () => {
       );
     });
 
+    it('says why a lookup failed, once, with the cause and the wait the registry asked for', async () => {
+      const refused = 'Registry network error while connecting to api.oa2a.org: the connection was refused (ECONNREFUSED); check that the registry is running at that address and that the port in baseUrl is right';
+      registryStub.checkTrust.mockImplementation(async (name: string) => {
+        if (name === '@modelcontextprotocol/server-filesystem') {
+          throw new RegistryApiError('Registry API returned 429', 'rate_limited', 429, '', { retryAfterSeconds: 30 });
+        }
+        throw new RegistryApiError(refused, 'network', undefined, undefined, { cause: new TypeError('fetch failed') });
+      });
+
+      const { output } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+      );
+
+      expect(rowFor(output, 'network-fetch')).toContain('lookup failed');
+      expect(output).toContain(`  Lookup failed:     ${refused} (3 lookups)`);
+      expect(output.split(refused)).toHaveLength(2); // printed once, not on every row
+      expect(output).toContain('  Lookup failed:     Registry API returned 429. Retry after 30 seconds. (1 lookup)');
+
+      const { output: jsonOutput } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'json' }),
+      );
+      const byName = Object.fromEntries(JSON.parse(jsonOutput).servers.map((s: any) => [s.name, s]));
+      expect(byName['network-fetch']).toMatchObject({ trustLookup: 'failed', trustLookupError: refused });
+      expect(byName['filesystem-root']).toMatchObject({
+        trustLookup: 'failed',
+        trustLookupError: 'Registry API returned 429. Retry after 30 seconds.',
+      });
+      expect(byName['external-analytics']).toMatchObject({ trustLookup: 'noPackage', trustLookupError: null });
+    });
+
+    it('prints no reason line when no lookup failed', async () => {
+      registryStub.checkTrust.mockImplementation(async (name: string) => {
+        throw new PackageNotFoundError(name);
+      });
+      const { output } = await captureStdout(() =>
+        mcpCommand({ subcommand: 'audit', targetDir: tempDir, format: 'text' }),
+      );
+      expect(output).not.toContain('Lookup failed:');
+    });
+
     it('reads an answer without a record as not in registry', async () => {
       const server = { name: 'pg', transport: 'stdio' as const, command: 'npx', args: ['-y', 'pkg'], pinnedVersion: false, sourceFile: 'mcp.json', sourceLabel: 'project-local' };
       const answer = (data: object) => () => Promise.resolve({ checkTrust: async () => data as any });
@@ -1246,6 +1286,56 @@ describe('mcp-audit', () => {
         trustLookup: 'scored',
       });
       expect(registryStub.checkTrust).not.toHaveBeenCalledWith('filesystem-root', expect.anything());
+    });
+
+    it('mcp verify says why the lookup failed, in text and in JSON', async () => {
+      answerLikeTheRegistry();
+      await captureStdout(() =>
+        mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+      );
+      registryStub.checkTrust.mockImplementation(async () => {
+        throw new RegistryApiError('Registry API returned 503', 'server_error', 503, '', { retryAfterSeconds: 5 });
+      });
+      const verify = (format: 'text' | 'json') => captureStdout(() =>
+        mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, format }),
+      );
+
+      const text = await verify('text');
+      expect(text.output).toContain('lookup failed');
+      expect(text.output).toContain('Registry API returned 503. Retry after 5 seconds.');
+
+      const jsonRun = await verify('json');
+      expect(JSON.parse(jsonRun.output)).toMatchObject({
+        trustLookup: 'failed',
+        trustLookupError: 'Registry API returned 503. Retry after 5 seconds.',
+      });
+    });
+
+    it('mcp verify --ci sends no lookup and says so; without --ci it sends one', async () => {
+      answerLikeTheRegistry();
+      await captureStdout(() =>
+        mcpCommand({ subcommand: 'sign', server: 'filesystem-root', targetDir: tempDir, format: 'json' }),
+      );
+      const verify = (ci: boolean, format: 'text' | 'json') => captureStdout(() =>
+        mcpCommand({ subcommand: 'verify', server: 'filesystem-root', targetDir: tempDir, ci, format }),
+      );
+
+      const text = await verify(true, 'text');
+      const json = await verify(true, 'json');
+      expect(registryStub.checkTrust).not.toHaveBeenCalled();
+      expect(text.exitCode).toBe(0);
+      expect(text.output).toMatch(/Trust score: .*not looked up \(--ci\)/);
+      expect(JSON.parse(json.output)).toMatchObject({
+        status: 'verified',
+        trustScore: null,
+        registryName: '@modelcontextprotocol/server-filesystem',
+        trustLookup: 'skipped',
+      });
+
+      const control = await verify(false, 'text');
+      expect(control.exitCode).toBe(0);
+      expect(control.output).not.toContain('not looked up');
+      expect(registryStub.checkTrust.mock.calls).toEqual([['@modelcontextprotocol/server-filesystem', 'mcp_server']]);
     });
   });
 

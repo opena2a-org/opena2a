@@ -1,10 +1,11 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { ContributionEvent, ContributionBatch } from './types.js';
 import { getContributorToken } from './contributor.js';
+import { opena2aHome } from './home.js';
+import { SEND_ORIGIN, detectOrigin } from './origin.js';
 
-const QUEUE_PATH = join(homedir(), '.opena2a', 'contribute-queue.json');
+const QUEUE_FILE = 'contribute-queue.json';
 const FLUSH_THRESHOLD = 10;
 const MAX_QUEUE_SIZE = 100;
 
@@ -106,16 +107,22 @@ export function shouldFlush(registryUrl?: string): boolean {
 /**
  * Build a batch of the events queued for `registryUrl` (the default Registry
  * when omitted); `null` when none are queued for it.
+ *
+ * While `SEND_ORIGIN` is on, the batch also says where it was built
+ * (`origin`: `user`, `ci`, `test` or `own`). The same events are batched
+ * whatever the origin is.
  */
 export function buildBatch(registryUrl?: string): ContributionBatch | null {
   const events = getQueuedEvents(normalizeRegistryUrl(registryUrl));
   if (events.length === 0) return null;
 
-  return {
+  const batch: ContributionBatch = {
     contributorToken: getContributorToken(),
     events,
     submittedAt: new Date().toISOString(),
   };
+  if (SEND_ORIGIN) batch.origin = detectOrigin();
+  return batch;
 }
 
 /**
@@ -124,9 +131,10 @@ export function buildBatch(registryUrl?: string): ContributionBatch | null {
  * dropped rather than sent to whichever Registry flushes next.
  */
 function loadQueue(): QueueFile {
-  if (!existsSync(QUEUE_PATH)) return { events: [] };
+  const path = join(opena2aHome(), QUEUE_FILE);
+  if (!existsSync(path)) return { events: [] };
   try {
-    const parsed = JSON.parse(readFileSync(QUEUE_PATH, 'utf-8')) as { events?: unknown };
+    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as { events?: unknown };
     const events = Array.isArray(parsed.events) ? parsed.events : [];
     return {
       events: events.filter(
@@ -141,7 +149,7 @@ function loadQueue(): QueueFile {
 }
 
 function saveQueue(queue: QueueFile): void {
-  const dir = join(homedir(), '.opena2a');
+  const dir = opena2aHome();
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(QUEUE_PATH, JSON.stringify(queue), { mode: 0o600 });
+  writeFileSync(join(dir, QUEUE_FILE), JSON.stringify(queue), { mode: 0o600 });
 }

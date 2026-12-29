@@ -14,7 +14,7 @@ import { getUserConfigDir } from '@opena2a/shared';
 import { bold, dim, green, yellow, red, cyan, orange } from '../util/colors.js';
 import { printable } from '../util/printable.js';
 import { calculateGovernanceScore } from '../util/governance-scoring.js';
-import type { RegistryEnrichment } from '../util/registry-enrichment.js';
+import type { RegistryEnrichment, RegistryLookupsSetAside } from '../util/registry-enrichment.js';
 import { registryPackageFor, hasNpmPackageNameForm } from '../util/mcp-registry-name.js';
 import { findMcpIdentityFile, listMcpIdentityNames } from '../util/mcp-identity-store.js';
 
@@ -113,6 +113,12 @@ export interface DetectResult {
   aiConfigs: AiConfigFile[];
   identity: IdentitySummary;
   findings: Finding[];
+  /**
+   * Set by --registry when a registry request gave no answer: the reason, the
+   * packages that request asked about, and how many they are. Those packages
+   * have no registryData. Absent when every request was answered.
+   */
+  registryLookupsSetAside?: { reason: string; count: number; packages: string[] }[];
 }
 
 export interface Finding {
@@ -1011,6 +1017,16 @@ function formatText(result: DetectResult, verbose: boolean, targetDir: string): 
       }
     }
   }
+  // --registry: a request that gave no answer leaves its packages without
+  // trust data. Say which, how many and why, so that a missing score is not
+  // read as "the registry holds nothing".
+  for (const setAside of result.registryLookupsSetAside ?? []) {
+    const names = setAside.packages.map((name) => printable(name)).join(', ');
+    lines.push(yellow(
+      `  Registry lookup failed for ${setAside.count} ${setAside.count === 1 ? 'package' : 'packages'} (${names}): ${setAside.reason}`,
+    ));
+    lines.push(dim(`    No registry trust data is shown for ${setAside.count === 1 ? 'it' : 'them'}.`));
+  }
   lines.push('');
 
   // AI Config Files -- only show if there are noteworthy ones
@@ -1444,6 +1460,7 @@ export async function detect(options: DetectOptions): Promise<number> {
 
   // Registry enrichment (opt-in via --registry)
   let registryEnrichments: Map<string, RegistryEnrichment> | undefined;
+  const registrySetAside: RegistryLookupsSetAside[] = [];
   if (options.registry && mcpServers.length > 0) {
     try {
       const { enrichFromRegistry, enrichmentKey, mcpServerAsset } = await import('../util/registry-enrichment.js');
@@ -1456,7 +1473,7 @@ export async function detect(options: DetectOptions): Promise<number> {
       // Look a server up under the package it runs; its config key names
       // nothing in the registry, so a server that runs no package is not sent.
       const assets = mcpServers.flatMap((s) => (s.registryName ? [mcpServerAsset(s.registryName, s.registryEcosystem)] : []));
-      registryEnrichments = await enrichFromRegistry(assets, registryUrl);
+      registryEnrichments = await enrichFromRegistry(assets, registryUrl, registrySetAside);
 
       // Attach registry data to each MCP server
       for (const server of mcpServers) {
@@ -1480,8 +1497,15 @@ export async function detect(options: DetectOptions): Promise<number> {
         const enriched = mcpServers.filter((s) => s.registryData).length;
         process.stderr.write(dim(`Registry: enriched ${enriched}/${mcpServers.length} MCP servers\n`));
       }
-    } catch {
-      // Registry enrichment is non-critical -- never block the scan
+    } catch (err) {
+      // Registry enrichment is non-critical -- never block the scan. No
+      // request was sent, so every package that would have been asked about
+      // is set aside, with the reason.
+      const { describeRegistryFailure } = await import('../util/registry-failure.js');
+      registrySetAside.push({
+        reason: describeRegistryFailure(err) ?? 'the registry lookup failed',
+        packages: mcpServers.flatMap((s) => (s.registryName ? [s.registryName] : [])),
+      });
       if (options.verbose) {
         process.stderr.write(dim('Registry: enrichment skipped (unavailable or timed out)\n'));
       }
@@ -1561,6 +1585,14 @@ export async function detect(options: DetectOptions): Promise<number> {
     identity,
     findings: [],
   };
+  const lookupsSetAside = registrySetAside.filter((s) => s.packages.length > 0);
+  if (lookupsSetAside.length > 0) {
+    result.registryLookupsSetAside = lookupsSetAside.map((s) => ({
+      reason: s.reason,
+      count: s.packages.length,
+      packages: s.packages,
+    }));
+  }
 
   result.findings = generateFindings(result);
 

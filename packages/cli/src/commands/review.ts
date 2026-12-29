@@ -34,12 +34,13 @@ interface LocalVerdictFinding {
   checkId?: string;
   file?: string;
   line?: number;
+  remediation?: string;
 }
 import { detectProject, formatProjectType, GENERIC_PROJECT_LABEL } from '../util/detect.js';
 import { CREDENTIAL_PATTERNS, scanCredentialsWithCoverage, type CredentialMatch, type CredentialScanResult } from '../util/credential-patterns.js';
 import { maskValue } from '../util/mask-value.js';
 import { redactUrlPasswords } from '../util/redact-url-password.js';
-import { fixedVersions, readAdvisories, ADVISORY_LIMIT, ADVISORY_WINDOW_DAYS } from '../util/advisories.js';
+import { readAdvisories, ADVISORY_LIMIT, ADVISORY_WINDOW_DAYS, type AffectedDependency } from '../util/advisories.js';
 import { getRegistryUrl } from '../util/report-submission.js';
 import { printable } from '../util/printable.js';
 import { getShieldStatus } from '../shield/status.js';
@@ -112,6 +113,21 @@ const CATEGORY_CHECK_ID: Record<FindingCategory, string> = {
 };
 
 /**
+ * What remediates a matched advisory, as the sentence the Verdict closes
+ * with: the install command the finding carries, or its upgrade advice when
+ * the advisory names no single fixed version. Both hold Registry text.
+ */
+function advisoryRemediation(f: Pick<ReportFinding, 'fix' | 'advice'>): string | null {
+  // The command is quoted in backticks, so one that holds a backtick is not
+  // quoted at all: the advice, or no command, stands in for it.
+  const command = f.fix ? printable(f.fix.command).trim() : '';
+  if (command && !command.includes('`')) return `Run \`${command}\` to upgrade.`;
+  const advice = f.advice ? printable(f.advice).trim() : '';
+  if (advice) return advice;
+  return 'Upgrade the package to a version the advisory does not affect.';
+}
+
+/**
  * The terminal Observations block's findings: the Categories line and the
  * Verdict read the list the report's Summary renders (`reportFindings`), so
  * the terminal and the report count the same findings. Titles carry file
@@ -135,7 +151,15 @@ export function observationFindings(reportFindings: ReadonlyArray<ReportFinding>
       passed: false,
       severity,
     });
-    verdictFindings.push({ severity, name, checkId: printable(f.foundBy[0]?.checkId ?? '') });
+    // An advisory is fixed by an upgrade, which `secure --fix` does not
+    // perform: the Verdict closes with the finding's own fix when it leads.
+    const remediation = advisory ? advisoryRemediation(f) : null;
+    verdictFindings.push({
+      severity,
+      name,
+      checkId: printable(f.foundBy[0]?.checkId ?? ''),
+      ...(remediation ? { remediation } : {}),
+    });
   }
   return { categorizable, verdictFindings };
 }
@@ -225,14 +249,17 @@ export interface InitPhaseData {
   advisoriesChecked: boolean;
   advisoryCount: number;
   matchedPackages: string[];
-  /** Published advisories that match this project's packages. `fixed` holds
-   *  the fixed versions each advisory names, per matched package and
-   *  ecosystem; empty when it names none. */
+  /** Published advisories that match this project's packages. `matched`
+   *  holds every dependency of the project the advisory affects, with the
+   *  version declared and installed; `fixed` the fixed versions the advisory
+   *  names for each of them, by package and ecosystem, empty when it names
+   *  none. */
   advisories: {
     id: string;
     summary: string;
     severity: string | null;
     packages: string[];
+    matched: AffectedDependency[];
     fixed: { package: string; ecosystem: string; versions: string[] }[];
   }[];
   /** What the advisory request covered, and why no list was read when none
@@ -1030,18 +1057,15 @@ async function runInitPhase(
     advisoriesChecked: advisoryCheck.checked,
     advisoryCount: advisoryCheck.advisories.length,
     matchedPackages: advisoryCheck.matchedPackages,
-    advisories: advisoryCheck.advisories.map(a => {
+    advisories: advisoryCheck.advisories.map((a, i) => {
       const packages = [...new Set((a.affected ?? []).map(x => x.package?.name).filter((n): n is string => !!n))];
+      const matched = advisoryCheck.affectedDependencies[i] ?? [];
       return {
         id: a.id, summary: a.summary, severity: a.severity?.[0]?.score ?? null,
         packages,
-        fixed: packages
-          .filter(p => advisoryCheck.matchedPackages.includes(p))
-          .map(p => ({
-            package: p,
-            ecosystem: (a.affected ?? []).find(x => x.package?.name === p)?.package?.ecosystem ?? '',
-            versions: fixedVersions(a, p),
-          }))
+        matched,
+        fixed: matched
+          .map(d => ({ package: d.package, ecosystem: d.ecosystem, versions: d.fixed }))
           .filter(f => f.versions.length > 0),
       };
     }),

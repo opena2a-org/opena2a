@@ -41,7 +41,7 @@ This repo is a TypeScript turborepo. Clone and build it to inspect the source, c
 ```bash
 git clone https://github.com/opena2a-org/opena2a.git
 cd opena2a
-git verify-tag $(git describe --tags --abbrev=0)   # verify the latest release tag
+git verify-tag cli-v0.10.13                        # verify a CLI release tag; `git tag --list 'cli-v*'` lists them
 npm install
 npm run build                                      # builds all workspaces via turbo
 ./packages/cli/dist/index.js --help                # run the freshly-built binary

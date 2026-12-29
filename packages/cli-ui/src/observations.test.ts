@@ -137,6 +137,60 @@ describe('buildVerdict', () => {
     expect(v.message).toContain('secure --fix');
   });
 
+  it('needs-fix verdict closes with the lead finding\'s own remediation instead of `secure --fix`', () => {
+    const v = buildVerdict(
+      { critical: 0, high: 0, medium: 1, low: 1 },
+      { kind: 'library' },
+      [
+        { severity: 'low', name: 'Missing .gitignore' },
+        {
+          severity: 'medium',
+          name: 'vulnerable-package: Advisory in vulnerable-package',
+          remediation: 'Run `npm install vulnerable-package@1.3.0` to upgrade.',
+        },
+      ],
+    );
+    expect(v.status).toBe('needs-fix');
+    expect(v.message).toBe(
+      'Usable with caveats. vulnerable-package: Advisory in vulnerable-package + 1 more. '
+      + 'Run `npm install vulnerable-package@1.3.0` to upgrade.',
+    );
+    expect(v.message).not.toContain('secure --fix');
+  });
+
+  it('a remediation on a finding that does not lead the verdict leaves the `secure --fix` guidance', () => {
+    const v = buildVerdict(
+      { critical: 0, high: 0, medium: 1, low: 1 },
+      { kind: 'library' },
+      [
+        { severity: 'medium', name: 'Weak rate limit', file: 'api.ts' },
+        { severity: 'low', name: 'pkg: advisory', remediation: 'Run `npm install pkg@2.0.0` to upgrade.' },
+      ],
+    );
+    expect(v.message).toContain('Weak rate limit in api.ts');
+    expect(v.message).toContain('secure --fix');
+    expect(v.message).not.toContain('npm install');
+  });
+
+  it('a blank remediation on the lead finding leaves the `secure --fix` guidance', () => {
+    const v = buildVerdict(
+      { critical: 0, high: 0, medium: 0, low: 1 },
+      { kind: 'library' },
+      [{ severity: 'low', name: 'pkg: advisory', remediation: '   ' }],
+    );
+    expect(v.message).toContain('secure --fix');
+  });
+
+  it('remote needs-fix verdict keeps the review guidance over a finding\'s remediation', () => {
+    const v = buildVerdict(
+      { critical: 0, high: 0, medium: 1, low: 0 },
+      { kind: 'library', remote: true },
+      [{ severity: 'medium', name: 'pkg: advisory', remediation: 'Run `npm install pkg@2.0.0` to upgrade.' }],
+    );
+    expect(v.message).toMatch(/review .* before depending on it/i);
+    expect(v.message).not.toContain('npm install');
+  });
+
   it('safe verdict on zero findings', () => {
     const v = buildVerdict({ critical: 0, high: 0, medium: 0, low: 0 }, { kind: 'library' });
     expect(v.status).toBe('safe');

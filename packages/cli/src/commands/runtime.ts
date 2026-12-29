@@ -41,7 +41,9 @@ function isRecord(v: unknown): v is Record<string, unknown> & EnabledBlock {
 }
 
 /**
- * The arp.yaml `init` writes. Emitted in the exact shape the engine consumes:
+ * The arp.yaml `init` wrote before the template had an `intelligence` block,
+ * and still the first part of the one it writes now. Emitted in the exact
+ * shape the engine consumes:
  * every interceptor and aiLayer entry is an object with an `enabled` field,
  * and the aiLayer keys are `prompt`, `mcp`, `a2a`. A bare boolean or a
  * `mcp-protocol` key parses fine and then silently builds no interceptor.
@@ -52,7 +54,7 @@ function isRecord(v: unknown): v is Record<string, unknown> & EnabledBlock {
  * reach the CLI process, so init ships them off with a pointer to the library
  * path rather than writing a detector that cannot see the agent.
  */
-function buildInitConfig(agentName: string, hasMcp: boolean): string {
+function buildEarlierInitConfig(agentName: string, hasMcp: boolean): string {
   return [
     `agentName: ${agentName}`,
     '',
@@ -79,11 +81,54 @@ function buildInitConfig(agentName: string, hasMcp: boolean): string {
   ].join('\n');
 }
 
-/** True when `content` is an arp.yaml `init` wrote and nobody has edited. */
+/**
+ * The arp.yaml `init` writes. It ends with a cap of 0 model calls an hour:
+ * the engine's own default is the model layer on, sending to whichever model
+ * vendor has a key in the environment.
+ */
+function buildInitConfig(agentName: string, hasMcp: boolean): string {
+  return buildEarlierInitConfig(agentName, hasMcp) + [
+    '',
+    '# Model-assisted analysis (L2). No adapter is named, so it is allowed no call.',
+    '# To use it, name intelligence.adapter and raise maxCallsPerHour.',
+    'intelligence:',
+    '  maxCallsPerHour: 0',
+    '',
+  ].join('\n');
+}
+
+/**
+ * True when `content` is an arp.yaml `init` wrote, with this template or the
+ * earlier one, and nobody has edited.
+ */
 export function isGeneratedInitConfig(content: string): boolean {
   const name = /^agentName: (.*)\n/.exec(content)?.[1];
   if (name === undefined) return false;
-  return content === buildInitConfig(name, false) || content === buildInitConfig(name, true);
+  return [buildInitConfig, buildEarlierInitConfig].some(
+    (build) => content === build(name, false) || content === build(name, true),
+  );
+}
+
+/**
+ * What `runtime start` builds the engine from: the config file as the ARP
+ * module loads it, with the model layer (L2) allowed no call unless the file
+ * names an adapter. `agent-proxy` counts as naming none: it is the engine's
+ * default, and it picks the destination from the model keys in the
+ * environment. `capped` says whether the cap was set here.
+ */
+export function runtimeEngineConfig(
+  arpModule: { loadConfig?: unknown },
+  configPath: string,
+): { config: Record<string, unknown>; capped: boolean } {
+  if (typeof arpModule.loadConfig !== 'function') {
+    throw new Error('ARP module does not export loadConfig.');
+  }
+  const config = arpModule.loadConfig(configPath) as Record<string, unknown>;
+  const intelligence = isRecord(config.intelligence) ? config.intelligence : {};
+  if (intelligence.adapter && intelligence.adapter !== 'agent-proxy') {
+    return { config, capped: false };
+  }
+  return { config: { ...config, intelligence: { ...intelligence, maxCallsPerHour: 0 } }, capped: true };
 }
 
 // --- Types ---
@@ -176,14 +221,19 @@ async function runtimeStart(targetDir: string, options: RuntimeOptions): Promise
   try {
     const mod = 'default' in arp ? arp.default : arp;
 
-    // AgentRuntimeProtection is a class — instantiate it with the config path
+    // AgentRuntimeProtection is a class — instantiate it with the loaded config
     const ARPClass = mod.AgentRuntimeProtection ?? arp.AgentRuntimeProtection;
     if (!ARPClass) {
       process.stderr.write(red('ARP module does not export AgentRuntimeProtection class.\n'));
       return 1;
     }
 
-    const instance = new ARPClass(configPath);
+    const { config, capped } = runtimeEngineConfig(mod, configPath);
+    if (capped && !isJson) {
+      process.stdout.write(`Model-assisted analysis (L2): no call allowed, no adapter is named in ${configPath}.\n`);
+    }
+
+    const instance = new ARPClass(config);
     await instance.start();
 
     // The witness that this monitor is running, kept beside the events it

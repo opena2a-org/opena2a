@@ -24,6 +24,12 @@ import { describeProxyRoute } from '../util/env-proxy.js';
 import { displayAimCoreDir } from '../util/aim-core-dir.js';
 import { printable } from '../util/printable.js';
 import { parsePolicyFile, policyFileFormat, PolicyFileError, type Policy } from '../identity/policy-file.js';
+import {
+  AGENT_TYPES,
+  isAgentType,
+  readStoredIdentity,
+  type AgentType,
+} from '../identity/agent-type.js';
 
 /**
  * Commands and flags this file prints for the reader to run next. Every
@@ -46,6 +52,10 @@ export const IDENTITY_NEXT_STEPS = {
 interface IdentityOptions {
   subcommand: string;
   name?: string;
+  /** Agent type to record (create): one of AGENT_TYPES. */
+  type?: string;
+  /** Lowest passing trust score, 0 to 1, as typed (check-trust). */
+  minScore?: string;
   limit?: number;
   dir?: string;
   ci?: boolean;
@@ -89,6 +99,7 @@ const USAGE = [
   '',
   'Trust & Audit',
   '  trust                          Show trust score with factor breakdown',
+  '  check-trust --min-score <n>    Exit 1 when the trust score is below <n>',
   '  audit [--limit <n>]            Show recent audit events',
   '  log --action <action>          Log an audit event manually',
   '',
@@ -137,6 +148,7 @@ const USAGE = [
   'With OPENA2A_INTERNAL_API_KEY set, each request a command above sends to the',
   'AIM server it acts on carries that key in the X-API-Key header, beside the',
   'login. The request that renews an expired login does not carry it.',
+  'create and connect register the agent with the --api-key key when you type one.',
   '',
 ].join('\n');
 
@@ -197,6 +209,8 @@ async function runIdentity(options: IdentityOptions): Promise<number> {
       return handleCreate(options);
     case 'trust':
       return handleTrust(options);
+    case 'check-trust':
+      return handleCheckTrust(options);
     case 'audit':
       return handleAudit(options);
     case 'log':
@@ -384,6 +398,8 @@ async function handleList(options: IdentityOptions): Promise<number> {
     }
 
     const id = aim.getIdentity();
+    // The type identity create --type stored in this identity, if any.
+    const typeLine = id.agentType ? `  Type:        ${printable(id.agentType)}\n` : '';
 
     // If server is configured, fetch enriched data
     const client = getServerClient(options);
@@ -430,7 +446,7 @@ async function handleList(options: IdentityOptions): Promise<number> {
     if (serverAgentList && serverAgentList.agents?.length > 0) {
       if (isJson) {
         process.stdout.write(JSON.stringify({
-          local: { ...id },
+          local: id,
           server: { url: effectiveServerUrl, agents: serverAgentList.agents, total: serverAgentList.total },
         }, null, 2) + '\n');
         return 0;
@@ -440,6 +456,7 @@ async function handleList(options: IdentityOptions): Promise<number> {
       process.stdout.write(gray('-'.repeat(50)) + '\n');
       process.stdout.write(`  Agent ID:    ${cyan(id.agentId)}\n`);
       process.stdout.write(`  Name:        ${id.agentName}\n`);
+      process.stdout.write(typeLine);
       process.stdout.write(`  Public Key:  ${dim(id.publicKey.slice(0, 32) + '...')}\n`);
       process.stdout.write(`  Created:     ${id.createdAt}\n`);
       process.stdout.write(gray('-'.repeat(50)) + '\n\n');
@@ -475,6 +492,7 @@ async function handleList(options: IdentityOptions): Promise<number> {
     process.stdout.write(gray('-'.repeat(50)) + '\n');
     process.stdout.write(`  Agent ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Name:        ${id.agentName}\n`);
+    process.stdout.write(typeLine);
     process.stdout.write(`  Public Key:  ${dim(id.publicKey.slice(0, 32) + '...')}\n`);
     process.stdout.write(`  Created:     ${id.createdAt}\n`);
     process.stdout.write(`  Data Dir:    ${dim(aim.getDataDir())}\n`);
@@ -517,23 +535,47 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     return 1;
   }
 
+  // --type is checked before anything is created or sent.
+  const type = options.type;
+  if (type !== undefined && !isAgentType(type)) {
+    process.stderr.write(`Invalid --type value: ${printable(type)}\n`);
+    process.stderr.write(`Valid values: ${AGENT_TYPES.join(', ')}\n`);
+    return 1;
+  }
+
   const isJson = options.format === 'json';
 
   try {
+    // An identity keeps the type it was given: a second create with another
+    // --type changes nothing, so it is refused, not answered as a success.
+    if (type) {
+      const dataDir = new mod.AIMCore({ agentName: name }).getDataDir();
+      const recorded = readStoredIdentity(dataDir)?.agentType;
+      if (recorded && recorded !== type) {
+        process.stderr.write(`The identity that already exists has the type ${printable(recorded)}; --type ${type} was not applied.\n`);
+        process.stderr.write('  aim-core uses a single identity per data directory.\n');
+        process.stderr.write(`  To start fresh, remove ${displayAimCoreDir()} and re-run.\n`);
+        return 1;
+      }
+    }
+
     // If --server is provided or a login exists, register on the server
     if (options.server || loginServerUrl()) {
-      return handleServerCreate(options, name, isJson);
+      return handleServerCreate(options, name, isJson, type);
     }
 
     // Local-only creation
-    const aim = new mod.AIMCore({ agentName: name });
+    const aim = new mod.AIMCore({ agentName: name, agentType: type });
 
     const dataDir = aim.getDataDir();
     const identityPath = await import('node:path').then(p => p.join(dataDir, 'identity.json'));
     const { existsSync } = await import('node:fs');
     const existing = existsSync(identityPath);
 
-    const id = aim.getIdentity();
+    // A new identity is written with the type; one that exists without a type
+    // gets it now. Without --type, the type it has is shown.
+    let id = aim.getIdentity();
+    if (type && !id.agentType) id = aim.setAgentType(type);
 
     if (isJson) {
       process.stdout.write(JSON.stringify({ ...id, created: !existing }, null, 2) + '\n');
@@ -549,6 +591,7 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     }
     process.stdout.write(`  Agent ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Name:        ${id.agentName}\n`);
+    if (id.agentType) process.stdout.write(`  Type:        ${printable(id.agentType)}\n`);
     process.stdout.write(`  Public Key:  ${dim(id.publicKey.slice(0, 32) + '...')}\n`);
     process.stdout.write(`  Stored in:   ${dim(aim.getDataDir())}\n`);
     return 0;
@@ -561,7 +604,7 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
 /**
  * Register agent on the AIM server and store the result locally.
  */
-async function handleServerCreate(options: IdentityOptions, name: string, isJson: boolean): Promise<number> {
+async function handleServerCreate(options: IdentityOptions, name: string, isJson: boolean, type?: AgentType): Promise<number> {
   // Resolve server URL from flag or the login
   const serverUrl = options.server ? resolveServerUrl(options.server) : loginServerUrl() ?? '';
 
@@ -571,7 +614,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   // Sign in with what is stored for this server, or the key typed with --api-key
-  // or the key in OPENA2A_INTERNAL_API_KEY, which every request carries in X-API-Key
+  // or the key in OPENA2A_INTERNAL_API_KEY, which the client sends in X-API-Key
   const { token, apiKey, envKey } = authFor(serverUrl, options);
   if (!token && !apiKey && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
@@ -590,13 +633,23 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   try {
-    // 2. Register on server (use authenticated endpoint if OAuth, public endpoint if API key).
-    // With the environment key alone, the authenticated endpoint is the one that reads X-API-Key.
+    // 2. Register on server, with the login when there is one. Without a login,
+    // a key typed with --api-key registers the agent, else the environment key,
+    // which the client sends itself, else the key stored for this server.
+    const registerKey = options.apiKey || (envKey ? undefined : apiKey);
+    // The registration carries the --type value; without --type the client
+    // sends its default, custom, as before.
+    const registration = {
+      name,
+      displayName: name,
+      description: `Agent ${name} registered via OpenA2A CLI`,
+      ...(type ? { agentType: type } : {}),
+    };
     let resp: any;
-    if (token || !apiKey) {
-      resp = await client.createAgent({ name, displayName: name, description: `Agent ${name} registered via OpenA2A CLI` });
+    if (token || !registerKey) {
+      resp = await client.createAgent(registration);
     } else {
-      resp = await client.register({ name, displayName: name, description: `Agent ${name} registered via OpenA2A CLI` }, apiKey);
+      resp = await client.register(registration, registerKey);
     }
 
     // Normalize response - server may return different shapes
@@ -605,11 +658,8 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
 
     // 3. Also create local identity via aim-core
     const mod = await loadAimCore();
-    let localId = null;
-    if (mod) {
-      const aim = new mod.AIMCore({ agentName: name });
-      localId = aim.getIdentity();
-    }
+    const aim = mod ? new mod.AIMCore({ agentName: name, agentType: type }) : null;
+    let localId = aim ? aim.getIdentity() : null;
 
     // 4. Store server config locally
     const config: ServerConfig = {
@@ -620,12 +670,24 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
     };
     saveServerConfig(config);
 
+    // 5. A local identity that existed without a type gets it too. The agent is
+    // registered by now, so a type that cannot be written is reported as that.
+    if (type && aim && localId && !localId.agentType) {
+      try {
+        localId = aim.setAgentType(type);
+      } catch (err) {
+        process.stderr.write(`Agent registered on ${serverUrl} as ${agentId}, but its type was not recorded locally: ${err instanceof Error ? err.message : String(err)}\n`);
+        return 1;
+      }
+    }
+
     if (isJson) {
       process.stdout.write(JSON.stringify({
         created: true,
         server: {
           id: agentId,
           name: agentName,
+          ...(type ? { agentType: type } : {}),
           displayName: resp.displayName ?? agentName,
           publicKey: resp.publicKey,
           trustScore: resp.trustScore,
@@ -635,6 +697,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
         local: localId ? {
           agentId: localId.agentId,
           agentName: localId.agentName,
+          ...(localId.agentType ? { agentType: localId.agentType } : {}),
           publicKey: localId.publicKey,
         } : null,
       }, null, 2) + '\n');
@@ -645,6 +708,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
     process.stdout.write(gray('-'.repeat(50)) + '\n');
     process.stdout.write(`  Server ID:    ${cyan(agentId)}\n`);
     process.stdout.write(`  Name:         ${agentName}\n`);
+    if (type) process.stdout.write(`  Type:         ${type}\n`);
     process.stdout.write(`  Display Name: ${resp.displayName ?? agentName}\n`);
     process.stdout.write(`  Public Key:   ${dim((resp.publicKey ?? '').slice(0, 32) + '...')}\n`);
     process.stdout.write(`  Trust Score:  ${resp.trustScore ?? 'pending'}\n`);
@@ -699,27 +763,8 @@ async function handleTrust(options: IdentityOptions): Promise<number> {
       }
     }
 
-    // Auto-sync trust hints if a manifest exists (tools are attached)
     const targetDir = path.resolve(options.dir ?? process.cwd());
-    let hasManifest = false;
-    try {
-      const { readManifest } = await import('../identity/manifest.js');
-      const { collectTrustHints } = await import('../identity/trust-collector.js');
-      const manifest = readManifest(targetDir);
-      if (manifest) {
-        hasManifest = true;
-        const { hints } = collectTrustHints(targetDir, manifest);
-        (aim as any).setTrustHints(hints);
-      }
-    } catch {
-      // Identity module not available or manifest missing
-    }
-
-    // With autoSync set at integrate, bring the tools' events into the
-    // audit log before the score is calculated from it.
-    if (hasManifest) await autoSyncToolEvents(aim, targetDir);
-
-    const trust = aim.calculateTrust();
+    const { trust, hasManifest } = await calculateLocalTrust(aim, targetDir);
 
     if (isJson) {
       const result: Record<string, unknown> = { ...trust, attached: hasManifest };
@@ -802,6 +847,139 @@ async function handleTrust(options: IdentityOptions): Promise<number> {
   } catch (err) {
     process.stderr.write(`Failed to calculate trust: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
+  }
+}
+
+/**
+ * The local trust score of the identity, as identity trust shows it and
+ * identity check-trust compares it: with the trust hints of the tools
+ * integrated in targetDir, and after their events are synced when autoSync is
+ * set.
+ */
+async function calculateLocalTrust(
+  aim: InstanceType<typeof import('@opena2a/aim-core').AIMCore>,
+  targetDir: string,
+): Promise<{ trust: ReturnType<InstanceType<typeof import('@opena2a/aim-core').AIMCore>['calculateTrust']>; hasManifest: boolean }> {
+  // Auto-sync trust hints if a manifest exists (tools are attached)
+  let hasManifest = false;
+  try {
+    const { readManifest } = await import('../identity/manifest.js');
+    const { collectTrustHints } = await import('../identity/trust-collector.js');
+    const manifest = readManifest(targetDir);
+    if (manifest) {
+      hasManifest = true;
+      const { hints } = collectTrustHints(targetDir, manifest);
+      (aim as any).setTrustHints(hints);
+    }
+  } catch {
+    // Identity module not available or manifest missing
+  }
+
+  // With autoSync set at integrate, bring the tools' events into the
+  // audit log before the score is calculated from it.
+  if (hasManifest) await autoSyncToolEvents(aim, targetDir);
+
+  return { trust: aim.calculateTrust(), hasManifest };
+}
+
+// ---------------------------------------------------------------------------
+// check-trust -- fail a pipeline step on a low local trust score
+// ---------------------------------------------------------------------------
+
+/**
+ * Exit codes of identity check-trust. Every code but 0 fails a pipeline
+ * step; 2 says the score was not compared at all.
+ */
+export const TRUST_CHECK_EXIT = { passed: 0, below: 1, notChecked: 2 } as const;
+
+/** --min-score as a number from 0 to 1, or null when it is not one. */
+function parseMinScore(value: string): number | null {
+  return /^(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)$/.test(value) ? Number(value) : null;
+}
+
+async function handleCheckTrust(options: IdentityOptions): Promise<number> {
+  const isJson = options.format === 'json';
+
+  // The check was not made: say why, and exit 2. Under --format json the
+  // reason is the one document on stdout.
+  const notChecked = (reason: string, hint?: string): number => {
+    if (isJson) {
+      process.stdout.write(JSON.stringify({ checked: false, passed: false, error: reason }, null, 2) + '\n');
+    } else {
+      process.stderr.write(`${reason}\n`);
+      if (hint) process.stderr.write(`${hint}\n`);
+    }
+    return TRUST_CHECK_EXIT.notChecked;
+  };
+
+  // Without a threshold there is nothing to compare against: no default
+  // passes a pipeline that left the flag out or mistyped it.
+  if (options.minScore === undefined) {
+    return notChecked(
+      'Missing required option: --min-score <score>',
+      'Usage: opena2a identity check-trust --min-score 0.7',
+    );
+  }
+  const minScore = parseMinScore(options.minScore);
+  if (minScore === null) {
+    return notChecked(
+      `Invalid --min-score value: ${printable(options.minScore)}`,
+      'It is a number from 0 to 1, for example 0.7.',
+    );
+  }
+
+  const mod = await loadAimCore();
+  if (!mod) return TRUST_CHECK_EXIT.notChecked;
+
+  try {
+    const aim = new mod.AIMCore({ agentName: 'default' });
+
+    // Only read: a check never creates the identity it is asked about.
+    const stored = readStoredIdentity(aim.getDataDir());
+    if (!stored) {
+      return notChecked(
+        'No identity found. Trust was not checked.',
+        'Create one with: opena2a identity create --name my-agent',
+      );
+    }
+    // One identity is stored per data directory. A --name that is not its
+    // name asks about an agent this machine holds no score for.
+    if (options.name !== undefined && options.name !== stored.agentName) {
+      return notChecked(
+        `The local identity is named ${printable(stored.agentName)}, not ${printable(options.name)}. Trust was not checked.`,
+      );
+    }
+
+    const targetDir = path.resolve(options.dir ?? process.cwd());
+    const { trust, hasManifest } = await calculateLocalTrust(aim, targetDir);
+    const score = trust.overall;
+    if (typeof score !== 'number' || !Number.isFinite(score)) {
+      return notChecked('The local trust score could not be calculated. Trust was not checked.');
+    }
+
+    const passed = score >= minScore;
+    if (isJson) {
+      process.stdout.write(JSON.stringify({
+        checked: true,
+        passed,
+        score,
+        minScore,
+        agentId: stored.agentId,
+        agentName: stored.agentName,
+        grade: trust.grade,
+        factors: trust.factors,
+        attached: hasManifest,
+        calculatedAt: trust.calculatedAt,
+      }, null, 2) + '\n');
+    } else if (passed) {
+      process.stdout.write(green(`Trust check passed: the local trust score ${score.toFixed(2)} is at or above the minimum ${options.minScore}.`) + '\n');
+    } else {
+      process.stdout.write(red(`Trust check failed: the local trust score ${score.toFixed(2)} is below the minimum ${options.minScore}.`) + '\n');
+      process.stdout.write(dim('  See what the score is made of: opena2a identity trust') + '\n');
+    }
+    return passed ? TRUST_CHECK_EXIT.passed : TRUST_CHECK_EXIT.below;
+  } catch (err) {
+    return notChecked(`Failed to check trust: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -981,9 +1159,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
   }
 
   const serverUrl = resolveServerUrl(rawUrl);
-  // With OPENA2A_INTERNAL_API_KEY set, every request carries that key in
-  // X-API-Key. The key typed with --api-key is still the one registered with
-  // and stored.
+  // The key typed with --api-key is the one registered with and stored. With
+  // OPENA2A_INTERNAL_API_KEY set, the health check carries that key.
   const client = new AimClient(serverUrl, { requestKey: envApiKey() });
   const isJson = options.format === 'json';
 
@@ -1042,8 +1219,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
     process.stdout.write(`  Local ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Server ID:   ${cyan(resp.agentId)}\n`);
     process.stdout.write(`  Server URL:  ${dim(serverUrl)}\n`);
-    process.stdout.write(`  Trust Score: ${resp.trustScore}\n`);
-    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status)}\n`);
+    process.stdout.write(`  Trust Score: ${resp.trustScore ?? 'pending'}\n`);
+    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status ?? 'pending')}\n`);
     process.stdout.write(gray('-'.repeat(50)) + '\n');
     process.stdout.write(dim('Future commands will automatically use this server.') + '\n');
     process.stdout.write(dim('Disconnect with: opena2a identity disconnect') + '\n');

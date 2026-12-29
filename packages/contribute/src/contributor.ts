@@ -1,16 +1,11 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { homedir, hostname, userInfo } from 'node:os';
-
-// Resolved on each call, not at import, so the salt follows the HOME the
-// caller runs under.
-function saltDir(): string {
-  return join(homedir(), '.opena2a');
-}
+import { hostname, userInfo } from 'node:os';
+import { opena2aHome } from './home.js';
 
 function saltPath(): string {
-  return join(saltDir(), 'contributor-salt');
+  return join(opena2aHome(), 'contributor-salt');
 }
 
 function tokenFromSalt(salt: string): string {
@@ -33,7 +28,7 @@ export function getContributorToken(): string {
     salt = readFileSync(path, 'utf-8').trim();
   } else {
     salt = randomBytes(32).toString('hex');
-    const dir = saltDir();
+    const dir = opena2aHome();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     writeFileSync(path, salt, { mode: 0o600 });
   }

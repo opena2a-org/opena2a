@@ -1,49 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { existsSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { contribute } from '../src/index.js';
-import { clearQueue, getQueuedEvents } from '../src/queue.js';
+import { getQueuedEvents } from '../src/queue.js';
+import { useScratchHome } from './scratch-home.js';
 
-const CONFIG_DIR = join(homedir(), '.opena2a');
-const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
-const QUEUE_PATH = join(CONFIG_DIR, 'contribute-queue.json');
+const scratch = useScratchHome();
 
 describe('contribute.scanResult integration', () => {
   const originalFetch = globalThis.fetch;
-  let originalConfig: string | null = null;
-  let originalQueue: string | null = null;
 
   beforeEach(() => {
-    // Back up existing files
-    if (existsSync(CONFIG_PATH)) {
-      originalConfig = readFileSync(CONFIG_PATH, 'utf-8');
-    }
-    if (existsSync(QUEUE_PATH)) {
-      originalQueue = readFileSync(QUEUE_PATH, 'utf-8');
-    }
-    // Start with clean queue
-    clearQueue();
     // Enable contributions for tests
-    if (!existsSync(CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true });
-    writeFileSync(CONFIG_PATH, JSON.stringify({ contribute: { enabled: true } }), { mode: 0o600 });
+    writeFileSync(scratch('config.json'), JSON.stringify({ contribute: { enabled: true } }), { mode: 0o600 });
     // Mock fetch to prevent real network calls
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200 });
   });
 
   afterEach(() => {
-    clearQueue();
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
-    // Restore originals
-    if (originalConfig !== null) {
-      writeFileSync(CONFIG_PATH, originalConfig, { mode: 0o600 });
-    }
-    if (originalQueue !== null) {
-      writeFileSync(QUEUE_PATH, originalQueue, { mode: 0o600 });
-    }
-    originalConfig = null;
-    originalQueue = null;
   });
 
   it('queues a scan result event when enabled', async () => {
@@ -73,7 +48,7 @@ describe('contribute.scanResult integration', () => {
   });
 
   it('does not queue when contributions are disabled', async () => {
-    writeFileSync(CONFIG_PATH, JSON.stringify({ contribute: { enabled: false } }), { mode: 0o600 });
+    writeFileSync(scratch('config.json'), JSON.stringify({ contribute: { enabled: false } }), { mode: 0o600 });
 
     await contribute.scanResult({
       tool: 'test',

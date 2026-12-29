@@ -30,7 +30,7 @@ import * as path from 'node:path';
  * there is nothing to import; if it lands later the two may share a walker, but
  * the literal set stays, because the set is what this criterion pins.
  *
- * The corpus is clean today: 61 occurrences over 14 walked files, 56 in fences,
+ * The corpus is clean today: 61 occurrences over 15 walked files, 56 in fences,
  * 5 in code spans, 0 in bare prose. This suite is what keeps it that way.
  */
 
@@ -49,7 +49,7 @@ import * as path from 'node:path';
  */
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
-/** The two literal roots; `docs/**\/*.md` is walked. Together: 14 files today. */
+/** The two literal roots; `docs/**\/*.md` is walked. Together: 15 files today. */
 const LITERAL_FILES = ['README.md', 'packages/cli/README.md'] as const;
 const DOCS_DIR = 'docs';
 
@@ -71,7 +71,7 @@ const INVOCATION_ONCE = new RegExp(INVOCATION.source);
  * A fence delimiter: optional leading whitespace, then three backticks or three
  * tildes. Tracking is a toggle, so a file with an odd number of these lines
  * would leave the walker "inside" a fence to EOF and swallow every later
- * violation. That the count is even in all 14 files is measured below rather
+ * violation. That the count is even in all 15 files is measured below rather
  * than assumed.
  */
 const FENCE_LINE = /^\s*(?:`{3}|~{3})/;
@@ -211,6 +211,7 @@ const WALKED_SET = [
   'docs/getting-started.md',
   'docs/post-incident-review.md',
   'docs/readme-header.md',
+  'docs/release-readiness.md',
   'docs/testing/readme-claims.md',
   'docs/testing/release-smoke.md',
   'docs/use-cases/ci-cd.md',
@@ -220,15 +221,16 @@ const WALKED_SET = [
   'docs/verifying-npm-packages.md',
 ] as const;
 
-/** Fence delimiter lines per walked file. Every count is even; total 204. */
+/** Fence delimiter lines per walked file. Every count is even; total 210. */
 const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 10,
   'packages/cli/README.md': 8,
   'docs/USE-CASES.md': 0,
-  'docs/commands.md': 14,
+  'docs/commands.md': 16,
   'docs/getting-started.md': 8,
   'docs/post-incident-review.md': 2,
   'docs/readme-header.md': 12,
+  'docs/release-readiness.md': 4,
   'docs/testing/readme-claims.md': 0,
   'docs/testing/release-smoke.md': 18,
   'docs/use-cases/ci-cd.md': 32,
@@ -238,7 +240,7 @@ const FENCE_LINES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/verifying-npm-packages.md': 10,
 };
 
-/** Occurrences per walked file. 61 in total, on 60 lines, in 7 of the 14 files. */
+/** Occurrences per walked file. 61 in total, on 60 lines, in 7 of the 15 files. */
 const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'README.md': 5,
   'packages/cli/README.md': 1,
@@ -247,6 +249,7 @@ const OCCURRENCES_PER_FILE: Readonly<Record<string, number>> = {
   'docs/getting-started.md': 1,
   'docs/post-incident-review.md': 0,
   'docs/readme-header.md': 0,
+  'docs/release-readiness.md': 0,
   'docs/testing/readme-claims.md': 0,
   'docs/testing/release-smoke.md': 0,
   'docs/use-cases/ci-cd.md': 28,
@@ -287,12 +290,12 @@ const CODE_SPAN_SIGN_STEP = {
 /**
  * The two bare-prose lines the negative case plants. Appended to IN-MEMORY
  * copies — nothing here writes to the tree. Their landing line numbers are
- * fixed by the files' current lengths (README.md 103 lines, developer.md 316),
+ * fixed by the files' current lengths (README.md 106 lines, developer.md 316),
  * and pinning them is what proves the report addresses the right line and not
  * merely some line.
  */
 const PLANTED: Readonly<Record<string, { readonly text: string; readonly line: number }>> = {
-  'README.md': { text: 'Use npx -y opena2a-cli detect to list agents.', line: 107 },
+  'README.md': { text: 'Use npx -y opena2a-cli detect to list agents.', line: 110 },
   'docs/use-cases/developer.md': {
     text: 'Run npx opena2a-cli review from your project root.',
     line: 318,
@@ -414,9 +417,17 @@ const DISCRIMINATION: ReadonlyArray<{
  *
  * Recomputed again when docs/getting-started.md was added to the walked set with one fenced
  * `npx opena2a-cli init my-agent`. No occurrence in any other file changed.
+ *
+ * Not recomputed when docs/release-readiness.md was added to the walked set: it carries no
+ * invocation, so the 60 lines are the ones hashed before. Its two fence pairs are the four
+ * lines the fence total grew by.
+ *
+ * Recomputed again when packages/cli/README.md gained `mkdir -p my-agent` above its first
+ * command, so that the command runs from an empty directory: its one occurrence moved from
+ * line 7 to 8 with its text unchanged, and no other file changed.
  */
 const OCCURRENCE_LINES_SHA256 =
-  'c692d441ef557ccdba8583eef85fe97361d4e6155f62430ff38b3621bbc3161a';
+  '95d7c01f52741c4260f7f7c0f882a5019d6f7d4598b5bdd7c079baa5c2e6b3c0';
 
 function occurrenceLinesDigest(sources: readonly Source[]): string {
   const rows: string[] = [];
@@ -459,7 +470,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
 
   it('walks exactly README.md, packages/cli/README.md and every docs/**/*.md', () => {
     expect(walkedFiles()).toEqual([...WALKED_SET]);
-    expect(walkedFiles()).toHaveLength(14);
+    expect(walkedFiles()).toHaveLength(15);
   });
 
   it('is collected by the required check with no workflow edit', () => {
@@ -505,7 +516,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const { fenced, codeSpan, bare } = classify(plant(readWalkedSet()));
 
     expect(bare.map((o) => `${o.file}:${o.line}`)).toEqual([
-      'README.md:107',
+      'README.md:110',
       'docs/use-cases/developer.md:318',
     ]);
     expect(bare).toHaveLength(2);
@@ -564,7 +575,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     ]);
   });
 
-  it('fence tracking closes in every walked file: an even count, 204 in total', () => {
+  it('fence tracking closes in every walked file: an even count, 210 in total', () => {
     const { fenceLines } = classify(readWalkedSet());
 
     expect(Object.fromEntries(fenceLines)).toEqual(FENCE_LINES_PER_FILE);
@@ -573,7 +584,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
         0,
       );
     }
-    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(204);
+    expect([...fenceLines.values()].reduce((a, b) => a + b, 0)).toBe(210);
   });
 
   it('no tilde fence and no indented fence line in the walked set', () => {
@@ -588,7 +599,7 @@ describe('every documented `npx opena2a-cli` invocation sits in a fence or a cod
     const fences = lineKeys(sources, (l) => FENCE_LINE.test(l));
 
     expect(doubles).toEqual(fences);
-    expect(doubles).toHaveLength(204);
+    expect(doubles).toHaveLength(210);
   });
 
   it('the admit rule discriminates on backtick parity before the match', () => {

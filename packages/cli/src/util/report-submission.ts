@@ -20,15 +20,26 @@
 
 import { dim, yellow, cyan } from './colors.js';
 import { validateRegistryUrl } from './validate-registry-url.js';
+import { describeRegistryFailure } from './registry-failure.js';
 import { getVersion } from './version.js';
+import { recordSharedScan, recordLookups } from '@opena2a/shared';
+import type { ScanSubmission } from '@opena2a/registry-client' with { 'resolution-mode': 'import' };
 
 // --- Types ---
 
+/**
+ * A finding as a report carries it. The reports the CLI builds name the check
+ * in `findingId`; the scanner's own finding objects, which `detect` passes on,
+ * name it in `checkId`. publishedFindings says which fields are sent.
+ */
 export interface ScanFinding {
-  findingId: string;
+  checkId?: string;
+  findingId?: string;
   severity: string;
   category: string;
-  title: string;
+  /** Whether the check passed. The reports the CLI builds hold failed checks only and leave it out. */
+  passed?: boolean;
+  title?: string;
   description?: string;
   cweId?: number;
   filePath?: string;
@@ -125,11 +136,38 @@ function registryIdentity(report: ScanReport): { projectType?: string; ecosystem
   return ecosystem === undefined ? { projectType: type } : { projectType: type, ecosystem };
 }
 
+/**
+ * The findings as both endpoints receive them: the check id (as `checkId` and
+ * again as `name`), the severity, whether the check passed, an empty
+ * `message`, the category and, when the finding has one, the attack class.
+ * The title, the description, the scanner's message and the file path are not
+ * among them. A finding with no check id is left out.
+ */
+function publishedFindings(findings: ScanFinding[]): ScanSubmission['findings'] {
+  return findings.flatMap(f => {
+    const checkId = f.checkId ?? f.findingId;
+    if (typeof checkId !== 'string' || checkId === '') return [];
+    return [{
+      checkId,
+      name: checkId,
+      severity: f.severity,
+      passed: typeof f.passed === 'boolean' ? f.passed : false,
+      message: '',
+      category: f.category,
+      ...(f.attackClass ? { attackClass: f.attackClass } : {}),
+    }];
+  });
+}
+
 export async function submitScanReport(
   registryUrl: string,
   report: ScanReport,
   verbose?: boolean,
 ): Promise<boolean> {
+  // A report that names no package is neither queued nor published: the JSON
+  // that `scan` and `benchmark` print has no `packageName`.
+  if (!report.packageName) return false;
+
   // A report whose package type or ecosystem is not one registryIdentity
   // knows is neither queued nor published.
   const identity = registryIdentity(report);
@@ -195,27 +233,27 @@ export async function submitScanReport(
       source: 'ci',
     });
 
+    const submission: ScanSubmission = {
+      name: report.packageName,
+      version: report.packageVersion,
+      ...identity,
+      score: report.overallScore,
+      maxScore: 100,
+      tool: report.scannerName || 'opena2a-cli',
+      toolVersion: report.scannerVersion || getVersion(),
+      findings: publishedFindings(report.findings),
+      scanTimestamp: new Date().toISOString(),
+      verdict: report.verdict === 'fail' ? 'fail' : report.verdict === 'warnings' ? 'warn' : 'pass',
+    };
+
     try {
-      const result = await client.publishScan({
-        name: report.packageName,
-        version: report.packageVersion,
-        ...identity,
-        score: report.overallScore,
-        maxScore: 100,
-        tool: report.scannerName || 'opena2a-cli',
-        toolVersion: report.scannerVersion || getVersion(),
-        findings: report.findings.map(f => ({
-          checkId: f.findingId,
-          name: f.title,
-          severity: f.severity,
-          passed: false, // ScanReport only includes failed findings
-          message: f.description || f.title,
-          category: f.category,
-          attackClass: f.attackClass,
-        })),
-        scanTimestamp: new Date().toISOString(),
-        verdict: report.verdict === 'fail' ? 'fail' : report.verdict === 'warnings' ? 'warn' : 'pass',
-      }, signer);
+      const result = await client.publishScan(submission, signer);
+      // The client checks only that the answer is a JSON object, so an answer
+      // that did not throw is not yet an accepted share: the share is noted
+      // only when the answer says `accepted: true`.
+      if (result.accepted === true) {
+        recordAcceptedShare(submission, `${registryUrl}/api/v1/trust/publish`);
+      }
 
       if (verbose && result.publishId) {
         process.stderr.write(dim(`Published to registry (${result.publishId.slice(0, 8)})\n`));
@@ -226,12 +264,18 @@ export async function submitScanReport(
     } catch (err) {
       // Fall back to legacy endpoint if unified endpoint returned 404
       if (err instanceof RegistryApiError && err.statusCode === 404) {
-        return submitLegacyScanReport(registryUrl, report, verbose);
+        return submitLegacyScanReport(registryUrl, submission, verbose);
       }
       throw err;
     }
-  } catch {
-    // Network errors are non-critical
+  } catch (err) {
+    // A share that fails does not fail the scan. With --verbose the reason is
+    // printed: the registry client's message names the cause of a network
+    // failure, and the wait the registry asked for is added when it named one.
+    if (verbose) {
+      const reason = describeRegistryFailure(err);
+      process.stderr.write(dim(`Scan report not shared${reason ? `: ${reason}` : '.'}\n`));
+    }
     return false;
   }
 }
@@ -241,6 +285,47 @@ export async function submitScanReport(
 async function loadShared(): Promise<any> {
   const shared = await import('@opena2a/shared') as any;
   return 'default' in shared ? shared.default : shared;
+}
+
+// --- Local record of what was shared ---
+
+/**
+ * Note a share the Registry accepted in the history file on this machine
+ * (`~/.opena2a/history.json`): the time, the package name, the package
+ * version, the tool and the URL that accepted it. The record is read by
+ * `opena2a config contribute` and is not sent anywhere; nothing is printed
+ * here. A record that cannot be written does not change the outcome of the
+ * share, and an installed shared package without the function keeps none.
+ */
+function recordAcceptedShare(submission: ScanSubmission, endpoint: string): void {
+  try {
+    if (typeof recordSharedScan !== 'function') return;
+    recordSharedScan({
+      timestamp: submission.scanTimestamp,
+      packageName: submission.name,
+      packageVersion: submission.version,
+      tool: submission.tool,
+      endpoint,
+    });
+  } catch {
+    // The share was accepted whether or not it could be noted here.
+  }
+}
+
+/**
+ * Count Registry lookups in the same file: `answered` lookups the Registry
+ * answered, `withSharedScans` of which counted at least one shared scan.
+ * Two totals are kept, not the names looked up, and they are not sent
+ * anywhere.
+ */
+export function recordRegistryLookups(answered: number, withSharedScans: number): void {
+  if (answered <= 0) return;
+  try {
+    if (typeof recordLookups !== 'function') return;
+    recordLookups(answered, withSharedScans);
+  } catch {
+    // A count that cannot be written is not a reason to fail the lookup.
+  }
 }
 
 export async function isContributeEnabled(): Promise<boolean> {
@@ -368,10 +453,11 @@ export async function recordScanAndMaybePrompt(
 
 /**
  * Legacy fallback: POST to /api/v1/trust/scan-report when unified endpoint returns 404.
+ * The body is the one the unified endpoint was given, not the report it was made from.
  */
 async function submitLegacyScanReport(
   registryUrl: string,
-  report: ScanReport,
+  submission: ScanSubmission,
   verbose?: boolean,
 ): Promise<boolean> {
   try {
@@ -382,15 +468,12 @@ async function submitLegacyScanReport(
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
-      body: JSON.stringify({
-        ...report,
-        submittedAt: new Date().toISOString(),
-        clientVersion: getVersion(),
-      }),
+      body: JSON.stringify(submission),
       signal: AbortSignal.timeout(10_000),
     });
 
     if (response.ok) {
+      recordAcceptedShare(submission, url);
       if (verbose) {
         process.stderr.write(dim('Scan report shared with OpenA2A community (legacy).\n'));
       }

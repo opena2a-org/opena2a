@@ -3,6 +3,26 @@
 ## Unreleased
 
 ### Added
+- `renderCheckBlock` takes `yourScanAt`: the time of the reader's own most
+  recent share of the looked-up package, as the caller read it from the
+  history file on the reader's machine. When the Scans row is shown and the
+  time lies within the 90 days the count covers, the row reads
+  `N shared scans (unverified), includes your scan of <date>`. Without the
+  field, or with a time that is older, in the future or not a time, the row
+  is as it was. The renderer reads no file and sends nothing.
+- `contributionConsentLines` and `contributionConsentText` return the text
+  that asks whether scan results may be shared with the OpenA2A Registry:
+  each field that is sent, built from one phrase per key
+  (`CONTRIBUTION_KEY_PHRASES` for the contribution format,
+  `PUBLISHED_SCAN_KEY_PHRASES` for a published scan), the command that
+  publishes a scan (`PUBLISHING_COMMANDS`), the commands that scan a
+  directory and add one event to a batch (`DIRECTORY_SCAN_COMMANDS`), what
+  is not sent, the token, the tools the choice covers
+  (`CONTRIBUTION_TOOLS`), what comes back and how to turn sharing on and
+  off. They throw when a key they are given
+  has no phrase. `contributionChoiceLine` and `describeContributionChoice`
+  give the help footer line for the saved choice. Both texts are built
+  here, and opena2a-cli prints them from its next change.
 - `escapePathForDisplay`, `escapeForDisplay`, `hasDisplayHazard`,
   `escapeJsonDisplayHazards`, `quotePathForDisplay` and
   `excerptLinesForDisplay` render a name taken from a scanned tree on one
@@ -35,6 +55,14 @@
   override, the same remedy as under CI.
 
 ### Fixed
+- `buildVerdict` closes a medium/low verdict with the lead finding's own
+  remediation when the finding carries one. `VerdictFinding` takes an
+  optional `remediation`, one sentence naming the action that fixes the
+  finding. The verdict closed with ``Run `secure --fix` to auto-remediate
+  where possible.`` whatever led it, which is the wrong action for a finding
+  no scanner fix repairs, such as a matched advisory that only an upgrade
+  fixes (opena2a#555). A lead finding without one, a blank one, and a verdict
+  for a remote package read as before.
 - `runTelemetryCommand` accepts a status whose `installId` is `null`, which
   `@opena2a/telemetry` reports while telemetry is off, and prints
   `install_id:  none (not kept while telemetry is off)` instead of the value.

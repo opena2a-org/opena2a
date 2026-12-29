@@ -73,14 +73,24 @@ it('creates identity.json at 0o600 under umask 000 with every chmod inert and le
 });
 
 it('never calls chmod on the identity file: the mode comes from the creating open alone', () => {
+  // Creating an identity also appends its identity_created event, and the audit log tightens
+  // the data directory and the log it appends to. Those calls are not about the identity file:
+  // what must hold is that none of them names it, by path or by the inode behind a descriptor.
   const chmod = vi.spyOn(fs, 'chmodSync');
-  const fchmod = vi.spyOn(fs, 'fchmodSync');
+  const fchmodInodes: number[] = [];
+  const realFchmod = fs.fchmodSync;
+  vi.spyOn(fs, 'fchmodSync').mockImplementation((fd, mode) => {
+    fchmodInodes.push(fs.fstatSync(fd).ino);
+    realFchmod(fd, mode);
+  });
 
   withUmask(0o022, () => createIdentity(tmpDir, 'test-agent'));
 
-  expect(chmod).not.toHaveBeenCalled();
-  expect(fchmod).not.toHaveBeenCalled();
-  expect(modeOf(path.join(tmpDir, 'identity.json'))).toBe(0o600);
+  const identityPath = path.join(tmpDir, 'identity.json');
+  const chmodPaths = chmod.mock.calls.map(([target]) => String(target));
+  expect(chmodPaths.filter((target) => target.startsWith(identityPath))).toEqual([]);
+  expect(fchmodInodes).not.toContain(fs.statSync(identityPath).ino);
+  expect(modeOf(identityPath)).toBe(0o600);
 });
 
 it('refuses to write the key through a symlink planted at the temp path after the stale-file removal', () => {

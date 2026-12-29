@@ -16,6 +16,9 @@ import { tmpdir } from 'node:os';
 
 const registry = vi.hoisted(() => ({
   publishScan: vi.fn(async () => ({ accepted: true, publishId: 'published-0001' })),
+  RegistryApiError: class extends Error {
+    statusCode?: number;
+  },
 }));
 
 const queue = vi.hoisted(() => ({
@@ -26,9 +29,7 @@ vi.mock('@opena2a/registry-client', () => ({
   RegistryClient: class {
     publishScan = registry.publishScan;
   },
-  RegistryApiError: class extends Error {
-    statusCode?: number;
-  },
+  RegistryApiError: registry.RegistryApiError,
   firstPartySignerFromEnv: () => undefined,
 }));
 
@@ -192,13 +193,135 @@ describe('submitScanReport identity fields', () => {
     expect(body.verdict).toBe('pass');
     expect(body.findings).toEqual([{
       checkId: 'HMA-001',
-      name: 'A finding',
+      name: 'HMA-001',
       severity: 'medium',
       passed: false,
-      message: 'A finding',
+      message: '',
       category: 'config',
-      attackClass: undefined,
     }]);
+  });
+});
+
+// Regression: the mapper read `findingId`, `title` and `description`, while
+// `detect` passes the scanner's own findings, which carry `checkId` and
+// `name`. The published finding had no check id and no name, and its message
+// was the check's description. On a 404 the whole report, file paths
+// included, was posted to the second endpoint.
+describe('submitScanReport findings', () => {
+  const fetchMock = vi.fn(async (_url: string, _init: { body: string }) => ({ ok: true }));
+
+  const DESCRIPTION = 'A key is written into the source';
+  const MESSAGE = 'Found a key on line 3';
+  const FILE = 'src/private/config.ts';
+  const scannerFinding = {
+    checkId: 'CRED-001',
+    name: 'Hardcoded key',
+    description: DESCRIPTION,
+    category: 'credentials',
+    severity: 'critical',
+    passed: false,
+    message: MESSAGE,
+    file: FILE,
+    line: 3,
+    fixable: true,
+  };
+
+  function reportWith(...findings: unknown[]): ScanReport {
+    return {
+      ...report({ packageName: 'revfix', packageType: 'mcp_server', ecosystem: 'npm' }),
+      packageVersion: '1.0.0',
+      findings: findings as ScanReport['findings'],
+    };
+  }
+
+  function answer404Once(): void {
+    registry.publishScan.mockImplementationOnce(async () => {
+      throw Object.assign(new registry.RegistryApiError('not found'), { statusCode: 404 });
+    });
+  }
+
+  beforeEach(() => {
+    registry.publishScan.mockClear();
+    queue.scanResult.mockClear();
+    fetchMock.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("the scanner's finding is published with its check id and none of its text", async () => {
+    expect(await submitScanReport(REGISTRY_URL, reportWith(scannerFinding))).toBe(true);
+
+    const body = published();
+    expect(body.findings).toStrictEqual([{
+      checkId: 'CRED-001',
+      name: 'CRED-001',
+      severity: 'critical',
+      passed: false,
+      message: '',
+      category: 'credentials',
+    }]);
+    const sent = JSON.stringify(body);
+    for (const text of [DESCRIPTION, MESSAGE, FILE, 'Hardcoded key']) expect(sent).not.toContain(text);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('passed and attackClass are the finding\'s own, and passed is false where it is not a boolean', async () => {
+    await submitScanReport(REGISTRY_URL, reportWith(
+      { ...scannerFinding, passed: true, attackClass: 'CRED-HARVEST' },
+      { ...scannerFinding, passed: undefined },
+      { ...scannerFinding, passed: 'true' },
+    ));
+
+    const findings = published().findings as Record<string, unknown>[];
+    expect(findings.map(f => f.passed)).toEqual([true, false, false]);
+    expect(findings[0].attackClass).toBe('CRED-HARVEST');
+    expect(findings[1]).not.toHaveProperty('attackClass');
+  });
+
+  it('a finding with no check id is left out', async () => {
+    await submitScanReport(REGISTRY_URL, reportWith(
+      { ...scannerFinding, checkId: undefined },
+      { ...scannerFinding, checkId: '' },
+      scannerFinding,
+    ));
+
+    expect((published().findings as { checkId: string }[]).map(f => f.checkId)).toEqual(['CRED-001']);
+  });
+
+  it('a 404 posts the body that was published to the second endpoint, not the report', async () => {
+    answer404Once();
+
+    expect(await submitScanReport(REGISTRY_URL, reportWith(scannerFinding))).toBe(true);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${REGISTRY_URL}/api/v1/trust/scan-report`);
+    const fallback = JSON.parse(init.body);
+    const body = published();
+    expect(Object.keys(fallback).sort()).toEqual(Object.keys(body).sort());
+    expect(fallback).toEqual(body);
+    for (const text of [DESCRIPTION, MESSAGE, FILE, 'Hardcoded key']) expect(init.body).not.toContain(text);
+  });
+
+  it('a report with no package name is neither queued nor published', async () => {
+    // Were it published, the 404 would also reach the second endpoint.
+    registry.publishScan.mockImplementation(async () => {
+      throw Object.assign(new registry.RegistryApiError('not found'), { statusCode: 404 });
+    });
+    try {
+      for (const packageName of [undefined, null, '']) {
+        const unnamed = { ...reportWith(scannerFinding), packageName } as unknown as ScanReport;
+        expect(await submitScanReport(REGISTRY_URL, unnamed), String(packageName)).toBe(false);
+      }
+      expect(queue.scanResult).not.toHaveBeenCalled();
+      expect(registry.publishScan).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      registry.publishScan.mockImplementation(async () => ({ accepted: true, publishId: 'published-0001' }));
+    }
   });
 });
 

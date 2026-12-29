@@ -27,6 +27,7 @@ vi.mock('node:os', async (importOriginal) => {
 const fakeEngine = { started: 0, stopped: 0, dataDir: '' };
 
 vi.mock('hackmyagent/arp', () => ({
+  loadConfig: () => ({ agentName: 'demo' }),
   AgentRuntimeProtection: class {
     config = { dataDir: fakeEngine.dataDir };
     async start(): Promise<void> { fakeEngine.started++; }

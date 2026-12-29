@@ -1,14 +1,13 @@
 /**
  * Minimal config reader for the contribute package.
- * Reads ~/.opena2a/config.json without depending on @opena2a/shared,
+ * Reads config.json under OPENA2A_HOME, or under ~/.opena2a when that is unset
+ * or blank, without depending on @opena2a/shared,
  * keeping this package zero-dependency and small (~2KB).
  */
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
-
-const CONFIG_PATH = join(homedir(), '.opena2a', 'config.json');
+import { opena2aHome } from './home.js';
 
 interface MinimalConfig {
   contribute?: { enabled?: boolean };
@@ -16,12 +15,13 @@ interface MinimalConfig {
 
 /**
  * Returns true if the user has opted into community contributions.
- * Default: false. Reads from ~/.opena2a/config.json.
+ * Default: false. Reads config.json in the directory `opena2aHome` names.
  */
 export function isContributeEnabled(): boolean {
-  if (!existsSync(CONFIG_PATH)) return false;
+  const path = join(opena2aHome(), 'config.json');
+  if (!existsSync(path)) return false;
   try {
-    const raw: MinimalConfig = JSON.parse(readFileSync(CONFIG_PATH, 'utf-8'));
+    const raw: MinimalConfig = JSON.parse(readFileSync(path, 'utf-8'));
     return raw.contribute?.enabled === true;
   } catch {
     return false;

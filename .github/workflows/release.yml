@@ -56,6 +56,7 @@ jobs:
                       # omitting this 403s and fails closed looking like red CI
     outputs:
       manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
+      verdict_script_sha256: ${{ steps.verdict_script.outputs.verdict_script_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -74,6 +75,19 @@ jobs:
       - name: No tree-local package-manager config may be tracked
         run: |
           ! git ls-files | grep -E '(^|/)(\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|\.envrc)$'
+
+      # `publish` decides what to publish with scripts/release-verdicts.mjs,
+      # and it has no checkout, so the pack step below copies that file into
+      # the artifact. Its digest is stated HERE, from the checked-out tree,
+      # before `npm ci` and before any build or test: a step's outputs are
+      # collected when the step ends, so nothing that runs later in this job
+      # can restate them. `publish` runs the copy only after checking it
+      # against this digest.
+      - name: State the digest of the verdict script before any dependency code runs
+        id: verdict_script
+        run: |
+          set -euo pipefail
+          echo "verdict_script_sha256=$(sha256sum scripts/release-verdicts.mjs | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Tagged commit must be on main
         run: |
@@ -161,30 +175,13 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
 
+      # One source: the tests that pack the CLI write this file with the same
+      # script, so the tarball they review is the tarball this job packs. The
+      # script prints the manifest after it writes it.
       - name: Generate release manifest
         env:
           REF_NAME: ${{ github.ref_name }}
-        run: |
-          cd packages/cli
-          node -e '
-            const fs = require("fs");
-            fs.writeFileSync("dist/manifest.json", JSON.stringify({
-              version: process.env.REF_NAME,
-              generatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-              algorithm: "sha256",
-              artifacts: {},
-            }, null, 2));
-          '
-          find dist -type f \( -name '*.js' -o -name '*.d.ts' \) | sort | while read -r f; do
-            hash=$(shasum -a 256 "$f" | cut -d' ' -f1)
-            HASH="$hash" BASE="$(basename "$f")" node -e '
-              const fs = require("fs");
-              const m = JSON.parse(fs.readFileSync("./dist/manifest.json", "utf8"));
-              m.artifacts[process.env.BASE] = process.env.HASH;
-              fs.writeFileSync("./dist/manifest.json", JSON.stringify(m, null, 2));
-            '
-          done
-          cat dist/manifest.json
+        run: node scripts/generate-release-manifest.mjs
 
       - run: npm run test
 
@@ -247,6 +244,9 @@ jobs:
             console.log(JSON.stringify(entries.map(e => `${e.pkg}@${e.version}`), null, 2));
           '
           echo "manifest_sha256=$(sha256sum "$out/pack-manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # The script `publish` decides with. Not a manifest entry and never
+          # published: `publish` checks it against `verdict_script_sha256`.
+          cp scripts/release-verdicts.mjs "$out/release-verdicts.mjs"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -254,6 +254,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dist/*.tgz
             ${{ runner.temp }}/dist/pack-manifest.json
+            ${{ runner.temp }}/dist/release-verdicts.mjs
           if-no-files-found: error
 
   # REVIEW -- looks INSIDE the packed bytes before anything is signed.
@@ -264,15 +265,27 @@ jobs:
   # script, a floating first-party pin, a broken bin or a credential-shaped
   # value in dist/ would ship with provenance attached. This job runs
   # scripts/release-artifact-review.mjs over every tarball in the manifest and
-  # blocks `publish` on any non-zero exit. It holds `contents: read` only —
+  # fails on any non-zero exit. It holds `contents: read` only —
   # it runs dependency-resolved code (hackmyagent, via npm ci) and therefore
   # must never see the OIDC publish identity; that stays in `publish`, which
   # runs no dependency code at all.
+  #
+  # A failed review holds back the tarball it is about and every tarball that
+  # pins it, not the other packages of the run. So this job also states ONE
+  # VERDICT PER TARBALL (scripts/release-verdicts.mjs record) and hands the
+  # list to `publish` as the artifact `review-verdicts`. The digest of the
+  # list is the job output `verdicts_sha256`: any job can upload an artifact,
+  # only this job can write this output, so `publish` can tell the list this
+  # job wrote from any other. The list is written once, after the last
+  # tarball was reviewed; a job that stops earlier states no digest and
+  # `publish` then publishes nothing.
   review:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      verdicts_sha256: ${{ steps.review.outputs.verdicts_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -326,24 +339,61 @@ jobs:
       # repositories are not readable by this repository's token, so asking
       # for them would read as an empty feed rather than as more coverage.
       # GH_TOKEN is for the consumer-closure advisories API (api.github.com).
+      #
+      # Each review's exit code goes into results.tsv and its output into a
+      # log, and after the LAST tarball `release-verdicts.mjs record` turns
+      # them into the verdict list: a tarball is cleared only when its own
+      # review exited 0 and every first-party package it pins to a version
+      # packed in this run is cleared too, read from the package.json inside
+      # each tarball. The step still ends non-zero when any review did, AFTER
+      # the list and its digest are written, so this job is red exactly when
+      # it was before. `record` failing ends the step with no digest stated.
       - name: Review every tarball in the manifest
+        id: review
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           rc=0
+          work="$RUNNER_TEMP/review"
+          mkdir -p "$work/logs"
+          : > "$work/results.tsv"
           for file in $(node -e '
             const fs = require("fs");
             const m = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/dist/pack-manifest.json", "utf8"));
             for (const e of m.entries) console.log(e.file);
           '); do
             echo "=== reviewing $file"
-            if ! node scripts/release-artifact-review.mjs --tarball "$RUNNER_TEMP/dist/$file" --advisory-states published; then
+            code=0
+            node scripts/release-artifact-review.mjs --tarball "$RUNNER_TEMP/dist/$file" --advisory-states published \
+              | tee "$work/logs/$file.log" || code=$?
+            printf '%s\t%s\n' "$file" "$code" >> "$work/results.tsv"
+            if [ "$code" -ne 0 ]; then
               echo "::error::release-artifact-review failed for $file"
               rc=1
             fi
           done
+          echo "=== verdicts"
+          node scripts/release-verdicts.mjs record \
+            --manifest "$RUNNER_TEMP/dist/pack-manifest.json" \
+            --results "$work/results.tsv" \
+            --tarballs "$RUNNER_TEMP/dist" \
+            --logs "$work/logs" \
+            --out "$work/review-verdicts.json"
+          echo "verdicts_sha256=$(sha256sum "$work/review-verdicts.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           exit "$rc"
+
+      # Runs after a review step that ended non-zero too: that is the case the
+      # list exists for. It does not run when the step stated no digest (it
+      # did not reach the end) or when the run was cancelled, and then there
+      # is no list and nothing is published.
+      - name: Hand the verdict list to publish
+        if: ${{ !cancelled() && steps.review.outputs.verdicts_sha256 != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: review-verdicts
+          path: ${{ runner.temp }}/review/review-verdicts.json
+          if-no-files-found: error
 
   # PUBLISH -- holds the publish identity. Runs no dependency code.
   #
@@ -370,6 +420,15 @@ jobs:
     # re-state the trust anchor, which is exactly what the anchor exists to
     # prevent.
     needs: [build, review]
+    # A red `review` no longer skips this job: one failed tarball must not
+    # hold back the ten it has nothing to do with. The job starts when
+    # `build` succeeded and `review` ran to an end of its own, green or red,
+    # and then publishes ONLY what the "Decide" step below clears. Nothing
+    # here trusts `review` for a file name or a digest: those come from the
+    # build job's manifest alone, and the verdict list can only take manifest
+    # entries away. A cancelled run, a skipped review or a failed build never
+    # reaches a step.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.review.result == 'success' || needs.review.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write   # OIDC trusted publishing. `contents` is `none` by
@@ -421,22 +480,76 @@ jobs:
             }
           '
 
+      # The script that decides what is published is first-party code from the
+      # tagged commit, with no imports but Node's own. It arrives in the
+      # artifact because this job has no checkout, and it is run only after
+      # this check against the digest `build` stated before it ran any
+      # dependency code. Passed via `env:` for the reason given above.
+      - name: The verdict script must be the one build stated
+        env:
+          EXPECT_VERDICT_SCRIPT_SHA: ${{ needs.build.outputs.verdict_script_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          echo "${EXPECT_VERDICT_SCRIPT_SHA}  release-verdicts.mjs" | sha256sum -c -
+
+      # The review job's verdict list. Absent when `review` did not reach its
+      # end; this step then fails and nothing is published.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: review-verdicts
+          path: ${{ runner.temp }}/verdicts
+
+      # The plan: every manifest entry, each `publish` or `held`. An entry is
+      # published only when the verdict list clears it and everything it pins
+      # from this run. The list is believed only as a list of objections: if
+      # it is missing, is not JSON, is not the list whose digest `review`
+      # stated, was made for another manifest, names a file the manifest does
+      # not hold, speaks of other bytes, leaves an entry out, or `review` did
+      # not finish, the script refuses, this step fails and NOTHING is
+      # published. Every one of those cases is held in
+      # scripts/__tests__/release-verdicts.test.mjs. The plan is written before
+      # the script exits either way, so the summary can say what happened.
+      - name: Decide what may be published
+        env:
+          REVIEW_RESULT: ${{ needs.review.result }}
+          EXPECT_VERDICTS_SHA: ${{ needs.review.outputs.verdicts_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          rc=0
+          node release-verdicts.mjs plan \
+            --manifest pack-manifest.json \
+            --verdicts "$RUNNER_TEMP/verdicts/review-verdicts.json" \
+            --review-result "$REVIEW_RESULT" \
+            --verdicts-sha256 "$EXPECT_VERDICTS_SHA" \
+            --out "$RUNNER_TEMP/publish-plan.json" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            node release-verdicts.mjs summary --plan "$RUNNER_TEMP/publish-plan.json" >> "$GITHUB_STEP_SUMMARY"
+            exit "$rc"
+          fi
+
       # Idempotent, and it has to be: a green publish followed by a red later
       # step must leave a re-run able to reach the remaining steps. npm refuses
       # to republish a version unconditionally, so without this a partial
       # release could never be completed.
+      #
+      # The loop reads the plan, not the manifest directly: `list` prints the
+      # plan's `publish` entries and checks each one, field for field, against
+      # pack-manifest.json again, so a file name reaches `npm publish` only
+      # from the manifest. The summary is written when the step exits, however
+      # it exits, from the two lists the loop keeps as it goes.
       - name: Publish packages (idempotent — skips versions already on npm)
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
           : > /tmp/published.txt
           : > /tmp/skipped.txt
-          # Entries come from the manifest file, already digest-verified above.
-          node -e '
-            const fs=require("fs");
-            for (const e of JSON.parse(fs.readFileSync("pack-manifest.json","utf8")).entries)
-              console.log([e.pkg, e.version, e.file].join("\t"));
-          ' | while IFS=$'\t' read -r pkg version file; do
+          trap 'node release-verdicts.mjs summary --plan "$RUNNER_TEMP/publish-plan.json" --published /tmp/published.txt --skipped /tmp/skipped.txt >> "$GITHUB_STEP_SUMMARY"' EXIT
+          # Entries come from the manifest file, already digest-verified above,
+          # less the ones the plan holds back.
+          node release-verdicts.mjs list --plan "$RUNNER_TEMP/publish-plan.json" --manifest pack-manifest.json \
+          | while IFS=$'\t' read -r pkg version file; do
             if npm view "$pkg@$version" version >/dev/null 2>&1; then
               echo "::notice::$pkg@$version already on npm — skipping publish"
               printf '%s\t%s\n' "$pkg" "$version" >> /tmp/skipped.txt
@@ -491,12 +604,27 @@ jobs:
           done < /tmp/published.txt
           exit $rc
 
+      # Last, so that everything cleared is published and verified first: the
+      # run is red whenever a tarball was held back. `review` is red in that
+      # case already; this makes THIS job red too, and `github-release`, which
+      # needs it, then does not run. With every tarball cleared this step
+      # passes and the run goes on exactly as it did before.
+      - name: The run is red when any package was held back
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          node release-verdicts.mjs gate --plan "$RUNNER_TEMP/publish-plan.json"
 
   # GITHUB RELEASE -- the only job with repo write.
   #
   # Separate so no single job holds both the npm publish identity and
   # `contents: write`. action-gh-release is third-party, and this keeps it away
   # from the OIDC token.
+  #
+  # Runs only when `publish` ended green, which now means: every tarball was
+  # cleared and published or already served. When a tarball was held back
+  # `publish` ends red on its last step and this job is skipped; the summary
+  # `publish` writes says so and why.
   github-release:
     needs: publish
     runs-on: ubuntu-latest

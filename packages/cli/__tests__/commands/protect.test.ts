@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { protect } from '../../src/commands/protect.js';
+import { dispatchCommand } from '../../src/router.js';
 
 /**
  * protect stores the credentials it migrates in secretless-ai's SecretStore
@@ -220,6 +221,62 @@ describe('protect command', () => {
     expect(content).not.toContain(fakeKey);
   });
 
+  it('adds import os to a .py file that lacks it', async () => {
+    const rewritten = "os.environ.get('GOOGLE_API_KEY')";
+    // One project per cell, so that each run names its variable GOOGLE_API_KEY.
+    const runCell = async (cell: string, file: string, source: (key: string) => string, fill: string) => {
+      const dir = path.join(tempDir, cell);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"name": "test"}');
+      const fakeKey = 'AIza' + fill.repeat(35);
+      fs.writeFileSync(path.join(dir, file), source(fakeKey));
+
+      await protect({ targetDir: dir, ci: true, skipVerify: true });
+
+      const content = fs.readFileSync(path.join(dir, file), 'utf-8');
+      expect(content, cell).not.toContain(fakeKey);
+      return content;
+    };
+    const importLines = (content: string) => content.split('\n').filter((line) => line === 'import os');
+
+    // No import: one `import os` line, above the rewritten line.
+    const bare = await runCell('bare', 'app.py', (key) => `key = "${key}"\nprint(key)\n`, 'G');
+    expect(bare).toBe(`import os\nkey = ${rewritten}\nprint(key)\n`);
+    expect(importLines(bare)).toHaveLength(1);
+
+    // `import os` already there: still exactly one, and nothing else moves.
+    const present = await runCell('present', 'app.py', (key) => `import sys\nimport os\n\nkey = "${key}"\n`, 'H');
+    expect(present).toBe(`import sys\nimport os\n\nkey = ${rewritten}\n`);
+    expect(importLines(present)).toHaveLength(1);
+
+    // A shebang, a docstring and a __future__ import: `import os` follows all
+    // three, and still comes before the first other statement.
+    const prologue = [
+      '#!/usr/bin/env python3',
+      '"' + '""Reads the key.',
+      '',
+      'Nothing here is code: import os',
+      '"' + '""',
+      'from __future__ import annotations',
+      '',
+    ].join('\n');
+    const headed = await runCell('headed', 'app.py', (key) => `${prologue}\nimport sys\n\nkey = "${key}"\n`, 'I');
+    expect(headed).toBe(`${prologue}import os\n\nimport sys\n\nkey = ${rewritten}\n`);
+    expect(importLines(headed)).toHaveLength(1);
+    const lines = headed.split('\n');
+    const at = lines.indexOf('import os');
+    expect(at).toBeGreaterThan(lines.indexOf('#!/usr/bin/env python3'));
+    expect(at).toBeGreaterThan(lines.lastIndexOf('"' + '""'));
+    expect(at).toBeGreaterThan(lines.indexOf('from __future__ import annotations'));
+    expect(at).toBeLessThan(lines.indexOf('import sys'));
+
+    // Go is not touched by this: a .go file without "os" gets the reference
+    // and no import, byte for byte what it got before.
+    const goSource = (value: string) => `package main\n\nimport "fmt"\n\nfunc main() {\n\tkey := ${value}\n\tfmt.Println(key)\n}\n`;
+    const gone = await runCell('go', 'main.go', (key) => goSource(`"${key}"`), 'J');
+    expect(gone).toBe(goSource('os.Getenv("GOOGLE_API_KEY")'));
+  });
+
   it('creates .env.example with migrated variables', async () => {
     const fakeKey = 'AIza' + 'F'.repeat(35);
     fs.writeFileSync(
@@ -387,6 +444,7 @@ describe('protect command', () => {
         ci: true,
         format: 'json',
         skipVerify: true,
+        checkLiveness: true,
       });
     } finally {
       process.stdout.write = origWrite;
@@ -430,6 +488,7 @@ describe('protect command', () => {
         ci: true,
         format: 'json',
         skipVerify: true,
+        checkLiveness: true,
       });
     } finally {
       process.stdout.write = origWrite;
@@ -512,7 +571,7 @@ describe('protect command', () => {
     expect(fs.existsSync(path.join(tempDir, 'CLAUDE.md'))).toBe(false);
   });
 
-  it('skips liveness verification with --skip-liveness', async () => {
+  it('makes no liveness request with --skip-liveness', async () => {
     const fakeKey = 'AIza' + 'N'.repeat(35);
     fs.writeFileSync(
       path.join(tempDir, 'config.ts'),
@@ -823,5 +882,166 @@ describe('protect command', () => {
       expect(report.keyFiles[0].findingId).toBe('CRED-CERTFILE');
       expect(report.keyFiles[0].severity).toBe('medium');
     });
+  });
+});
+
+/**
+ * protect asks a key's issuer about a found key only when --check-liveness is
+ * passed. The check sends the found Google API key in the URL of a GET to
+ * generativelanguage.googleapis.com, and for an AWS key pair a request to
+ * sts.amazonaws.com signed with the found secret. A run with no flag, a
+ * preview (--dry-run) included, sends neither.
+ *
+ * `fetch` is a stub in every cell, so no cell reaches an outside host.
+ * help-layout.test.ts reads the two flags from `protect --help`.
+ */
+describe('protect asks the issuer only with --check-liveness', () => {
+  const GOOGLE_HOST = 'https://generativelanguage.googleapis.com/';
+  // Built at run time so that no key-shaped literal sits in this file.
+  const planted = 'AI' + 'za' + 'Q'.repeat(35);
+  const NOT_CHECKED = 'Liveness not checked. --check-liveness asks the issuer and sends it the found key.';
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = createTempDir();
+    fs.writeFileSync(path.join(tempDir, 'package.json'), '{"name": "test"}');
+    fs.writeFileSync(path.join(tempDir, 'config.ts'), `const key = "${planted}";\n`);
+    vi.stubGlobal('fetch', mockFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ status: 403 });
+  });
+
+  afterEach(() => {
+    cleanupDir(tempDir);
+    vi.unstubAllGlobals();
+  });
+
+  /** Run `fn` and return what it wrote to stdout. */
+  async function stdoutOf(fn: () => Promise<unknown>): Promise<string> {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write;
+    process.stdout.write = ((chunk: any) => {
+      chunks.push(String(chunk));
+      return true;
+    }) as any;
+    try {
+      await fn();
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    return chunks.join('');
+  }
+
+  /** The URLs `fetch` was called with. */
+  function fetchedUrls(): string[] {
+    return mockFetch.mock.calls.map((call) => String(call[0]));
+  }
+
+  // A preview that stores nothing and changes no file.
+  const PREVIEW = { dryRun: true, ci: true, skipVerify: true, skipSign: true, skipGit: true } as const;
+
+  it('with no flag, fetch is never called and the JSON report has no livenessResults', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json' }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.totalFound).toBe(1);
+    expect(report.results[0].credential.findingId).toBe('DRIFT-001');
+    expect(report).not.toHaveProperty('livenessResults');
+    expect(out).not.toContain('Liveness not checked');
+  });
+
+  it('with no flag, a migration makes no request either', async () => {
+    const out = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ci: true, skipVerify: true, skipSign: true, skipGit: true, format: 'json' }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.migrated).toBe(1);
+    expect(report).not.toHaveProperty('livenessResults');
+  });
+
+  it('with checkLiveness, one request goes to the Google host and holds the found key', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json', checkLiveness: true }));
+
+    const urls = fetchedUrls();
+    expect(urls).toHaveLength(1);
+    expect(urls[0].startsWith(GOOGLE_HOST)).toBe(true);
+    expect(urls[0]).toContain(planted);
+    const report = JSON.parse(out);
+    expect(Object.keys(report.livenessResults)).toEqual(['GOOGLE_API_KEY']);
+    expect(report.livenessResults.GOOGLE_API_KEY).toMatchObject({ findingId: 'DRIFT-001', checked: true, live: false });
+  });
+
+  it('with checkLiveness and skipLiveness, fetch is never called', async () => {
+    const out = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ...PREVIEW, format: 'json', checkLiveness: true, skipLiveness: true }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
+  });
+
+  it('with skipLiveness alone, fetch is never called', async () => {
+    const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'json', skipLiveness: true }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
+  });
+
+  it('text output says once that liveness was not checked, when a Google or AWS key was found', async () => {
+    for (const flags of [{}, { skipLiveness: true }, { checkLiveness: true, skipLiveness: true }]) {
+      const out = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'text', ...flags }));
+      expect(out.split(NOT_CHECKED), JSON.stringify(flags)).toHaveLength(2);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('text output does not say it when the check ran, nor when no such key was found', async () => {
+    const checked = await stdoutOf(() =>
+      protect({ targetDir: tempDir, ...PREVIEW, format: 'text', checkLiveness: true }),
+    );
+    expect(checked).not.toContain('Liveness not checked');
+    expect(checked).toContain('Drift Verification Results');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // A key of another kind: there is no issuer check for it to skip.
+    mockFetch.mockClear();
+    fs.writeFileSync(path.join(tempDir, 'config.ts'), `const token = "${'gh' + 'p_' + 'aB3dE6gH9'.repeat(4)}";\n`);
+    const other = await stdoutOf(() => protect({ targetDir: tempDir, ...PREVIEW, format: 'text' }));
+    expect(other).toContain('Found 1 credential(s)');
+    expect(other).not.toContain('Liveness not checked');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('through the router, `protect` alone makes no request and has no livenessResults', async () => {
+    const out = await stdoutOf(() => dispatchCommand('protect', [tempDir, '--dry-run', '--ci'], { format: 'json' }));
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const report = JSON.parse(out);
+    expect(report.totalFound).toBe(1);
+    expect(report).not.toHaveProperty('livenessResults');
+  });
+
+  it('through the router, `protect --check-liveness` makes one request to the Google host', async () => {
+    const out = await stdoutOf(() =>
+      dispatchCommand('protect', [tempDir, '--dry-run', '--ci', '--check-liveness'], { format: 'json' }),
+    );
+
+    const urls = fetchedUrls();
+    expect(urls).toHaveLength(1);
+    expect(urls[0].startsWith(GOOGLE_HOST)).toBe(true);
+    expect(urls[0]).toContain(planted);
+    expect(Object.keys(JSON.parse(out).livenessResults)).toEqual(['GOOGLE_API_KEY']);
+  });
+
+  it('through the router, --skip-liveness beside --check-liveness makes no request', async () => {
+    const out = await stdoutOf(() =>
+      dispatchCommand('protect', [tempDir, '--dry-run', '--ci', '--check-liveness', '--skip-liveness'], { format: 'json' }),
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(JSON.parse(out)).not.toHaveProperty('livenessResults');
   });
 });

@@ -162,7 +162,9 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
     shape: 'sync',
     maxSimultaneousChildren: 1,
     spawns:
-      'execFileSync(npm pack | tar -czf) to build the own, sibling and poisoned tarballs, ' +
+      'execFileSync(npm pack | tar -czf | tar -tzf) to build and list the own, sibling and ' +
+      'poisoned tarballs, execFileSync(node scripts/generate-release-manifest.mjs) before the ' +
+      'own pack and for each release-manifest fixture, ' +
       'spawnSync(node scripts/release-artifact-review.mjs --tarball) per case (the script ' +
       'runs npm view, npm install into a probe prefix and the installed bin as its own ' +
       'children, one at a time), spawnSync(node -e) once to probe registry.npmjs.org and ' +
@@ -195,6 +197,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
     spawns:
       'spawnSync(node dist/index.js scan --fix ...) then spawnSync(node dist/index.js rollback ...), ' +
       'one at a time; each runs the bundled scanner as its own child',
+  },
+  'release/release-smoke-corpus-parity.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --import tsx scripts/release-smoke-corpus.ts) from a temporary copy, one at ' +
+      'a time; the harness runs two stub CLIs as its own children, one after the other',
   },
   'release/turbo-env-passthrough.test.ts': {
     shape: 'sync',
@@ -434,6 +443,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited to exit before the next, asynchronous so the in-process registry stub ' +
       'keeps answering while it runs',
   },
+  'repo/readme-walk.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(/bin/sh -c <a README command>) in a scratch HOME, OPENA2A_HOME, TMPDIR and cwd, ' +
+      'where opena2a and npx opena2a-cli on the PATH start node dist/index.js, one at a time',
+  },
   'repo/readme-walk-commands.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
@@ -442,5 +458,40 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'scratch HOME, TMPDIR and cwd, with stand-ins for npx, open and xdg-open first on the PATH ' +
       'and a preload that refuses connections to other hosts; plus spawnSync(node -e <one refused ' +
       'connection>) and spawnSync(<the npx stand-in>), one at a time',
+  },
+  'commands/identity-check-trust.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js identity create --type | check-trust --min-score | ' +
+      'check-trust --help) in a scratch HOME, OPENA2A_HOME and cwd, one at a time',
+  },
+  'commands/benchmark-run.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js benchmark run [--suite <dir>] | benchmark run --help | ' +
+      '--format json benchmark <dir>) with a scratch HOME and cwd, one at a time; the run ' +
+      'with --suite starts one vitest on a stand-in suite of three scenario files, as do the ' +
+      'in-process calls of benchmarkRun (some start a stand-in runner script instead), one ' +
+      'at a time; one spawnSync(node dist/index.js benchmark run) in a clean environment ' +
+      'with usage events printed and sent to a port fetch refuses',
+  },
+  'offline-fetch.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'execFile(node --input-type=module -e <a fetch of a host that never resolves>) once, ' +
+      'awaited, with a server of the test on 127.0.0.1 as its only proxy; on a runtime that ' +
+      'ignores NODE_USE_ENV_PROXY, execFile(tsx offline-scope-proxy-child.ts) after it, ' +
+      'awaited, never alongside the first (#556)',
+  },
+  'runtime/init-config-shape.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --import tsx model-call-probe-child.ts <mode> <arp.yaml>) in a scratch HOME ' +
+      'and cwd, one at a time; the child replaces its network functions with stand-ins that refuse ' +
+      'every call',
   },
 };

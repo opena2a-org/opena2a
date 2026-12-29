@@ -5,6 +5,7 @@ import * as crypto from 'node:crypto';
 import { bold, dim, green, yellow, red, cyan, gray } from '../util/colors.js';
 import { getVersion } from '../util/version.js';
 import { registryNameFor } from '../util/mcp-registry-name.js';
+import { describeRegistryFailure } from '../util/registry-failure.js';
 import {
   findMcpIdentityFile,
   legacyMcpIdentityPath,
@@ -198,6 +199,12 @@ interface TrustResult {
   trustScore: number | null;
   /** The registry's verdict string when it answered with a record (scored, notScanned), else null. */
   verdict: string | null;
+  /**
+   * Set when the lookup failed with an error: why, and what to do, in one
+   * line. It names the cause of a network failure and the wait the registry
+   * asked for, when the client reports them.
+   */
+  failure?: string;
 }
 
 interface TrustClient {
@@ -241,8 +248,23 @@ async function lookupTrust(
   } catch (err) {
     // A 404 is an answer: the registry holds no record of the package.
     const notFound = (err as { code?: unknown } | null)?.code === 'not_found';
-    return { registryName, trustLookup: notFound ? 'notInRegistry' : 'failed', trustScore: null, verdict: null };
+    if (notFound) return { registryName, trustLookup: 'notInRegistry', trustScore: null, verdict: null };
+    const failure = describeRegistryFailure(err);
+    return { registryName, trustLookup: 'failed', trustScore: null, verdict: null, ...(failure ? { failure } : {}) };
   }
+}
+
+/**
+ * The reasons the failed lookups gave, each once, with the number of servers
+ * it applies to. A registry that cannot be reached fails every lookup the same
+ * way, so the reason is printed once and not on every row.
+ */
+function failureReasons(results: Iterable<TrustResult | undefined>): { reason: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const r of results) {
+    if (r?.trustLookup === 'failed' && r.failure) counts.set(r.failure, (counts.get(r.failure) ?? 0) + 1);
+  }
+  return [...counts].map(([reason, count]) => ({ reason, count }));
 }
 
 function trustLabel(result: TrustResult | undefined): string {
@@ -324,6 +346,7 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
         verified: identityStatus.get(s.name)?.verified ?? false,
         registryName: trustResults.get(s)?.registryName ?? null,
         trustLookup: trustResults.get(s)?.trustLookup ?? 'failed',
+        trustLookupError: trustResults.get(s)?.failure ?? null,
         trustScore: trustResults.get(s)?.trustScore ?? null,
         verdict: trustResults.get(s)?.verdict ?? null,
       })),
@@ -421,6 +444,10 @@ async function handleAudit(options: McpCommandOptions): Promise<number> {
     ? `not looked up (--ci)${noPackageNote}`
     : `${trustCount} / ${lookedUpCount} looked up${notScannedNote}${failedNote}${noPackageNote}`;
   process.stdout.write(`  Trust scores:      ${trustLine}\n`);
+  for (const { reason, count } of failureReasons(trustResults.values())) {
+    const lookups = failedCount > 1 ? ` (${count} ${count === 1 ? 'lookup' : 'lookups'})` : '';
+    process.stdout.write(`  Lookup failed:     ${yellow(reason)}${lookups}\n`);
+  }
   process.stdout.write('\n');
 
   // The server name is a shell parameter that refuses when unset: pasted
@@ -602,7 +629,7 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
   }
 
   // Look up the trust score of the package the server runs
-  const trust = await lookupTrust(server, trustClientOnce());
+  const trust = await lookupTrust(server, options.ci ? null : trustClientOnce());
 
   // Compute fingerprint
   let fingerprint = '';
@@ -626,6 +653,7 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
       trustScore: trust.trustScore,
       registryName: trust.registryName,
       trustLookup: trust.trustLookup,
+      trustLookupError: trust.failure ?? null,
       createdAt: identity.createdAt,
     }, null, 2) + '\n');
     return passed ? 0 : 1;
@@ -644,6 +672,9 @@ async function handleVerify(options: McpCommandOptions): Promise<number> {
   const lookedUpAs = trust.registryName ? dim(` (${trust.registryName})`) : '';
   const trustText = trust.trustLookup === 'scored' ? cyan(String(trust.trustScore)) : trustLabel(trust);
   process.stdout.write(`  Trust score:     ${trustText}${lookedUpAs}\n`);
+  if (trust.trustLookup === 'failed' && trust.failure) {
+    process.stdout.write(`                   ${yellow(trust.failure)}\n`);
+  }
 
   process.stdout.write('\n');
 

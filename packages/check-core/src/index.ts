@@ -11,6 +11,9 @@
  *   - PackageNarrative wire types for skill + mcp rich-context (v1)
  *   - secret-rotation lookup (drives the rotate-this-key UX)
  *   - deterministic rule engine for verdict reasoning + action gradient
+ *   - one finding shape (FindingV1) with its JSON Schema, and mappings to
+ *     it from the scanner's, the rule engine's and the Registry client's
+ *     finding
  *
  * Rendering stays in `@opena2a/cli-ui` (renderCheckBlock /
  * renderNotFoundBlock / renderNextSteps / renderCheckRichBlock) —
@@ -95,3 +98,16 @@ export {
   type ScanStatus,
   type TrustVerdict,
 } from "./rule-engine.js";
+
+export {
+  findingV1Schema,
+  findingFromScanner,
+  findingFromRuleEngine,
+  findingFromRegistry,
+  type FindingV1,
+  type FindingSeverity,
+  type FindingCanonicalClass,
+  type FindingProducer,
+  type ScannerFindingInput,
+  type RegistryFindingInput,
+} from "./finding-schema.js";

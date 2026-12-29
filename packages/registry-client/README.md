@@ -127,14 +127,23 @@ The entry point exports seven values and no constants. The types it exports are 
 
 | Option | Required | Default | Meaning |
 |---|---|---|---|
-| `baseUrl` | yes | none | Where the registry is, for example `https://api.oa2a.org`. Must be an `http:` or `https:` URL. See [Requests, hosts and limits](#requests-hosts-and-limits). |
-| `userAgent` | yes | none | Sent as the `User-Agent` header of every request, in the form `<tool>/<version>`, for example `my-cli/1.2.3`. |
-| `timeoutMs` | no | `10000` | Time limit for one whole call, in milliseconds. |
+| `baseUrl` | yes | none | Where the registry is, for example `https://api.oa2a.org`. Must be an `http:` or `https:` URL with no query string, no fragment and no user name or password. See [Requests, hosts and limits](#requests-hosts-and-limits). |
+| `userAgent` | yes | none | Sent as the `User-Agent` header of every request, in the form `<tool>/<version>`, for example `my-cli/1.2.3`. No line break or other control character. |
+| `timeoutMs` | no | `10000` | Time limit for one whole call, in milliseconds: a number from 1 to 2147483647. |
 | `cache` | no | `true` | Keep answers of `checkTrust` and `batchQuery` in memory. |
-| `cacheTtlMs` | no | `60000` | How long a cached answer is reused, in milliseconds. |
+| `cacheTtlMs` | no | `60000` | How long a cached answer is reused, in milliseconds: a number, 0 or more. |
 | `fetch` | no | the global `fetch` | A replacement `fetch`, for tests. |
 
-The constructor throws a `TypeError` when `baseUrl` or `userAgent` is missing or empty, when `baseUrl` is not a URL, and when it is not `http:` or `https:`. No request is made at construction.
+The constructor checks every option and throws a `TypeError` whose message names the option at fault, so a mistyped option fails where it is written and not later as a `timeout` or `network` error on every call. It throws when:
+
+- `baseUrl` or `userAgent` is missing, empty or not a string;
+- `baseUrl` is not a URL, is not `http:` or `https:`, or contains a query string, a fragment, or a user name or password (the message does not repeat the URL in that last case);
+- `userAgent` contains a line break or another control character;
+- `timeoutMs` is not a finite number from 1 to 2147483647 (a string such as `"5000"` is refused, not converted);
+- `cacheTtlMs` is not a finite number, or is below 0;
+- `cache` is not a boolean, or `fetch` is not a function.
+
+No request is made at construction.
 
 The client has four methods.
 
@@ -143,6 +152,7 @@ The client has four methods.
 - Takes the package name (a non-empty string of at most 512 characters with no control characters) and, optionally, a package type such as `"mcp_server"`, which is sent to the registry as given.
 - Returns a promise of a `TrustAnswer`. The registry's fields are passed through unchanged: `name`, `trustLevel`, `trustScore`, `verdict` and, when the registry sends them, `packageId`, `type`, `packageType`, `scanStatus`, `communityScans`, `cveCount`, `recommendation`, `dependencies` (a `DependencyInfo`, whose `riskSummary` is a `DependencyRiskSummary`), `confidence` and `lastScannedAt`. The client adds one field, `found`: `true` when the answer has a `packageId` that is not the all-zero UUID.
 - The client never computes a trust level or score. It only checks them: a `trustLevel` that is present must be an integer from 0 to 4, and a `trustScore` that is present must be a number from 0 to 100. The registry may send the score as a 0-1 fraction or on a 0-100 scale; the client does not convert it. An answer that leaves either field out is accepted, so at run time the field can be `undefined` or `null` although its type is `number`.
+- An answer must have a `name` that is a string. A success status whose body has none, such as `{}`, is not an answer: the call rejects with `invalid_response` and nothing is cached, so it is never read as `found: false`.
 - Rejects with `PackageNotFoundError` when the registry answers 404, and with `RegistryApiError` for every other failure. An answer can also arrive with `found: false`, so check `found` as well as catching the error.
 - Use it when you have one package to decide about. A repeated call with the same name and type inside the cache time is answered from memory without a request.
 
@@ -151,7 +161,7 @@ The client has four methods.
 - Takes an array of `PackageQuery` objects: `{ name, type?, ecosystem? }`, where `ecosystem` is `"npm"` or `"pypi"`. Each name is checked as in `checkTrust`. The whole array goes out in one request; the client does not split it.
 - Returns a promise of a `BatchResponse`: `results`, an array of `TrustAnswer` checked and given `found` as above, and `meta` with `total` (the registry's count), `found` (the results with `found: true`, counted by the client) and `notFound` (`total` minus `found`).
 - Never rejects with `PackageNotFoundError`: packages the registry does not know are counted in `meta`, not thrown. A 404 here means the endpoint itself was not found, and rejects with a `RegistryApiError` whose code is `not_found`.
-- Use it for a dependency list or any set of more than a few packages. The cache treats the same set of packages in a different order as the same question.
+- Use it for a dependency list or any set of more than a few packages. The cache treats the same set of packages in a different order as the same question, and gives the results back in the order of the query that asks. That holds when the registry sent one result for each package; an answer with fewer or more results is reused only for a query in the same order.
 
 **`client.publishScan(submission, signer?)`** — send a scan result to the registry.
 
@@ -248,7 +258,7 @@ These are exported as types only, for TypeScript callers.
 
 ## Errors
 
-A call to `checkTrust`, `batchQuery` or `publishScan` that fails once its input has passed the checks rejects with one of the two classes below. The client never retries, so a retry is the caller's decision. Read `code`, not the message: the message of an HTTP failure is only `Registry API returned <status>`, and the detail is in `statusCode` and `body`.
+A call to `checkTrust`, `batchQuery` or `publishScan` that fails once its input has passed the checks rejects with one of the two classes below. The client never retries, so a retry is the caller's decision. Decide by `code`, not by the message. The message is written for a person: it says what happened and what to do, and it is safe to show to a user as it is. The message of an HTTP failure starts with `Registry API returned <status>`; the registry's own reason is in `body`.
 
 ### `PackageNotFoundError`
 
@@ -258,7 +268,13 @@ What to do: treat the package as unknown to the registry. Do not retry; the answ
 
 ### `RegistryApiError`
 
-What happened: any other failure. It carries `code` (a `RegistryErrorCode`), `statusCode` when the registry sent an HTTP status, and `body` when that status was not a success: the first 2048 bytes of the registry's answer, with `... [truncated]` added when there was more.
+What happened: any other failure. It carries:
+
+- `code`, a `RegistryErrorCode`: one of the values in the table below.
+- `statusCode`, when the registry sent an HTTP status.
+- `body`, when that status was not a success: the first 2048 bytes of the registry's answer, with `... [truncated]` added when there was more.
+- `retryAfterSeconds`, when a failed answer had a `Retry-After` header the client could read: the wait the registry asks for, in whole seconds. The header may give seconds or a date; a date is turned into seconds from now, a date in the past is `0`, and the value is never more than 86400 (one day). It is `undefined` when the header is absent or unreadable. The client does not wait: it reports the number and the caller decides.
+- `cause`, for `network`: the error the runtime raised. The runtime's own message is often only `fetch failed`; the client reads the reason from that error and puts it in the message, as in `Registry network error while connecting to localhost:8080: the connection was refused (ECONNREFUSED); check that the registry is running at that address and that the port in baseUrl is right`. The message tells apart a refused connection, a host name that was not found, a TLS certificate that was not accepted, a connection that was reset, a connection attempt that timed out and a host that could not be reached. For any other reason it repeats what the runtime said.
 
 | `code` | What happened | What to do next |
 |---|---|---|
@@ -266,16 +282,21 @@ What happened: any other failure. It carries `code` (a `RegistryErrorCode`), `st
 | `unauthorized` | The registry answered 401. | The client sends no credentials, so there is none to correct. Check that `baseUrl` is the registry you mean and whether a proxy or gateway in between asks for a login. `body` holds the text of the answer. |
 | `forbidden` | The registry answered 403. | As for `unauthorized`. Read `body` for the reason. |
 | `not_found` | `batchQuery` or `publishScan` got a 404: the endpoint is not there. | Check `baseUrl`. A retry will not help. |
-| `rate_limited` | The registry answered 429. | Wait, then retry. Ask less often, or use `batchQuery` in place of many `checkTrust` calls. The error does not carry the response headers, so choose the wait yourself. |
-| `server_error` | The registry answered 500 or above, or any other status that is not a success and has no code of its own (409, for example). | Read `statusCode`. For 500 and above, retry later. For anything else, read `body`. |
-| `network` | No answer arrived: the name did not resolve, the connection was refused or dropped, or TLS failed. `statusCode` is not set, unless the connection broke while the answer was being read. | Check the network and `baseUrl`, then retry. |
-| `timeout` | The call took longer than `timeoutMs`. `statusCode` is not set. | Retry, or set a larger `timeoutMs`. |
-| `invalid_response` | The registry answered with a success status, but the answer was larger than the size limit, was not JSON, or did not have the expected shape or value ranges. | Do not use the answer. Check that `baseUrl` points at the registry itself: a proxy or login page that answers 200 with HTML ends here. A retry rarely helps. |
+| `request_timeout` | The registry answered 408: it gave up waiting for the request to arrive. | Retry. If it repeats, check the connection between this machine and the registry. |
+| `conflict` | The registry answered 409: the request conflicts with what the registry already holds. | Read `body` for the reason. Do not retry unchanged. |
+| `payload_too_large` | The registry answered 413: the request body is larger than it accepts. | Send less in one call: fewer packages to `batchQuery`, or fewer findings to `publishScan`. |
+| `unprocessable` | The registry answered 422: it read the request and refused its content. | Fix the input. `body` holds the registry's reason. Do not retry unchanged. |
+| `rate_limited` | The registry answered 429. | Wait, then retry: for `retryAfterSeconds` seconds when it is set, otherwise for a time you choose. Ask less often, or use `batchQuery` in place of many `checkTrust` calls. |
+| `client_error` | The registry answered with any other status from 400 to 499. | Read `statusCode` and `body`. The request was at fault, so do not retry unchanged. |
+| `server_error` | The registry answered 500 or above. | Retry later, after `retryAfterSeconds` seconds when it is set. `body` holds the text of the answer. |
+| `network` | No answer arrived: the name did not resolve, the connection was refused or dropped, or TLS failed. `statusCode` is not set, unless the connection broke while the answer was being read. | Read the message: it names the reason and what to check. `cause` holds the runtime's error. Then retry. |
+| `timeout` | The call took longer than `timeoutMs`, counting the reading of the answer. `statusCode` is not set. | Retry, or set a larger `timeoutMs`. |
+| `invalid_response` | The registry answered, but not with something the client can use: a success status whose body was larger than the size limit, was not JSON, or did not have the expected shape or value ranges; or a status below 400 that is not a success, such as a redirect that was not followed. | Do not use the answer. Check that `baseUrl` points at the registry itself: a proxy or login page that answers 200 with HTML ends here. A retry rarely helps. |
 
 ```ts
 import { PackageNotFoundError, RegistryApiError } from "@opena2a/registry-client";
 
-const RETRY_LATER = new Set(["network", "timeout", "rate_limited", "server_error"]);
+const RETRY_LATER = new Set(["network", "timeout", "request_timeout", "rate_limited", "server_error"]);
 
 try {
   await client.checkTrust(name);
@@ -283,7 +304,9 @@ try {
   if (err instanceof PackageNotFoundError) {
     // Unknown to the registry.
   } else if (err instanceof RegistryApiError && RETRY_LATER.has(err.code)) {
-    // Worth another attempt after a pause.
+    // Worth another attempt after a pause: the one the registry asked for, or your own.
+    const waitSeconds = err.retryAfterSeconds ?? 5;
+    console.error(`${err.message} (next attempt in ${waitSeconds} s)`);
   } else {
     throw err;
   }
@@ -294,12 +317,12 @@ try {
 
 Two kinds of failure happen before any request and use the built-in classes.
 
-- `TypeError`, from the constructor (see above) and from `checkTrust` and `batchQuery` when a package name is empty, longer than 512 characters or contains a control character, or when a `type` contains a control character. Fix the input.
+- `TypeError`, from the constructor (see above); from `checkTrust` and `batchQuery` when a package name is empty, longer than 512 characters or contains a control character, or when a `type` contains a control character; from `batchQuery` when its argument is not an array of objects; and from `publishScan` when the submission cannot be written as JSON. The message starts with `RegistryClient:` and names what was wrong. Fix the input.
 - `Error`, from `FirstPartySigner`, `decodeSecretKey` and `firstPartySignerFromEnv` with `strict: true`, when a key or a field to sign is not usable. The message starts with `FirstPartySigner:` or `decodeSecretKey:` and names the field. Fix the key or the field. `publishScan` catches the signer's error itself and publishes unsigned.
 
 ## Requests, hosts and limits
 
-**Host.** The client has no default host. It talks only to the `baseUrl` you give it, and reads no environment variable or file to find one. The public OpenA2A Registry is at `https://api.oa2a.org`; that is the URL the `opena2a` CLI uses when its configuration names no other. To use another registry, such as a private one or a local test server, pass its URL as `baseUrl`. A path in `baseUrl` is kept as a prefix and trailing slashes are dropped; do not add a query string. `http:` is accepted as well as `https:`, so nothing but your `baseUrl` keeps requests encrypted. The client sets no redirect option, so redirects are followed the way `fetch` follows them by default.
+**Host.** The client has no default host. It talks only to the `baseUrl` you give it, and reads no environment variable or file to find one. The public OpenA2A Registry is at `https://api.oa2a.org`; that is the URL the `opena2a` CLI uses when its configuration names no other. To use another registry, such as a private one or a local test server, pass its URL as `baseUrl`. A path in `baseUrl` is kept as a prefix and trailing slashes are dropped. A query string, a fragment, or a user name or password in `baseUrl` is refused by the constructor. `http:` is accepted as well as `https:`, so nothing but your `baseUrl` keeps requests encrypted. The client sets no redirect option, so redirects are followed the way `fetch` follows them by default.
 
 **What a request sends.** Each method makes one request:
 
@@ -315,9 +338,9 @@ The client sets three headers: `Accept: application/json`, `User-Agent` with the
 
 **Size limits on an answer.** A successful answer is read up to 1 MiB (1,048,576 bytes) for `checkTrust` and `publishScan`, and up to 10 MiB (10,485,760 bytes) for `batchQuery`. When an answer is larger, reading stops at the limit and the call rejects with `invalid_response`. The body of a failed answer is read up to 2048 bytes and kept on the error as `body`.
 
-**Cache.** Answers of `checkTrust` and `batchQuery` are kept in memory for 60 seconds (`cacheTtlMs`) inside each client. Failures are not cached, and `publishScan` is never cached. Set `cache: false` to turn it off.
+**Cache.** Answers of `checkTrust` and `batchQuery` are kept in memory for 60 seconds (`cacheTtlMs`) inside each client. Failures are not cached, and `publishScan` is never cached. Set `cache: false` to turn it off. Each client keeps at most 1000 `checkTrust` answers and 50 `batchQuery` answers; when a new answer arrives at the limit, expired answers are dropped first and then the one stored longest ago. The cache holds its own copy of each answer and hands out a fresh copy on every hit, so changing an object you were given does not change what the next call returns.
 
-**Retries.** There are none. One call makes one request.
+**Retries.** There are none. One call makes one request. When the registry sends a `Retry-After` header with a failed answer, the client reports it as `retryAfterSeconds` on the error and leaves the waiting to the caller.
 
 ## License
 

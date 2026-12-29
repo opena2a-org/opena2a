@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { bold, green, yellow, red, cyan, dim, gray, white } from '../util/colors.js';
 import { Spinner } from '../util/spinner.js';
 import { severityLabel, formatDuration, table } from '../util/format.js';
+import { ensurePythonOsImport } from '../util/python-os-import.js';
 
 // --- Types ---
 
@@ -120,7 +121,12 @@ export interface ProtectOptions {
   format?: 'text' | 'json';
   /** Skip verification re-scan */
   skipVerify?: boolean;
-  /** Skip liveness verification for DRIFT findings (offline/CI) */
+  /**
+   * Ask the issuer whether a found Google API key or AWS key pair is live.
+   * Sends the key, or a request signed with it, to that issuer. Off unless set.
+   */
+  checkLiveness?: boolean;
+  /** Accepted for older scripts. With it there is no check, whatever checkLiveness says. */
   skipLiveness?: boolean;
   /** Path to write interactive HTML report */
   report?: string;
@@ -388,11 +394,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
     return keyFiles.length > 0 ? 1 : 0;
   }
 
-  // Phase 1.5: Liveness verification for DRIFT findings
+  // Phase 1.5: Liveness verification for DRIFT findings. It sends a found
+  // Google API key, or a request signed with a found AWS secret, to the key's
+  // issuer, so it runs only when --check-liveness asks for it.
   let livenessResults: Map<string, LivenessResult> | undefined;
   const hasDriftFindings = matches.some(m => m.findingId.startsWith('DRIFT-'));
+  const checkLiveness = options.checkLiveness === true && !options.skipLiveness;
 
-  if (hasDriftFindings && !options.skipLiveness) {
+  if (hasDriftFindings && checkLiveness) {
     if (!isJson) {
       spinner.update('Verifying credential drift (liveness check)...');
       spinner.start();
@@ -425,8 +434,8 @@ export async function protect(options: ProtectOptions): Promise<number> {
         }
       }
     }
-  } else if (hasDriftFindings && options.skipLiveness && !isJson) {
-    process.stdout.write(yellow('Liveness verification skipped (--skip-liveness)') + '\n\n');
+  } else if (matches.some(m => m.findingId === 'DRIFT-001' || m.findingId === 'DRIFT-002') && !isJson) {
+    process.stdout.write(yellow('Liveness not checked. --check-liveness asks the issuer and sends it the found key.') + '\n\n');
   }
 
   if (!isJson) {
@@ -1100,6 +1109,15 @@ function replaceInSource(credential: CredentialMatch): boolean {
   }
 
   if (newContent === content) return false; // nothing changed
+
+  if (ext === '.py') {
+    // The rewritten line calls os.environ.get: without `import os` it stops
+    // the program with NameError. A file too broken to place the import in
+    // with certainty is left as it was.
+    const withImport = ensurePythonOsImport(newContent);
+    if (withImport === null) return false;
+    newContent = withImport;
+  }
 
   fs.writeFileSync(credential.filePath, newContent, 'utf-8');
   return true;
