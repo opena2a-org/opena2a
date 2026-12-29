@@ -2,7 +2,7 @@
 
 Tier-1 usage telemetry SDK for OpenA2A CLIs and tools.
 
-Fires usage events (tool name, version, command name, success, duration, an optional outcome reason, platform, node major, install ID) to the OpenA2A Registry. Each event carries an install ID that identifies the machine, so the data is personal data; the ID is derived from the OS machine ID, and https://opena2a.org/privacy explains how the ID is made. The keys of the payload are listed under [What's collected](#whats-collected). **No content collection** — no file paths, no scanned content, no prompts, no responses, no env vars, no IP storage. Schema and rationale: [`opena2a.org/telemetry`](https://opena2a.org/telemetry) (canonical disclosure).
+Fires usage events (tool name, version, command name, success, duration, an optional outcome reason, platform, node major, install ID) to the OpenA2A Registry at `api.oa2a.org` (see [Where events are sent](#where-events-are-sent)). Each event carries an install ID that identifies the machine, so the data is personal data; the ID is derived from the OS machine ID, and https://opena2a.org/privacy explains how the ID is made. The keys of the payload are listed under [What's collected](#whats-collected). **No content collection** — no file paths, no scanned content, no prompts, no responses, no env vars, no IP storage. Schema and rationale: [`opena2a.org/telemetry`](https://opena2a.org/telemetry) (canonical disclosure).
 
 ## Install
 
@@ -21,14 +21,36 @@ await tele.track("scan", { success: true, durationMs: 312 });
 tele.error("scan", "HMA_TIMEOUT");
 ```
 
-- `init()` loads opt-out config from `~/.config/opena2a/telemetry.json` and `OPENA2A_TELEMETRY` env var, and suppresses telemetry entirely in CI, under `DO_NOT_TRACK`, under a test runner or in a temporary home directory (see [automatic suppression](#automatic-suppression)). **No first-run banner is emitted** (deliberate; see disclosure surfaces below).
-- `start()` fires a `start` event.
-- `track(name, fields?)` fires a `command` event with the command name and optional `success` / `durationMs` / `reason` (see [the `reason` field](#the-reason-field)).
-- `error(name, code)` fires an `error` event with the failure code.
-- `status()` returns `{ enabled, configPath, policyURL, installId }` for tools to build their own `--version` line and `telemetry` subcommand (see `@opena2a/cli-ui` helpers). `installId` is `null` while telemetry is off.
-- `successFromExitCode(exitCode, semanticSuccessCodes?)` translates `process.exitCode` to the `success` boolean. Default behavior follows POSIX security-tool convention (exit 0 and 1 = success; ≥ 2 = failure). The optional second argument lets dispatchers declare exit codes ≥ 2 that represent semantic outcomes (not crashes). See [crash-rate semantics](#crash-rate-semantics-for-success) below.
+`start()`, `track()` and `error()` send nothing until `init()` has run, and nothing while events are off (see [Switches](#switches)). Network failures, rate-limiting (429) and timeouts are swallowed: no function here throws or rejects because a request failed. **No first-run banner is emitted** (deliberate; see [disclosure surfaces](#disclosure-surfaces)).
 
-All methods are fire-and-forget. Network failures, rate-limiting (429), and timeouts are swallowed. Telemetry never blocks the calling tool.
+## Exports
+
+The entry point exports the names below and no others.
+
+- `init(opts)`: reads the switches, decides whether events are on for this process, and keeps the tool name and version that later events carry. It sends nothing.
+- `start()`: sends a `start` event. It returns at once, without waiting for the request.
+- `track(name, fields?)`: sends a `command` event with the command name and the optional `success`, `durationMs` and `reason` (see [the `reason` field](#the-reason-field)). Its promise resolves when the request has settled.
+- `error(name, code)`: sends an `error` event, whose `name` is the command name and the failure code joined by a colon. It returns at once.
+- `status()`: returns a `Status`, for a tool to build its `--version` line and its `telemetry` subcommand from (see the `@opena2a/cli-ui` helpers). It works before `init()`.
+- `setOptOut(enabled)`: writes the choice to the config file and returns the `Status` then in force. The argument is the state to save, so `setOptOut(false)` turns events off and `setOptOut(true)` turns them on.
+- `flush()`: waits until the requests in flight have settled. Call it before `process.exit()`; when the process ends on its own, the package waits by itself.
+- `successFromExitCode(exitCode, semanticSuccessCodes?)`: turns an exit code into the `success` boolean for `track()`. See [crash-rate semantics](#crash-rate-semantics-for-success).
+- `POLICY_URL`: the address of the policy page, `https://opena2a.org/telemetry`.
+- `USAGE_REASONS`: the array of the values `reason` may hold.
+- `InitOptions` (type): what `init()` takes, `{ tool, version }`.
+- `TrackFields` (type): the second argument of `track()`, `{ success?, durationMs?, reason? }`.
+- `Status` (type): what `status()` and `setOptOut()` return, `{ enabled, configPath, policyURL, installId, suppressedBy? }`. `installId` is `null` while events are off.
+- `SuppressionReason` (type): the values of `suppressedBy`, listed under [Turning events off](#turning-events-off).
+- `UsageEvent` (type): one event as it is sent, with the keys listed under [What's collected](#whats-collected).
+- `UsageReason` (type): one of the values in `USAGE_REASONS`.
+
+## Where events are sent
+
+Each event is one HTTPS POST to the OpenA2A Registry, at `https://api.oa2a.org/api/v1/telemetry/v1/event`, with the event as its JSON body. The package does not read the answer, and gives the request up after 2 seconds.
+
+`OPENA2A_TELEMETRY_URL` replaces that address: while it is set, every event goes to the URL it holds and none goes to `api.oa2a.org`. It is not an off switch.
+
+Not every call sends. An event that follows another within 200 ms in the same process is dropped, and so is one made while four requests are still in flight.
 
 ## Crash-rate semantics for `success`
 
@@ -71,18 +93,51 @@ Per the spec, this SDK does not emit a per-run CLI banner. Disclosure is discove
 1. **Policy page** — [`opena2a.org/telemetry`](https://opena2a.org/telemetry).
 2. **README section** — every consuming tool's README has a `## Telemetry` section.
 3. **`<tool> --version` line** — appended by `@opena2a/cli-ui`'s `versionLine()` helper.
-4. **`<tool> telemetry [on|off|status]`** — added by `@opena2a/cli-ui`'s `registerTelemetryCommand()` helper.
+4. **`<tool> telemetry [on|off|status]`** — built with `@opena2a/cli-ui`'s `runTelemetryCommand()` helper.
 
-## Opt-out
+## Switches
 
-Three ways to disable, in precedence order:
+Events are on unless a switch below turns them off. This package reads every switch in this section itself, so each one works the same way in every tool built on it, `opena2a` included. [The `opena2a` CLI](#switches-of-the-opena2a-cli) adds a subcommand of its own.
 
-1. **Per-invocation** — `OPENA2A_TELEMETRY=off` (also `0`, `false`, `no`; case-insensitive, surrounding whitespace ignored).
-2. **Persistent** — `<tool> telemetry off` (writes exactly `{"enabled": false}` to `~/.config/opena2a/telemetry.json`).
-3. **Direct edit** — `~/.config/opena2a/telemetry.json` → `{"enabled": false}`.
+### Turning events off
 
-While telemetry is off, for any of these reasons or the
-[automatic suppression](#automatic-suppression) below, no install ID exists.
+A variable in this table counts as set when it holds any value but an empty one, `0`, `false` or `no`, in any letter case and with the spaces around it ignored.
+
+| Switch | Events are off when | `suppressedBy` |
+|--------|---------------------|----------------|
+| `OPENA2A_TELEMETRY` | its value is `off`, `0`, `false` or `no` (any letter case, spaces around it ignored). Nothing turns events back on | `"env-opt-out"` |
+| the config file | it holds `"enabled": false`. `setOptOut(false)` writes exactly that; so does an edit by hand | none |
+| `DO_NOT_TRACK` | it is set. Nothing turns events back on | `"do-not-track"` |
+| `CI`, `CONTINUOUS_INTEGRATION` | either is set | `"ci"` |
+| `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`, `DRONE`, `TEAMCITY_VERSION`, `TF_BUILD`, `CODEBUILD_BUILD_ID`, `APPVEYOR`, `BITBUCKET_BUILD_NUMBER`, `HEROKU_TEST_RUN_ID`, `SEMAPHORE`, `WOODPECKER_CI`, `NETLIFY`, `VERCEL`, `CF_PAGES` | any of these CI vendor markers is set | `"ci"` |
+| `VITEST`, `JEST_WORKER_ID`, `NODE_TEST_CONTEXT` | any of these test runner markers is set | `"test-runner"` |
+| a temporary home | the config directory or the home directory is inside the system temporary directory | `"ephemeral-home"` |
+
+The config file is `~/.config/opena2a/telemetry.json`, or `$XDG_CONFIG_HOME/opena2a/telemetry.json` when `XDG_CONFIG_HOME` is set.
+
+The last column is what `status()` reports in `suppressedBy`. When more than one row applies, `"env-opt-out"` is reported before any other; `"enabled": false` in the config file then hides the rest, with no `suppressedBy`; the others follow in the order of the table.
+
+### Turning events back on
+
+`OPENA2A_TELEMETRY` set to `on`, `1`, `true` or `yes` turns events back on where `"ci"`, `"test-runner"` or `"ephemeral-home"` would hold them off, and nowhere else: it does not undo `"enabled": false` in the config file, and it does not undo `DO_NOT_TRACK`. `setOptOut(true)` undoes `"enabled": false` and nothing else. See [automatic suppression](#automatic-suppression) for the reasons.
+
+### Printing events
+
+`OPENA2A_TELEMETRY_DEBUG=print` writes each event to stderr just before it is sent (see [Audit](#audit)). It prints what is sent and nothing more: while events are off, nothing is printed.
+
+### Switches of the `opena2a` CLI
+
+`opena2a` starts this package, so every switch above works on it unchanged. Two things are the CLI's own and not part of this package:
+
+- `opena2a telemetry off`, `opena2a telemetry on` and `opena2a telemetry status`. The first two call `setOptOut()`, so they write the config file above; the third prints `status()`. Another tool has such a subcommand only when it adds one.
+- A second reading of `DO_NOT_TRACK`, by the same rule. When the variable is set, the CLI starts this package with `OPENA2A_TELEMETRY=off`, so events stay off even with a version of this package that does not read `DO_NOT_TRACK`.
+
+`opena2a` has no command-line flag that turns events off.
+
+## No install ID while events are off
+
+While events are off, for any reason in the table under
+[Turning events off](#turning-events-off), no install ID exists.
 None is derived (no machine-id read, no `ioreg` or `reg query` probe, no
 hostname hash), `status().installId` is `null`, and an ID stored by an earlier
 run is deleted from `telemetry.json` on the next run. An explicit
@@ -93,11 +148,10 @@ run is deleted from `telemetry.json` on the next run. An explicit
 Telemetry is **off by default** in these cases, with no configuration:
 
 - **CI / build environments** — detected via `CI`, `CONTINUOUS_INTEGRATION`, or a
-  vendor marker (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, `JENKINS_URL`,
-  `TF_BUILD`, `VERCEL`, `NETLIFY`, and others). `CI=false` / `CI=0` is honored as
-  "not CI".
+  vendor marker (the full list is under [Turning events off](#turning-events-off)).
+  `CI=false` / `CI=0` is honored as "not CI".
 - **`DO_NOT_TRACK`** — the [cross-vendor convention](https://consoledonottrack.com/).
-  Any value other than `0` / `false` / `no` opts out.
+  Any value other than an empty one, `0`, `false` or `no` opts out.
 - **Test runners**: `VITEST`, `JEST_WORKER_ID` or `NODE_TEST_CONTEXT` is set. Vitest,
   Jest and `node --test` set these in the processes that run tests, and a CLI a test
   spawns inherits them. `NODE_ENV=test` is not used: applications set it for their own
@@ -178,7 +232,7 @@ Runtime audit of every payload:
 OPENA2A_TELEMETRY_DEBUG=print dvaa scan ./agent
 ```
 
-Each event is echoed to stderr in JSON before sending, as one line. A command event:
+Each event that is sent is echoed to stderr in JSON just before the request, as one line. The value `print` is read in any letter case; no other value prints. A command event:
 
 ```
 [opena2a:telemetry] {"tool":"dvaa","version":"0.8.1","install_id":"<install ID>","event":"command","platform":"darwin","node_major":24,"name":"scan","success":true,"duration_ms":312}
@@ -188,18 +242,20 @@ Each event is echoed to stderr in JSON before sending, as one line. A command ev
 
 Only these keys, spelled as `OPENA2A_TELEMETRY_DEBUG=print` prints them:
 
-| Key           | Example                     | Purpose                          |
-|---------------|-----------------------------|----------------------------------|
-| `tool`        | `"dvaa"`                    | Which tool fired the event       |
-| `version`     | `"0.8.1"`                   | Version distribution             |
-| `install_id`  | a UUID-shaped string derived from the OS machine ID (see [the install ID](#the-install-id)) | Unique-installs aggregate (DAU)  |
-| `event`       | `"install" \| "start" \| "command" \| "error"` | Event class |
-| `platform`    | `"darwin"`                  | Platform distribution            |
-| `node_major`  | `24`                        | Node-version-support planning    |
-| `name`        | `"scan"` (command events), `"scan:HMA_TIMEOUT"` (error events: the command name and the failure code). The command name is sent only when it matches `^[a-z][a-z0-9-]{0,31}$`, else `unknown` is sent in its place. The failure code is sent only when it matches `^[A-Za-z][A-Za-z0-9_]{0,31}$`, else `UNKNOWN` is sent in its place. The joined value is cut at 64 characters | Command-use heatmap |
-| `success`     | `true` (command events, when the tool passes it); always `false` on error events | Success rate per command |
-| `duration_ms` | `312` (command events, when the tool passes it) | Latency aggregate per command |
-| `reason`      | `"refused"` (command events, optional) | Outcome mix per command (one of six static values). **Pending:** not in a published release yet; see [the `reason` field](#the-reason-field) |
+| Key           | Sent on | Example                     | Purpose                          |
+|---------------|---------|-----------------------------|----------------------------------|
+| `tool`        | `start`, `command`, `error` | `"dvaa"`                    | Which tool fired the event       |
+| `version`     | `start`, `command`, `error` | `"0.8.1"`                   | Version distribution             |
+| `install_id`  | `start`, `command`, `error` | a UUID-shaped string derived from the OS machine ID (see [the install ID](#the-install-id)) | Unique-installs aggregate (DAU)  |
+| `event`       | `start`, `command`, `error` | `"start"`, `"command"` or `"error"`: the function that sent it | Event class |
+| `platform`    | `start`, `command`, `error` | `"darwin"`                  | Platform distribution            |
+| `node_major`  | `start`, `command`, `error` | `24`                        | Node-version-support planning    |
+| `name`        | `command`, `error` | `"scan"` (command events), `"scan:HMA_TIMEOUT"` (error events: the command name and the failure code). The command name is sent only when it matches `^[a-z][a-z0-9-]{0,31}$`, else `unknown` is sent in its place. The failure code is sent only when it matches `^[A-Za-z][A-Za-z0-9_]{0,31}$`, else `UNKNOWN` is sent in its place. The joined value is cut at 64 characters | Command-use heatmap |
+| `success`     | `command` (when passed), `error` | `true`; always `false` on error events | Success rate per command |
+| `duration_ms` | `command` (when passed) | `312` | Latency aggregate per command |
+| `reason`      | `command` (when passed) | `"refused"` | Outcome mix per command (one of six static values). **Pending:** not in a published release yet; see [the `reason` field](#the-reason-field) |
+
+The second column names the events that carry the key: a `start` event holds the six keys of the first six rows and no other, a `command` event adds `name` and whichever of `success`, `duration_ms` and `reason` the tool passed to `track()`, and an `error` event adds `name` and `success`. The `UsageEvent` type also allows `"install"` as the value of `event`; no function of this package sends it.
 
 The keys on the wire are snake_case. `durationMs` in `track()` and `installId` in `status()` and in `~/.config/opena2a/telemetry.json` are the SDK's names for `duration_ms` and `install_id`; no event carries a key spelled that way. A key whose value was not given, such as `success` or `duration_ms` on a `track(name)` call with no fields, is left out of the JSON.
 
