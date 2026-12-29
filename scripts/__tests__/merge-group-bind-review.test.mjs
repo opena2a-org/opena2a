@@ -521,6 +521,13 @@ for (const c of BIND_CASES) {
 const PASSED = (runs) =>
   `The review of pull request #${PR} at ${H} passed: ${runs} run(s), every attempt concluded with success.`;
 
+// A cancelled review is refused with its own text: the cancelled run stays
+// listed for the head, so the line says that a later success does not lift it
+// and what does.
+const CANCELLED_NOTE =
+  'A cancelled review fails the merge group even when a later run or attempt on the same head succeeded: ' +
+  'push a new commit to the pull request, let the review pass on the new head, and queue it again.';
+
 const RELAY_CASES = [
   // Passing.
   { name: 'one run, one attempt, success', passes: 1 },
@@ -537,13 +544,36 @@ const RELAY_CASES = [
   },
 
   // Each verdict an attempt can carry other than success.
-  ...['failure', 'cancelled', 'timed_out', 'skipped', 'neutral', 'action_required', 'stale', 'startup_failure'].map(
+  ...['failure', 'timed_out', 'skipped', 'neutral', 'action_required', 'stale', 'startup_failure'].map(
     (verdict) => ({
       name: `an attempt concluded ${verdict}`,
       fixtures: { [attemptKey(7, 1)]: { conclusion: verdict } },
       reason: `Review run 7 at ${H}, attempt 1 of 1, concluded '${verdict}', not success. https://example.test/runs/7`,
     }),
   ),
+  {
+    name: 'the only run was cancelled',
+    fixtures: { [attemptKey(7, 1)]: { conclusion: 'cancelled' } },
+    reason: `Review run 7 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://example.test/runs/7`,
+  },
+  {
+    name: 'a run was cancelled and a later run on the same head succeeded',
+    fixtures: {
+      [RUNS_KEY]: { total_count: 2, workflow_runs: [reviewRun(8), reviewRun(7)] },
+      [attemptKey(7, 1)]: { conclusion: 'cancelled' },
+      [attemptKey(8, 1)]: { conclusion: 'success' },
+    },
+    reason: `Review run 7 at ${H}, attempt 1 of 1, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://example.test/runs/7`,
+  },
+  {
+    name: 'a cancelled attempt re-run to success',
+    fixtures: {
+      [RUNS_KEY]: { total_count: 1, workflow_runs: [reviewRun(7, { run_attempt: 2 })] },
+      [attemptKey(7, 1)]: { conclusion: 'cancelled' },
+      [attemptKey(7, 2)]: { conclusion: 'success' },
+    },
+    reason: `Review run 7 at ${H}, attempt 1 of 2, concluded 'cancelled', not success. ${CANCELLED_NOTE} https://example.test/runs/7`,
+  },
   {
     name: 'an attempt carries no conclusion',
     fixtures: { [attemptKey(7, 1)]: { conclusion: null } },
@@ -652,6 +682,21 @@ for (const c of RELAY_CASES) {
     );
   });
 }
+
+test('review relay header: says a cancelled run fails the group even when a later run on the head succeeded', () => {
+  const lines = readFileSync(RELAY_WORKFLOW, 'utf8').split('\n');
+  const header = lines
+    .slice(0, lines.findIndex((line) => !line.startsWith('#')))
+    .map((line) => line.replace(/^# ?/, ''))
+    .join(' ');
+  for (const phrase of [
+    'A cancelled run or attempt counts as one that did not succeed, and it stays listed for H.',
+    'The merge group then fails even when a later run on that head succeeded',
+    'The remedy is to push a new commit to the pull request, let the review pass on the new head, and queue it again.',
+  ]) {
+    assert.ok(header.includes(phrase), `the header of review-merge-group.yml carries: ${phrase}`);
+  }
+});
 
 // --- The bind, through the gate ------------------------------------------------
 
