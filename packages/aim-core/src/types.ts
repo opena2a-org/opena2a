@@ -6,6 +6,8 @@ export interface AIMCoreOptions {
   dataDir?: string;
   /** Optional AIM server URL for fleet reporting */
   serverUrl?: string;
+  /** Agent type to store with the identity when this instance creates it. An identity that already exists is not changed: use setAgentType() for that */
+  agentType?: string;
 }
 
 /** Ed25519 identity for an agent */
@@ -16,6 +18,8 @@ export interface AIMIdentity {
   publicKey: string;
   /** Agent name from config */
   agentName: string;
+  /** Agent type (e.g. "custom"), when one was given. Informational: it is stored as given and not verified */
+  agentType?: string;
   /** ISO timestamp of identity creation */
   createdAt: string;
 }

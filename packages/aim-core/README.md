@@ -74,6 +74,7 @@ Five extended hints add a bonus on top of the eight factors: `sessionsProtected`
 |--------|-------------|
 | `getOrCreateIdentity()` | Load the identity from `dataDir`, creating an Ed25519 keypair on the first call |
 | `hasIdentity()` | Whether an identity exists in `dataDir`, without creating one |
+| `setAgentType(agentType)` | Store the agent type of the existing identity, in place of the one it has; the key pair stays as it is |
 | `sign(data)` | Sign bytes with the agent's private key |
 | `verify(data, signature, publicKey)` | Verify a signature against a public key (base64 string or `Uint8Array`) |
 | `logEvent(event)` | Append `{ plugin, action, target, result, metadata? }` to the local audit log |
@@ -85,7 +86,7 @@ Five extended hints add a bonus on top of the eight factors: `sessionsProtected`
 | `calculateTrust()` | Compute the 0-100 trust score and its eight factors |
 | `setTrustHints(hints)` | Report the factors the library cannot observe itself |
 
-Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `getOrCreateIdentity`, `hasIdentity`, `sign`, `verify`, `logEvent`, `readAuditLog`, `verifyAuditLog`, `loadPolicy`, `savePolicy`, `checkCapability`, `calculateTrust`); each takes the data directory, the policy or the key as an explicit argument.
+Lower-level functions are exported as well (`createIdentity`, `loadIdentity`, `getOrCreateIdentity`, `hasIdentity`, `setAgentType`, `sign`, `verify`, `logEvent`, `readAuditLog`, `verifyAuditLog`, `loadPolicy`, `savePolicy`, `checkCapability`, `calculateTrust`); each takes the data directory, the policy or the key as an explicit argument.
 
 ## Audit log format
 
@@ -127,7 +128,7 @@ A line without `sig` fails when a signed line comes before it, or when `dataDir`
 
 ## Storage
 
-Identity, audit log and policy live in `dataDir`, which defaults to `$OPENA2A_HOME/aim-core`, or `~/.opena2a/aim-core` when `OPENA2A_HOME` is unset. The identity file holds the private key and is created with mode 600; pass a `dataDir` outside the project tree. Creating an identity appends one event to the audit log, `audit.jsonl`: its `type` is `identity_created`, its `agentId` and `target` are the new agent ID, its `plugin` is `aim-core`, and it holds no key. The vault (`getVault()`) lives in `vault/` under the same root. A vault an earlier release created at `~/.aim/vault` stays in use until the new directory exists, unless `OPENA2A_HOME` is set.
+Identity, audit log and policy live in `dataDir`, which defaults to `$OPENA2A_HOME/aim-core`, or `~/.opena2a/aim-core` when `OPENA2A_HOME` is unset. The identity file holds the private key and is created with mode 600; pass a `dataDir` outside the project tree. It also holds the agent type as `agentType` when one is given: `new AIMCore({ agentName, agentType: 'custom' })` stores it when that instance creates the identity, and `getIdentity()` returns it. The type is informational: it is stored as given and not verified. Creating an identity appends one event to the audit log, `audit.jsonl`: its `type` is `identity_created`, its `agentId` and `target` are the new agent ID, its `plugin` is `aim-core`, and it holds no key. The vault (`getVault()`) lives in `vault/` under the same root. A vault an earlier release created at `~/.aim/vault` stays in use until the new directory exists, unless `OPENA2A_HOME` is set.
 
 ## License
 

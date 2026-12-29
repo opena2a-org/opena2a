@@ -18,8 +18,8 @@ function deriveAgentId(publicKey: Uint8Array): string {
   return `aim_${b64}`;
 }
 
-/** Generate a new Ed25519 keypair and store it */
-export function createIdentity(dataDir: string, agentName: string): StoredIdentity {
+/** Generate a new Ed25519 keypair and store it, with the agent type when one is given */
+export function createIdentity(dataDir: string, agentName: string, agentType?: string): StoredIdentity {
   const keypair = nacl.sign.keyPair();
 
   const identity: StoredIdentity = {
@@ -27,9 +27,19 @@ export function createIdentity(dataDir: string, agentName: string): StoredIdenti
     publicKey: Buffer.from(keypair.publicKey).toString('base64'),
     secretKey: Buffer.from(keypair.secretKey).toString('base64'),
     agentName,
+    ...(agentType ? { agentType } : {}),
     createdAt: new Date().toISOString(),
   };
 
+  writeIdentityFile(dataDir, identity);
+
+  recordIdentityCreated(dataDir, identity.agentId);
+
+  return identity;
+}
+
+/** Write identity.json, owner-only, through a temporary file that is renamed into place. */
+function writeIdentityFile(dataDir: string, identity: StoredIdentity): void {
   // The same directory holds the audit log; whichever write creates it makes it owner-only.
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const identityPath = path.join(dataDir, IDENTITY_FILE);
@@ -48,10 +58,21 @@ export function createIdentity(dataDir: string, agentName: string): StoredIdenti
     flag: 'wx',
   });
   fs.renameSync(tmpPath, identityPath);
+}
 
-  recordIdentityCreated(dataDir, identity.agentId);
-
-  return identity;
+/**
+ * Store `agentType` as the type of the identity in dataDir, in place of the one it has, if any.
+ * The key pair and every other field of the file stay as they are. Throws when dataDir holds no
+ * identity, or one that cannot be read: it never creates or replaces a key.
+ */
+export function setAgentType(dataDir: string, agentType: string): AIMIdentity {
+  const stored = readIdentity(dataDir);
+  if (!stored) {
+    throw new Error('No identity found. Call getIdentity() first to generate a keypair.');
+  }
+  const updated: StoredIdentity = { ...stored, agentType };
+  writeIdentityFile(dataDir, updated);
+  return publicIdentity(updated);
 }
 
 /**
@@ -134,18 +155,21 @@ export function hasIdentity(dataDir: string): boolean {
   return loadIdentity(dataDir) !== null;
 }
 
-/** Get or create the agent's identity. Returns the public-facing identity (no secret key). */
-export function getOrCreateIdentity(dataDir: string, agentName: string): AIMIdentity {
-  let stored = loadIdentity(dataDir);
-  if (!stored) {
-    stored = createIdentity(dataDir, agentName);
-  }
+/**
+ * Get or create the agent's identity. Returns the public-facing identity (no secret key).
+ * `agentType` is stored only when this call creates the identity.
+ */
+export function getOrCreateIdentity(dataDir: string, agentName: string, agentType?: string): AIMIdentity {
+  return publicIdentity(loadIdentity(dataDir) ?? createIdentity(dataDir, agentName, agentType));
+}
 
-  // Return public identity only (strip secret key)
+/** The public fields of a stored identity: the secret key is left out. */
+function publicIdentity(stored: StoredIdentity): AIMIdentity {
   return {
     agentId: stored.agentId,
     publicKey: stored.publicKey,
     agentName: stored.agentName,
+    ...(typeof stored.agentType === 'string' && stored.agentType !== '' ? { agentType: stored.agentType } : {}),
     createdAt: stored.createdAt,
   };
 }
