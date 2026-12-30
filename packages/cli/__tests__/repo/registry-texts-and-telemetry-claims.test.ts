@@ -33,7 +33,7 @@ function occurrences(haystack: string, needle: string): number {
 /** The advisories module header. */
 const ADVISORIES_HEADER = 'Called during `opena2a init` and `opena2a review` to show the advisories the Registry has published for packages in the project.';
 /** The reason given for `opena2a config contribute on`. */
-const CONTRIBUTE_REASON = 'Share scans with the OpenA2A Registry: summaries are counted in its public statistics, and `detect` and the JSON output of `scan` also send their findings';
+const CONTRIBUTE_REASON = 'Share scans with the OpenA2A Registry: summaries are counted in its public statistics, and `detect` also sends the findings of an installed MCP server package';
 /** The doc comment on the check block's count of shared scans. */
 const SHARED_SCANS_DOC = 'Number of shared scans the Registry counts for the package in the last 90 days; absent when they carry fewer than three distinct contributor tokens. The Registry does not verify them.';
 /** The README clause on what the contribution flow becomes. */
@@ -44,7 +44,7 @@ const COUNT_CLAUSE = 'and the number of shared scans counted for it in the last 
 /** Byte length and the first 8 hex digits of the SHA-256 of each text, as ruled. */
 const RULED: ReadonlyArray<readonly [text: string, bytes: number, sha256Prefix: string]> = [
   [ADVISORIES_HEADER, 128, '7ca42a73'],
-  [CONTRIBUTE_REASON, 154, 'bdc6d967'],
+  [CONTRIBUTE_REASON, 158, '3eecf03b'],
   [SHARED_SCANS_DOC, 183, '299be7bd'],
   [CONTRIBUTION_FLOW, 35, 'ba174d05'],
   [COUNT_CLAUSE, 101, 'e2768677'],
@@ -71,7 +71,8 @@ const README_CONTRIBUTION = `${CONTRIBUTION_PREMISE}${CONTRIBUTION_FLOW}${FLOW_R
 /** The texts these replaced, as they read before. */
 const REPLACED = {
   advisoriesHeader: 'Called during `opena2a init` and `opena2a review` to surface intelligence from community scan reports.',
-  contributeReason: 'Help the community -- share scan summaries',
+  contributeReason: 'Share scans with the OpenA2A Registry: summaries are counted in its public statistics, and `detect` and the JSON output of `scan` also send their findings',
+  contributeReasonFirst: 'Help the community -- share scan summaries',
   sharedScansDoc: 'Count of independent community scans backing the score.',
   runtimeComment: 'Opt-in: join Global Threat Intelligence Network for ARP runtime telemetry (POST /v1/telemetry/runtime)',
   contributeHelp: 'Share scan summaries with OpenA2A community',
@@ -116,6 +117,7 @@ describe('the texts on what the CLI sends to the Registry and what it counts', (
     const source = read('packages/cli/src/contextual/advisor.ts');
     expect(occurrences(source, `reason: '${CONTRIBUTE_REASON}',`)).toBe(1);
     expect(occurrences(source, REPLACED.contributeReason)).toBe(0);
+    expect(occurrences(source, REPLACED.contributeReasonFirst)).toBe(0);
   });
 
   it('the check block documents its count of shared scans with the ruled comment', () => {
