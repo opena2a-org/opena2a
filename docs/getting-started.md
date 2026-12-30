@@ -4,13 +4,13 @@ A first run of the OpenA2A CLI, in three steps: check Node.js, assess a project,
 
 ## 1. Check the prerequisite
 
-The CLI needs Node.js 20.19 or later. Print the version you have:
+The CLI needs Node.js 22.12 or later. Print the version you have:
 
 ```bash
 node --version
 ```
 
-**Confirm:** the version printed is `v20.19.0` or higher.
+**Confirm:** the version printed is `v22.12.0` or higher.
 
 ## 2. Assess a project
 

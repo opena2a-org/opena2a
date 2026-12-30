@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { generateGitHubAction } from '../../src/commands/create/templates.js';
 
 // The Node.js floor a package declares in `engines.node` is a promise to the
 // people who install it: every version it admits must be one that every
@@ -11,6 +12,11 @@ import * as path from 'path';
 // require Node 20.19 or 20. This test walks each workspace's runtime
 // dependency tree in package-lock.json, as `npm ls --omit=dev --all` does,
 // and compares every `engines.node` range it finds with the declared floor.
+// The floor was then `>=20.19.0`, which admits Node.js 21 and the 22 releases
+// before 22.12. The scanner the CLI runs, hackmyagent, supports
+// `^20.19.0 || >=22.12.0` from 0.34.0 on, so a floor of 20.19 could not hold
+// once that release is pinned. The floor is `>=22.12.0`, raised before the
+// pin, and the scanner's range is held below so that it stays inside it.
 // Contributors also install the devDependencies of the root and of every
 // workspace (eslint, typescript, turbo, vitest, tsx). Several of those skip
 // Node.js releases above the floor, so CONTRIBUTING.md states the range of
@@ -274,7 +280,35 @@ describe('engines.node admits only Node versions the runtime dependency tree adm
   }
 });
 
-// "Development: Node.js `^20.19.0 || ^22.13.0 || >=24`".
+// The scanner's supported range from hackmyagent 0.34.0 on. The release the
+// lockfile pins today may declare a wider one; when the pin moves, the walk
+// above reads the range from the lockfile, and this statement of it keeps the
+// floor from being lowered to a release the scanner refuses in the meantime.
+const SCANNER_NODE_RANGE = '^20.19.0 || >=22.12.0';
+
+describe('engines.node admits only Node versions the scanner supports', () => {
+  for (const rel of ['.', 'packages/cli']) {
+    const manifest = readManifest(rel);
+    it(`${manifest.name} (${rel === '.' ? 'workspace root' : rel}) admits no release outside ${SCANNER_NODE_RANGE}`, () => {
+      const floor = declaredFloor(manifest.engines!.node!);
+      expect(
+        admitsEverythingFrom(floor, SCANNER_NODE_RANGE),
+        `engines.node "${manifest.engines!.node}" admits a Node.js release that ${SCANNER_NODE_RANGE} does not`,
+      ).toBe(true);
+    });
+  }
+
+  it('the workspace root and opena2a-cli declare the same floor', () => {
+    expect(readManifest('.').engines!.node).toBe(readManifest('packages/cli').engines!.node);
+  });
+
+  it('package-lock.json records the floor each of the two manifests declares', () => {
+    expect(lock.packages[''].engines?.node).toBe(readManifest('.').engines!.node);
+    expect(lock.packages['packages/cli'].engines?.node).toBe(readManifest('packages/cli').engines!.node);
+  });
+});
+
+// "Development: Node.js `^22.13.0 || >=24`".
 const DEV_RANGE_STATEMENT = /Development:\s*Node\.js\s*`([^`]+)`/g;
 
 describe('CONTRIBUTING.md states the Node.js releases the development tree admits', () => {
@@ -319,25 +353,163 @@ const FLOOR_DOCS: Array<{ file: string; manifest: string }> = [
   { file: 'README.md', manifest: 'packages/cli' },
   { file: 'packages/cli/README.md', manifest: 'packages/cli' },
   { file: 'CONTRIBUTING.md', manifest: '.' },
+  { file: 'llm-instructions.md', manifest: 'packages/cli' },
+  { file: 'docs/getting-started.md', manifest: 'packages/cli' },
   ...fs
     .readdirSync(path.join(REPO_ROOT, 'docs', 'use-cases'))
     .filter(f => f.endsWith('.md'))
     .map(f => ({ file: `docs/use-cases/${f}`, manifest: 'packages/cli' })),
 ];
 
-// "Node.js 20.19 or later", "Node.js >= 20.19", "Node.js 20.19+".
+// "Node.js 22.12 or later", "Node.js >= 22.12", "Node.js 22.12+".
 const FLOOR_STATEMENT = /Node(?:\.js)?\s*(?:>=\s*(\d+(?:\.\d+){0,2})|(\d+(?:\.\d+){0,2})(?:\+|\s+or\s+later))/g;
 
-// A CI runtime a doc tells the reader to use. A partial version floats to
-// the newest release under it, as setup-node and the image tags do.
-const CI_RUNTIME = /(?:node-version:\s*['"]?|image:\s*node:|cimg\/node:)(\d+(?:\.\d+){0,2})/g;
+// A CI runtime a doc tells the reader to use, in each spelling a CI system
+// gives it. The reader once knew `node-version:`, `image: node:` and
+// `cimg/node:` only, so the Azure Pipelines example, which spells it
+// `versionSpec: '20.x'`, stayed on Node.js 20 when the floor rose to 22.12 and
+// the test passed. Two things keep a spelling from passing unread again: the
+// table below names the spellings, and `unreadVersionLines` fails on any line
+// of a CI config that sets a version and is neither read here nor listed in
+// NOT_NODE.
+const SPEC = String.raw`(\d+(?:\.(?:\d+|[xX*])){0,2})`;
 
+interface CiSpelling {
+  /** The CI system or tool, for the failure message. */
+  system: string;
+  pattern: RegExp;
+  /** How the changelog entry of a floor names this runtime. */
+  cite: (spec: string) => string;
+}
+
+const CI_SPELLINGS: CiSpelling[] = [
+  {
+    system: 'actions/setup-node (GitHub Actions)',
+    pattern: new RegExp(String.raw`\bnode-version['"]?\s*:\s*['"]?v?${SPEC}`, 'g'),
+    cite: () => 'node-version',
+  },
+  {
+    system: 'NodeTool or UseNode (Azure Pipelines)',
+    pattern: new RegExp(String.raw`\bversionSpec['"]?\s*:\s*['"]?v?${SPEC}`, 'g'),
+    cite: spec => `versionSpec: '${spec}'`,
+  },
+  {
+    system: 'cimg/node or circleci/node image (CircleCI)',
+    pattern: new RegExp(String.raw`\b(?:cimg|circleci)\/node:${SPEC}`, 'g'),
+    cite: spec => `cimg/node:${spec}`,
+  },
+  {
+    system: 'node container image (GitLab CI, Bitbucket, Docker)',
+    pattern: new RegExp(String.raw`(?<![\w/])(?:(?:docker\.io\/)?library\/)?node:${SPEC}`, 'g'),
+    cite: spec => `node:${spec}`,
+  },
+  {
+    system: 'nvm',
+    pattern: new RegExp(String.raw`\bnvm\s+(?:install|use)\s+v?${SPEC}`, 'g'),
+    cite: spec => `nvm install ${spec}`,
+  },
+  {
+    system: 'node_js (Travis CI)',
+    pattern: new RegExp(String.raw`\bnode_js\s*:\s*\[?\s*['"]?v?${SPEC}`, 'g'),
+    cite: () => 'node_js',
+  },
+  {
+    system: 'NODE_VERSION variable',
+    pattern: new RegExp(String.raw`\bNODE_VERSION['"]?\s*[:=]\s*['"]?v?${SPEC}`, 'g'),
+    cite: () => 'NODE_VERSION',
+  },
+];
+
+interface CiRuntime {
+  line: number;
+  /** The text that names the runtime, as written. */
+  text: string;
+  spec: string;
+  spelling: CiSpelling;
+}
+
+/** Every Node.js runtime `text` names, in any spelling of CI_SPELLINGS. */
+function ciRuntimes(text: string): CiRuntime[] {
+  const found: CiRuntime[] = [];
+  text.split('\n').forEach((lineText, i) => {
+    for (const spelling of CI_SPELLINGS) {
+      for (const m of lineText.matchAll(spelling.pattern)) {
+        found.push({ line: i + 1, text: m[0], spec: m[1], spelling });
+      }
+    }
+  });
+  return found;
+}
+
+/**
+ * Whether the newest release `spec` floats to is at or above `floor`. A
+ * partial version floats to the newest release under it, as setup-node,
+ * NodeTool and the image tags do; `22.x` is `22`.
+ */
 function floatsToAtLeast(spec: string, floor: Version): boolean {
-  const nums = spec.split('.').map(Number);
+  const nums = spec
+    .split('.')
+    .filter(part => !/^[xX*]$/.test(part))
+    .map(Number);
   for (let i = 0; i < nums.length; i++) {
     if (nums[i] !== floor[i]) return nums[i] > floor[i];
   }
   return true;
+}
+
+/** The runtimes `text` names that float to a release below `floor`, as `line N: text`. */
+function runtimesBelow(text: string, floor: Version): string[] {
+  return ciRuntimes(text)
+    .filter(r => !floatsToAtLeast(r.spec, floor))
+    .map(r => `line ${r.line}: ${r.text}`);
+}
+
+// A line of a CI config whose key sets a version of something, or that names
+// Node.js as an image, a package or a tool to install. Wider than
+// CI_SPELLINGS on purpose: what this matches and no spelling reads is a line
+// nobody has classified.
+const VERSION_LINE =
+  /^(?:-\s*)?['"]?[\w.-]*version[\w-]*['"]?\s*[:=]|\bNODE_VERSION\b|\bnode(?:js)?[:@][\w$'"[{]|\bnvm\s+(?:install|use)\b|\bnode_js\b|\b(?:setup-node|NodeTool|UseNode)@|\bFROM\s+\S*node/i;
+
+// A step that installs Node.js. It names its version on a line of its own.
+const INSTALLER_STEP = /\b(?:setup-node|NodeTool|UseNode)@/;
+
+/** Lines VERSION_LINE matches that set the version of something other than Node.js. */
+const NOT_NODE: Array<{ file: string; line: string; sets: string }> = [
+  { file: 'docs/use-cases/ci-cd.md', line: 'version: 2.1', sets: 'the CircleCI configuration format' },
+];
+
+/**
+ * The lines of a CI config that set a version no spelling reads as a Node.js
+ * runtime, and the steps that install Node.js without naming one.
+ */
+function unreadVersionLines(config: string, file = ''): string[] {
+  const lines = config.split('\n');
+  const read = ciRuntimes(config);
+  const problems: string[] = [];
+  lines.forEach((lineText, i) => {
+    const trimmed = lineText.trim();
+    if (!VERSION_LINE.test(trimmed) || INSTALLER_STEP.test(trimmed)) return;
+    if (read.some(r => r.line === i + 1)) return;
+    if (NOT_NODE.some(n => n.file === file && n.line === trimmed)) return;
+    problems.push(`sets a version the test does not read: ${trimmed}`);
+  });
+  const installers = lines.filter(l => INSTALLER_STEP.test(l)).length;
+  if (installers > read.length) {
+    problems.push(`${installers} step(s) install Node.js and ${read.length} version(s) are named`);
+  }
+  return problems;
+}
+
+/** The CI configs a file holds: the file itself when it is YAML, the YAML and Dockerfile blocks of a markdown file. */
+function ciConfigs(file: string, text: string): string[] {
+  if (!file.endsWith('.md')) return [text];
+  const blocks: string[] = [];
+  const fence = /^([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^\1\2[ \t]*$/gm;
+  for (const m of text.matchAll(fence)) {
+    if (/^(ya?ml|docker(file)?|toml|groovy)?$/i.test(m[3].trim())) blocks.push(m[4]);
+  }
+  return blocks;
 }
 
 describe('the docs state the Node.js floor the manifests declare', () => {
@@ -353,30 +525,206 @@ describe('the docs state the Node.js floor the manifests declare', () => {
   }
 });
 
-/** Files that set a CI runtime a reader copies: the docs above and the shipped examples. */
-const CI_RUNTIME_FILES: Array<{ file: string; manifest: string }> = [
-  ...FLOOR_DOCS,
-  ...fs
-    .readdirSync(path.join(REPO_ROOT, 'packages', 'cli', 'examples'))
-    .filter(f => /\.(ya?ml|md)$/.test(f))
-    .map(f => ({ file: `packages/cli/examples/${f}`, manifest: 'packages/cli' })),
+function filesUnder(rel: string): string[] {
+  const dir = path.join(REPO_ROOT, rel);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .flatMap(e => (e.isDirectory() ? filesUnder(`${rel}/${e.name}`) : [`${rel}/${e.name}`]))
+    .sort();
+}
+
+const GENERATED_WORKFLOW = 'the skill-verify.yml that `opena2a create skill` writes';
+
+/**
+ * Everything that shows a reader a CI runtime to copy: the docs above, every
+ * other page under docs/ and packages/cli/docs/, the shipped examples, and the
+ * workflow the CLI generates, read as the CLI writes it.
+ */
+const CI_RUNTIME_FILES: Array<{ file: string; manifest: string; read: () => string }> = [
+  ...[
+    ...new Set([
+      ...FLOOR_DOCS.map(d => d.file),
+      ...filesUnder('docs').filter(f => f.endsWith('.md')),
+      ...filesUnder('packages/cli/docs').filter(f => f.endsWith('.md')),
+      ...filesUnder('packages/cli/examples').filter(f => /\.(ya?ml|md)$/.test(f)),
+    ]),
+  ].map(file => ({
+    file,
+    manifest: FLOOR_DOCS.find(d => d.file === file)?.manifest ?? 'packages/cli',
+    read: () => fs.readFileSync(path.join(REPO_ROOT, file), 'utf-8'),
+  })),
+  { file: GENERATED_WORKFLOW, manifest: 'packages/cli', read: () => generateGitHubAction('sample-skill') },
 ];
 
 describe('the docs and examples run CI on a Node.js release the manifests admit', () => {
-  it('covers the examples directory', () => {
-    expect(CI_RUNTIME_FILES.map(f => f.file)).toContain('packages/cli/examples/github-actions-shield.yml');
+  it('covers the use-case guides, the examples directory and the generated workflow', () => {
+    expect(CI_RUNTIME_FILES.map(f => f.file)).toEqual(
+      expect.arrayContaining([
+        'docs/use-cases/ci-cd.md',
+        'docs/use-cases/mcp-server-author.md',
+        'packages/cli/examples/github-actions-shield.yml',
+        GENERATED_WORKFLOW,
+      ]),
+    );
   });
 
-  for (const { file, manifest } of CI_RUNTIME_FILES) {
+  // A file that is known to set a runtime must be read as setting one, so a
+  // spelling the reader stops matching fails here and does not pass unread.
+  it.each([
+    ['docs/use-cases/ci-cd.md', 10],
+    ['docs/use-cases/mcp-server-author.md', 1],
+    ['packages/cli/examples/github-actions-shield.yml', 1],
+    [GENERATED_WORKFLOW, 1],
+  ] as Array<[string, number]>)('%s sets at least %i CI runtime(s) the reader reads', (file, atLeast) => {
+    const entry = CI_RUNTIME_FILES.find(f => f.file === file)!;
+    expect(ciRuntimes(entry.read()).length).toBeGreaterThanOrEqual(atLeast);
+  });
+
+  // The Azure Pipelines example ran `versionSpec: '20.x'` under a floor of 22.12.
+  it('docs/use-cases/ci-cd.md shows GitHub Actions, GitLab CI, Azure Pipelines and CircleCI, and each is read', () => {
+    const text = fs.readFileSync(path.join(REPO_ROOT, 'docs/use-cases/ci-cd.md'), 'utf-8');
+    const section = (heading: string): string => {
+      const start = text.indexOf(`\n### ${heading}\n`);
+      expect(start, `no "### ${heading}" section`).toBeGreaterThan(-1);
+      const end = text.indexOf('\n##', start + 1);
+      return text.slice(start, end === -1 ? undefined : end);
+    };
+    const floor = declaredFloor(readManifest('packages/cli').engines!.node!);
+    for (const heading of ['GitLab CI', 'Azure Pipelines', 'CircleCI']) {
+      const runtimes = ciRuntimes(section(heading));
+      expect(runtimes.map(r => r.spec), `${heading} names no runtime the reader reads`).toHaveLength(1);
+      expect(floatsToAtLeast(runtimes[0].spec, floor), `${heading} runs ${runtimes[0].text}`).toBe(true);
+    }
+    expect(ciRuntimes(text).filter(r => r.spelling.system.includes('GitHub Actions')).length).toBeGreaterThan(0);
+  });
+
+  for (const { file, manifest, read } of CI_RUNTIME_FILES) {
     it(`${file} runs CI on a Node.js release at or above the floor of ${manifest === '.' ? 'the workspace root' : manifest}`, () => {
       const floor = declaredFloor(readManifest(manifest).engines!.node!);
-      const text = fs.readFileSync(path.join(REPO_ROOT, file), 'utf-8');
-      const below = [...text.matchAll(CI_RUNTIME)]
-        .filter(m => !floatsToAtLeast(m[1], floor))
-        .map(m => m[0]);
-      expect(below).toEqual([]);
+      expect(runtimesBelow(read(), floor)).toEqual([]);
+    });
+
+    it(`${file} sets no version in a CI config that the reader does not read`, () => {
+      expect(ciConfigs(file, read()).flatMap(config => unreadVersionLines(config, file))).toEqual([]);
     });
   }
+
+  it('every line listed as not setting Node.js is still in its file', () => {
+    for (const { file, line } of NOT_NODE) {
+      const text = fs.readFileSync(path.join(REPO_ROOT, file), 'utf-8');
+      expect(text.split('\n').map(l => l.trim()), `${file} no longer has "${line}"`).toContain(line);
+    }
+  });
+});
+
+describe('the CI runtime reader', () => {
+  it.each([
+    ['          node-version: 22', '22'],
+    ["          node-version: '22'", '22'],
+    ['          node-version: "20.x"', '20.x'],
+    ["{ uses: 'actions/setup-node@v4', with: { 'node-version': 20 } }", '20'],
+    ["      versionSpec: '20.x'", '20.x'],
+    ['      versionSpec: "22.x"', '22.x'],
+    ['      versionSpec: 22.12.0', '22.12.0'],
+    ['  image: node:20', '20'],
+    ['  image: node:22-alpine', '22'],
+    ['    container: docker.io/library/node:20.19-slim', '20.19'],
+    ['      - image: cimg/node:20.19', '20.19'],
+    ['      - image: circleci/node:18', '18'],
+    ['FROM node:20-bookworm', '20'],
+    ['    - nvm install 20', '20'],
+    ['node_js: 20', '20'],
+    ['  NODE_VERSION: "20"', '20'],
+  ])('reads the runtime of `%s` as %s', (line, spec) => {
+    expect(ciRuntimes(line).map(r => r.spec)).toEqual([spec]);
+  });
+
+  it.each([
+    ['22', true],
+    ['22.x', true],
+    ['22.12', true],
+    ['22.12.0', true],
+    ['22.12.x', true],
+    ['24', true],
+    ['24.x', true],
+    ['22.11', false],
+    ['22.11.x', false],
+    ['22.11.9', false],
+    ['20.x', false],
+    ['20', false],
+    ['20.19', false],
+    ['21.x', false],
+    ['18', false],
+  ])('a runtime of %s floats to 22.12.0 or later: %s', (spec, expected) => {
+    expect(floatsToAtLeast(spec, [22, 12, 0])).toBe(expected);
+  });
+
+  it('finds the Azure Pipelines step that runs Node.js 20 under a floor of 22.12', () => {
+    const azure = ['steps:', '  - task: NodeTool@0', '    inputs:', "      versionSpec: '20.x'", '  - script: npx opena2a-cli detect'].join('\n');
+    expect(runtimesBelow(azure, [22, 12, 0])).toEqual(["line 4: versionSpec: '20.x"]);
+    expect(runtimesBelow(azure.replace('20.x', '22.x'), [22, 12, 0])).toEqual([]);
+    expect(unreadVersionLines(azure)).toEqual([]);
+  });
+
+  it.each([
+    ["      versionSpec: 'lts/*'"],
+    ['          node-version: ${{ matrix.node }}'],
+    ['          node-version: [18, 20, 22]'],
+    ['          node-version-file: .nvmrc'],
+    ['  image: node:lts'],
+    ['  image: node:${NODE_MAJOR}'],
+    ["      version: '20.x'"],
+    ['    - nvm install --lts'],
+    ['node_js:'],
+    ['FROM mcr.microsoft.com/devcontainers/javascript-node'],
+    ['    - npm install -g node@20'],
+    ['  nodejs_version: "20"'],
+  ])('reports `%s` as a version it does not read', line => {
+    expect(ciRuntimes(line)).toEqual([]);
+    expect(unreadVersionLines(line)).toHaveLength(1);
+  });
+
+  it('reports a step that installs Node.js and names no version', () => {
+    const steps = ['      - uses: actions/checkout@v4', '      - uses: actions/setup-node@v4', '      - run: npx opena2a-cli detect'].join('\n');
+    expect(unreadVersionLines(steps)).toEqual(['1 step(s) install Node.js and 0 version(s) are named']);
+    expect(unreadVersionLines(`${steps}\n        with:\n          node-version: 22`)).toEqual([]);
+  });
+
+  it('passes a line listed as not setting Node.js in its own file only', () => {
+    expect(unreadVersionLines('version: 2.1', 'docs/use-cases/ci-cd.md')).toEqual([]);
+    expect(unreadVersionLines('version: 2.1', 'docs/use-cases/developer.md')).toHaveLength(1);
+  });
+
+  it('reads the CI configs of a markdown page from its YAML blocks and not from its prose or shell blocks', () => {
+    const page = ['Run `node --version`.', '', '```bash', 'echo "version: 1"', '```', '', '```yaml', 'steps:', "  versionSpec: 'lts/*'", '```', ''].join('\n');
+    expect(ciConfigs('page.md', page)).toEqual(["steps:\n  versionSpec: 'lts/*'\n"]);
+    expect(ciConfigs('example.yml', page)).toEqual([page]);
+  });
+});
+
+// The changelog entry that announces a floor says which runtimes the CI
+// examples run on. The entry for 22.12 said "the CI examples run on Node.js
+// 22" and listed them while the Azure Pipelines example ran 20.x.
+describe('CHANGELOG.md announces the floor the manifests declare', () => {
+  const changelog = fs.readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf-8');
+  const floor = declaredFloor(readManifest('packages/cli').engines!.node!);
+  const announced = `- opena2a-cli requires Node.js ${floor[0]}.${floor[1]} or later`;
+  const entries = changelog.split('\n').filter(l => l.startsWith(announced));
+  const unreleased = changelog.slice(changelog.indexOf('\n## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('\n## [Unreleased]') + 1));
+
+  it('has one entry for the floor', () => {
+    expect(entries).toHaveLength(1);
+  });
+
+  it('while the entry is unreleased, it names every CI runtime the docs and examples show', () => {
+    if (!unreleased.includes(entries[0])) return;
+    const cited = new Set(
+      CI_RUNTIME_FILES.flatMap(f => ciRuntimes(f.read())).map(r => r.spelling.cite(r.spec)),
+    );
+    expect([...cited]).toContain('node-version');
+    expect([...cited].filter(c => !entries[0].includes(c))).toEqual([]);
+  });
 });
 
 describe('the range reader', () => {
@@ -393,6 +741,11 @@ describe('the range reader', () => {
     ['^18.17.0 || ^20 || >=22', [20, 19, 0], false],
     ['^14.21.3 || >=16', [18, 0, 0], true],
     ['>=16 <22', [20, 19, 0], false],
+    ['^20.19.0 || >=22.12.0', [22, 12, 0], true],
+    ['^20.19.0 || >=22.12.0', [20, 19, 0], false],
+    ['^20.19.0 || >=22.12.0', [22, 0, 0], false],
+    ['^20.19.0 || ^22.13.0 || >=24', [22, 12, 0], false],
+    ['>=20.19.0', [22, 12, 0], true],
   ] as Array<[string, Version, boolean]>)('%s admits every version from %j: %s', (range, floor, expected) => {
     expect(admitsEverythingFrom(floor, range)).toBe(expected);
   });
@@ -406,6 +759,11 @@ describe('the range reader', () => {
     ['^20.19.0 || ^22.13.0 || >=24', '^20.19.0 || ^22.14.0 || >=24', false],
     ['^20.19.0 || ^22.13.0 || >=24', '^20.19.0 || >=24', false],
     ['>=20.19.0', '^20.19.0 || >=22.12.0', false],
+    ['^22.13.0 || >=24', '^20.19.0 || ^22.13.0 || >=24', true],
+    ['^22.13.0 || >=24', '^20.0.0 || ^22.0.0 || >=24.0.0', true],
+    ['^22.13.0 || >=24', '>=22.12.0', true],
+    ['^20.19.0 || ^22.13.0 || >=24', '>=22.12.0', false],
+    ['>=22.12.0', '^20.19.0 || >=22.12.0', true],
     ['^20.19.0', '>=20.19.0 <21', true],
     ['^20.19.0', '>=20.19.0 <20.20', false],
   ])('every version of %s lies in %s: %s', (inner, range, expected) => {

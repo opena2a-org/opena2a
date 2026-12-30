@@ -93,7 +93,7 @@ Full command reference, Shield subcommands, scope drift detection, behavioral go
 
 ## Requirements
 
-- Node.js >= 20.19
+- Node.js >= 22.12
 - Optional: Docker (for `opena2a train`)
 
 ## Telemetry

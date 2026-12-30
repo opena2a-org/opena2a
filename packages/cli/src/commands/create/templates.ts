@@ -512,7 +512,7 @@ export function generateGitHubAction(skillName: string): string {
     '',
     '      - uses: actions/setup-node@v4',
     '        with:',
-    '          node-version: "20"',
+    '          node-version: "22"',
     '',
     '      - name: Install OpenA2A CLI',
     '        run: npm install -g opena2a-cli',
