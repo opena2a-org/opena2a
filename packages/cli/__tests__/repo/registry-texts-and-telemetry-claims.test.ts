@@ -57,7 +57,7 @@ const CONTRIBUTE_HELP = "Share this scan with the OpenA2A Registry: its summary,
 /** The README's exchange lead, up to its count clause. */
 const LEAD_HEAD = 'opena2a looks things up in the OpenA2A Registry on `init`, `review`, `verify`, `trust`, `claim`, `mcp audit` and `mcp verify`, and on `detect` only when you pass `--registry`: back come the trust level and score the Registry holds for a package, the advisories the Registry publishes, ';
 /** The README's contribution sentence, up to the clause on what the flow becomes. */
-const CONTRIBUTION_PREMISE = 'This is **separate** from the community-contribution data the Registry already collects via `--publish` flags; ';
+const CONTRIBUTION_PREMISE = 'This is **separate** from the community-contribution data the Registry already collects via `opena2a scan --publish`; ';
 /** The rest of the contribution sentence, and the usage telemetry sentence. */
 const FLOW_REST = ", and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.";
 /** The label `detect --registry` appends to the row of a server the Registry has a record of, as the docblock and the guide show it. */

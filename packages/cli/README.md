@@ -102,7 +102,7 @@ opena2a looks things up in the OpenA2A Registry on `init`, `review`, `verify`, `
 
 `opena2a` sends tier-1 usage data to the OpenA2A Registry: tool name, version, command name (`check`, `scan`, `protect`, etc.), success, duration, platform, Node major version, the event class, and a persistent install ID. In the JSON of an event these are the keys `tool`, `version`, `install_id`, `event`, `platform`, `node_major`, `name`, `success` and `duration_ms`. Each event carries an install ID that identifies the machine, so the data is personal data; the ID is derived from the OS machine ID (a SHA-256 of it, written as a UUID), and https://opena2a.org/privacy explains how the ID is made. **No content is collected** — no scanned packages, no findings, no file paths, no env-var values, no IPs.
 
-This is **separate** from the community-contribution data the Registry already collects via `--publish` flags; that flow is stored by the Registry, and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.
+This is **separate** from the community-contribution data the Registry already collects via `opena2a scan --publish`; that flow is stored by the Registry, and its totals are on the Registry's public statistics. Usage telemetry answers one question: which commands are run, and how often.
 
 - **Policy:** [opena2a.org/telemetry](https://opena2a.org/telemetry).
 - **Status:** `opena2a telemetry status`.
