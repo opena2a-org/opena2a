@@ -154,9 +154,56 @@ function proseLines(markdown: string): Array<{ line: number; text: string }> {
   return prose;
 }
 
-/** A line with its code spans blanked: what a code span shows is not a link. */
+/**
+ * A line with its code spans blanked: what a code span shows is not a link.
+ *
+ * A code span opens on a run of backticks and closes on the next run of the
+ * same length, and on no other: so each span ends at its own closing run, and
+ * what stands between two spans of a line stays prose. A run that no later run
+ * closes is plain text, and so is a backtick behind a backslash.
+ */
 function withoutCodeSpans(text: string): string {
-  return text.replace(/(`+)(?!`)[^`]*(?:`(?!\1(?!`))[^`]*)*\1(?!`)/g, (span) => ' '.repeat(span.length));
+  let prose = '';
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] === '\\') {
+      // An escaped character is itself: an escaped backtick opens no span.
+      prose += text.slice(at, at + 2);
+      at += 2;
+      continue;
+    }
+    if (text[at] !== '`') {
+      prose += text[at];
+      at += 1;
+      continue;
+    }
+    let opened = at;
+    while (text[opened] === '`') opened += 1;
+    const length = opened - at;
+    // The nearest later run of the same length closes the span.
+    let closed = -1;
+    for (let from = opened; from < text.length; ) {
+      if (text[from] !== '`') {
+        from += 1;
+        continue;
+      }
+      let to = from;
+      while (text[to] === '`') to += 1;
+      if (to - from === length) {
+        closed = to;
+        break;
+      }
+      from = to;
+    }
+    if (closed === -1) {
+      prose += text.slice(at, opened);
+      at = opened;
+    } else {
+      prose += ' '.repeat(closed - at);
+      at = closed;
+    }
+  }
+  return prose;
 }
 
 interface Link {
@@ -412,6 +459,38 @@ describe('the link checker, on pages held in memory', () => {
       'docs/page.md:10: guide/missing.md#heading resolves to docs/guide/missing.md, which the repository does not hold',
       'docs/page.md:14: missing.md resolves to docs/missing.md, which the repository does not hold',
       'docs/page.md:15: Guide/other.md resolves to docs/Guide/other.md, which the repository does not hold',
+    ]);
+  });
+
+  it('checks a link that stands between two code spans of a line, and blanks each span alone', () => {
+    expect(withoutCodeSpans('[`foo`](missing.md) and [`bar`](x.md)')).toBe(
+      `[${' '.repeat(5)}](missing.md) and [${' '.repeat(5)}](x.md)`,
+    );
+    expect(withoutCodeSpans('a `` b ` c `` d `e` f')).toBe(`a ${' '.repeat(11)} d ${' '.repeat(3)} f`);
+    expect(withoutCodeSpans('one ` alone and ``two`` after')).toBe(`one \` alone and ${' '.repeat(7)} after`);
+    expect(withoutCodeSpans('an escaped \\` and [x](y.md) and `code`')).toBe(`an escaped \\\` and [x](y.md) and ${' '.repeat(6)}`);
+    expect(withoutCodeSpans('`[a](b.md)` and ``[c](d.md) ` [e](f.md)``')).toBe(`${' '.repeat(11)} and ${' '.repeat(25)}`);
+
+    const between = [
+      '# Top heading',
+      '[`foo`](missing.md) and [`bar`](guide/other.md)',
+      '`first` then [gone](guide/missing.md) then `second` then [dead anchor](#none) then ``third``',
+      'Run `init`, read [`other`](guide/other.md#repeated), then `check`: `[dead](missing.md)`.',
+      'An escaped \\` and [gone again](images/missing.png) and `code`.',
+    ].join('\n');
+    expect(linksOf(between).map(({ line, target }) => `${line}: ${target}`)).toEqual([
+      '2: missing.md',
+      '2: guide/other.md',
+      '3: guide/missing.md',
+      '3: #none',
+      '4: guide/other.md#repeated',
+      '5: images/missing.png',
+    ]);
+    expect(check(between)).toEqual([
+      'docs/page.md:2: missing.md resolves to docs/missing.md, which the repository does not hold',
+      'docs/page.md:3: guide/missing.md resolves to docs/guide/missing.md, which the repository does not hold',
+      'docs/page.md:3: #none names #none, and no heading of docs/page.md gives that anchor',
+      'docs/page.md:5: images/missing.png resolves to docs/images/missing.png, which the repository does not hold',
     ]);
   });
 
