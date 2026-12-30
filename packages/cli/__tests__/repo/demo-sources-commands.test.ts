@@ -25,8 +25,21 @@
  *   it has the word: `opena2a <command> <word> --help` prints `Usage: opena2a
  *   <command> <word>` for a subcommand it has. The options that help lists
  *   count for the invocation, beside the ones the command registers.
- * - A command whose first argument is declared as `action` and whose
- *   description lists the actions (`on | off | status`) takes one of them.
+ * - A command whose first argument is declared as `action` takes one of the
+ *   actions its description lists (`on | off | status`) or, where that lists
+ *   none, one of the rows of the actions section of `opena2a <command> --help`
+ *   (`Valid actions:`). A command whose description lists the words of its
+ *   first argument by the argument's name (`demo [scenario]`: `(scenarios:
+ *   aim, dvaa)`) takes one of those.
+ * - A command declared with `[args...]` alone (`scan`, `secrets`, `broker`,
+ *   ...) hands its words to another tool. src/adapters/registry.ts, which
+ *   src/index.ts registers these commands from, says which word after it is
+ *   the CLI's own: the adapter's `subcommand`, which the CLI takes off the
+ *   words when it is typed (`scan secure`), and the words that start an
+ *   `opena2a <command> <word>` line of the help the adapter prints itself
+ *   (`broker start`). Any other bare word goes to the tool, which this test
+ *   does not start: it is reported, as a subcommand the CLI does not have of
+ *   its own, unless the file writes it as an argument (rule 5).
  * - A first word that is no command is asked of the functions src/index.ts
  *   itself calls (the `~search` and `?` operators, a phrase).
  *
@@ -61,8 +74,12 @@
  *    `# comment`, at a bare `--`, and where the quotes it started in close.
  * 5. Arguments. A quoted word, a placeholder, a shell variable and every word
  *    after the command and its subcommand is an argument: a directory, a
- *    package, a name. It is not looked up. The word after a flag is its value
- *    when the CLI declares the flag with one.
+ *    package, a name. It is not looked up. So is the first word after a
+ *    command that declares an argument there (`[directory]`, `[package]`,
+ *    `[target]`). After a command that hands its words to another tool the
+ *    first word is an argument only where it is written as one: quoted, a
+ *    placeholder, or a path (`.`, `./agent`, `~/agent`, `demo/agent`). The
+ *    word after a flag is its value when the CLI declares the flag with one.
  * 6. The program name alone names no command and no flag. It is read, and it
  *    does not count as an invocation found.
  *
@@ -73,8 +90,10 @@
  * The suite names every file it read, fails when it finds no invocation, and
  * fails when a program name in a file is neither read as an invocation nor
  * counted as a mention, so it cannot pass by reading nothing. It shows on the
- * files' own lines that a command, a subcommand or a flag the CLI does not
- * have is reported with the file, the line and what is missing.
+ * files' own lines that a command, a flag and the word after every command
+ * that takes one (a subcommand, an action, a listed word, the subcommand of a
+ * command that hands its words on) is reported with the file, the line and
+ * what is missing when the CLI does not have it.
  *
  * Nothing is spawned, no demo script runs and nothing leaves this machine: the
  * worker threads refuse and record every child process and every connection,
@@ -86,6 +105,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { classifyInput } from '../../src/router.js';
+import { ADAPTER_REGISTRY } from '../../src/adapters/registry.js';
 import { matchIntent } from '../../src/natural/intent-map.js';
 import { isPhraseArgument, shouldTryNaturalLanguageFallback } from '../../src/natural/known-commands.js';
 
@@ -703,12 +723,39 @@ function subcommandHelp(command: string, word: string): Promise<SubcommandHelp> 
   return entry;
 }
 
+const helpActions = new Map<string, Promise<string[]>>();
+
+/** The actions `opena2a <command> --help` lists: the first word of each row of its actions section (`Valid actions:`). */
+function actionsOfHelp(command: string): Promise<string[]> {
+  let entry = helpActions.get(command);
+  if (entry === undefined) {
+    entry = runCliWorker(RUN_SOURCE, [command, '--help']).then(({ stdout }) => {
+      const actions: string[] = [];
+      let inside = false;
+      for (const l of stdout.split('\n')) {
+        if (/^\S/.test(l)) {
+          inside = /\bactions:$/i.test(l.trim());
+          continue;
+        }
+        // A row: two columns in, the action, then what follows it. A wrapped description is further in.
+        const row = /^ {2}([\w-]+)(?:\s|$)/.exec(l);
+        if (inside && row !== null) actions.push(row[1]);
+      }
+      return actions;
+    });
+    helpActions.set(command, entry);
+  }
+  return entry;
+}
+
 // ---------------------------------------------------------------------------
 // Checking an invocation
 // ---------------------------------------------------------------------------
 
 /** Rule 5: `<name>`, `[name]`, `$NAME`, `${NAME}`, `$(command)`. */
 const isPlaceholder = (t: Token): boolean => !t.quoted && /^(?:<.*>|\[.*\]|\$[\w{(].*)$/.test(t.text);
+/** Rule 5: a word written as a path: `.`, `..`, `~`, `./agent`, `~/agent`, `demo/agent`. */
+const isPath = (t: Token): boolean => !t.quoted && /^(?:\.{1,2}|~)$|\//.test(t.text);
 const isFlag = (t: Token): boolean => !t.quoted && /^--?[A-Za-z]/.test(t.text);
 
 function findCommand(parent: CommandNode, word: string): CommandNode | undefined {
@@ -727,6 +774,54 @@ function findOption(chain: CommandNode[], flag: string): OptionNode | undefined 
 /** The actions a command's description lists: `on | off | status`. */
 function listedActions(command: CommandNode): string[] {
   return [...command.description.matchAll(/[\w-]+(?:\s*\|\s*[\w-]+)+/g)].flatMap((m) => m[0].split(/\s*\|\s*/));
+}
+
+/** The words a command's description lists for its first argument, by the argument's name: `(scenarios: aim, dvaa)`, `(type: skill)`. */
+function listedValues(command: CommandNode): string[] {
+  const name = command.argumentNames[0];
+  if (name === undefined) return [];
+  const listed = new RegExp(`\\(${escapeRegExp(name)}s?:\\s*([^)]*)\\)`, 'i').exec(command.description);
+  return listed === null ? [] : listed[1].split(',').map((word) => word.trim()).filter((word) => /^[\w-]+$/.test(word));
+}
+
+/**
+ * What the first word after a command is, from how the CLI declares the
+ * command. Every kind but `argument` is looked up; none is left out for the
+ * name of its argument.
+ */
+type WordKind = 'subcommand' | 'action' | 'handed on' | 'listed' | 'registered' | 'argument';
+
+function wordKind(command: CommandNode): WordKind {
+  const first = command.argumentNames[0];
+  if (first === 'subcommand') return 'subcommand';
+  if (first === 'action') return 'action';
+  // `[args...]` alone: the command hands its words to another tool.
+  if (first === 'args') return 'handed on';
+  if (listedValues(command).length > 0) return 'listed';
+  if (first === undefined && command.commands.length > 0) return 'registered';
+  // `[directory]`, `[package]`, `[target]`, `[file]`: rule 5.
+  return 'argument';
+}
+
+/**
+ * The words a command that hands its words on has of its own, and the tool
+ * the rest go to, from the adapter src/index.ts registers the command from.
+ * `subcommand` is the word src/router.ts takes off the words when it is typed
+ * (`scan secure .` runs the tool's `secure .`, not `secure secure .`); the
+ * help an adapter prints itself names its words on `opena2a <command> <word>`
+ * lines, the way readme-commands.test.ts reads them from the help.
+ */
+function handedOn(command: CommandNode): { own: string[]; tool: string } {
+  const adapter = ADAPTER_REGISTRY[command.name];
+  if (adapter === undefined) return { own: [], tool: 'a tool this test does not find in src/adapters/registry.ts' };
+  const own = new Set<string>(adapter.subcommand === undefined ? [] : [adapter.subcommand]);
+  const usage = new RegExp(`^(?:${BIN_NAMES.map(escapeRegExp).join('|')}) ${escapeRegExp(command.name)} ([\\w-]+)(?:\\s|$)`);
+  for (const l of (adapter.ownHelp ?? '').split('\n')) {
+    const line = usage.exec(l.trim());
+    if (line !== null) own.add(line[1]);
+  }
+  const tool = adapter.packageName ?? adapter.command ?? adapter.image ?? adapter.pythonModule ?? adapter.name;
+  return { own: [...own], tool: adapter.subcommand === undefined ? tool : `${tool} ${adapter.subcommand}` };
 }
 
 /** A first word that is no command: an operator, a phrase, or a command the CLI does not have. */
@@ -805,8 +900,8 @@ async function problemsOf(inv: Invocation): Promise<string[]> {
     // Rule 5: a quoted word and a placeholder are arguments.
     if (token.quoted || isPlaceholder(token)) continue;
     const of = `opena2a ${named.join(' ')}`;
-    const firstArgument = current.argumentNames[0];
-    if (firstArgument === 'subcommand') {
+    const kind = wordKind(current);
+    if (kind === 'subcommand') {
       const help = await subcommandHelp(current.name, token.text);
       if (help.exists) {
         subcommand = help;
@@ -814,15 +909,32 @@ async function problemsOf(inv: Invocation): Promise<string[]> {
       } else {
         problems.push(`${where}: the CLI has no subcommand \`${named.join(' ')} ${token.text}\`: \`${help.asked}\` answers "${help.firstLine}"`);
       }
-    } else if (firstArgument === 'action') {
-      const listed = listedActions(current);
-      if (listed.length > 0 && !listed.includes(token.text)) {
+    } else if (kind === 'action') {
+      const described = listedActions(current);
+      const listed = described.length > 0 ? described : await actionsOfHelp(current.name);
+      if (listed.length === 0) {
+        problems.push(`${where}: this test cannot tell whether the CLI has \`${named.join(' ')} ${token.text}\`: neither the description of \`${of}\` nor \`${of} --help\` lists its actions`);
+      } else if (!listed.includes(token.text)) {
         problems.push(`${where}: the CLI has no \`${named.join(' ')} ${token.text}\`: \`${of}\` takes ${listed.join(' | ')}`);
       }
-    } else if (current.argumentNames.length === 0 && current.commands.length > 0) {
+    } else if (kind === 'handed on') {
+      const { own, tool } = handedOn(current);
+      if (own.includes(token.text)) {
+        named.push(token.text);
+      } else if (!isPath(token)) {
+        // Rule 5: written as a path, the word is an argument of the tool. Bare, it is not known to be anything.
+        const takes = own.length === 0 ? 'has no subcommand of its own' : `has ${own.map((w) => `\`${w}\``).join(', ')}`;
+        problems.push(`${where}: the CLI has no subcommand \`${named.join(' ')} ${token.text}\` of its own: \`${of}\` ${takes} and hands every other word to ${tool}, and this test cannot tell what that tool takes; a word that is an argument is read as one where it is quoted or written as a path (\`./${token.text}\`)`);
+      }
+    } else if (kind === 'listed') {
+      const listed = listedValues(current);
+      if (!listed.includes(token.text)) {
+        problems.push(`${where}: the CLI has no \`${named.join(' ')} ${token.text}\`: \`${of}\` takes ${listed.join(' | ')}`);
+      }
+    } else if (kind === 'registered') {
       problems.push(`${where}: the CLI has no subcommand \`${named.join(' ')} ${token.text}\`: \`${of}\` has ${current.commands.map((c) => c.name).join(', ')}`);
     }
-    // Any other declared argument (`[directory]`, `[package]`, `[target]`): rule 5.
+    // `argument`, a declared argument (`[directory]`, `[package]`, `[target]`): rule 5.
   }
 
   const of = named.length === 0 ? 'opena2a' : `opena2a ${named.join(' ')}`;
@@ -1180,32 +1292,134 @@ describe('a line the CLI does not have fails, naming the file, the line and what
     expect(changed).toBeGreaterThan(0);
   }, TEST_TIMEOUT);
 
-  it('a subcommand the CLI does not have, in place of each subcommand', async () => {
+  it('a word the CLI does not have, in place of the word after each command that takes one', async () => {
     const root = await commandTree();
-    let changed = 0;
+    /** The kinds of command whose word was replaced, and how many times. */
+    const changed = new Map<WordKind, number>();
+    /** The words that were not replaced, and why: each is an argument by rule 5. */
+    const notReplaced: string[] = [];
     for (const inv of INVOCATIONS) {
       const at = commandToken(root, inv);
-      if (at === null || at.command.argumentNames[0] !== 'subcommand') continue;
+      if (at === null) continue;
       const next = inv.args[at.index + 1];
-      if (next === undefined || isFlag(next) || next.quoted || isPlaceholder(next)) continue;
+      if (next === undefined || isFlag(next)) continue;
+      const kind = wordKind(at.command);
+      // Rule 5, and nothing else, leaves a word out: no command is passed over for how it declares the word.
+      const argument = next.quoted || isPlaceholder(next) || kind === 'argument' || (kind === 'handed on' && isPath(next));
+      if (argument) {
+        notReplaced.push(`${inv.file} line ${inv.line}: \`${next.text}\` after \`${at.command.name}\` (${at.command.argumentNames[0] ?? 'no argument declared'})`);
+        continue;
+      }
+      expect(await problemsOf(inv), inv.text).toEqual([]);
       const wrong = `${next.text}zz`;
       const found = await problemsOf(withArg(inv, at.index + 1, wrong));
-      expect(found.some((p) => p.startsWith(`${inv.file} line ${inv.line}:`) && p.includes(`no subcommand \`${at.command.name} ${wrong}\``)), `${inv.text}\n${found.join('\n')}`).toBe(true);
-      changed++;
+      const names = new RegExp(`the CLI has no (?:subcommand )?\`${escapeRegExp(`${at.command.name} ${wrong}`)}\``);
+      expect(found.some((p) => p.startsWith(`${inv.file} line ${inv.line}:`) && names.test(p)), `${inv.text}\n${found.join('\n')}`).toBe(true);
+      changed.set(kind, (changed.get(kind) ?? 0) + 1);
     }
-    expect(changed).toBeGreaterThan(0);
+    expect([...changed.values()].reduce((sum, n) => sum + n, 0)).toBeGreaterThan(0);
+    console.log(
+      [
+        `the word after a command, replaced by one the CLI does not have: ${[...changed].map(([kind, n]) => `${n} ${kind}`).join(', ')}`,
+        `read as an argument, not replaced (${notReplaced.length}):${notReplaced.map((line) => `\n  ${line}`).join('')}`,
+      ].join('\n'),
+    );
+  }, TEST_TIMEOUT);
+
+  it('each kind of command that takes a word after it: the word it has passes, a wrong one is reported', async () => {
+    const root = await commandTree();
+    const bin = BIN_NAMES[0];
+    const problems = async (line: string): Promise<string[]> => {
+      const { invocations } = readSource('scripts/synthetic.sh', line);
+      expect(invocations, line).toHaveLength(1);
+      return problemsOf(invocations[0]);
+    };
+    /** `word` passes after `command`, and `word`zz is reported with the file, the line and both words. */
+    const holds = async (command: CommandNode, word: string): Promise<void> => {
+      expect(await problems(`${bin} ${command.name} ${word} --ci`), `${command.name} ${word}`).toEqual([]);
+      const found = await problems(`${bin} ${command.name} ${word}zz --ci`);
+      expect(found, `${command.name} ${word}zz`).toHaveLength(1);
+      expect(found[0]).toMatch(new RegExp(`^scripts/synthetic\\.sh line 1: .*the CLI has no (?:subcommand )?\`${escapeRegExp(`${command.name} ${word}zz`)}\``));
+    };
+    const ofKind = (kind: WordKind): CommandNode[] => root.commands.filter((c) => wordKind(c) === kind);
+
+    // Every command of the program is of one kind, and the kinds that take a word are all there.
+    for (const kind of ['subcommand', 'action', 'handed on', 'listed', 'argument'] as const) {
+      expect(ofKind(kind).length, kind).toBeGreaterThan(0);
+    }
+
+    // An action the description lists, and one only the command's help lists.
+    const described = ofKind('action').find((c) => listedActions(c).length > 0)!;
+    await holds(described, listedActions(described)[0]);
+    for (const command of ofKind('action').filter((c) => listedActions(c).length === 0)) {
+      const actions = await actionsOfHelp(command.name);
+      expect(actions.length, `opena2a ${command.name} --help lists no actions`).toBeGreaterThan(0);
+      await holds(command, actions[0]);
+    }
+
+    // A word the description lists for the first argument.
+    for (const command of ofKind('listed')) await holds(command, listedValues(command)[0]);
+
+    // A command that hands its words on: every word it has of its own, by its name and by its aliases.
+    const adapters = ofKind('handed on');
+    expect(adapters.map((c) => c.name).sort()).toEqual(Object.keys(ADAPTER_REGISTRY).sort());
+    let own = 0;
+    for (const command of adapters) {
+      for (const word of handedOn(command).own) {
+        await holds(command, word);
+        own++;
+      }
+      for (const alias of command.aliases) {
+        for (const word of handedOn(command).own) {
+          expect(await problems(`${bin} ${alias} ${word} --ci`)).toEqual([]);
+          expect((await problems(`${bin} ${alias} ${word}zz --ci`)).join('\n')).toContain(`no subcommand \`${alias} ${word}zz\``);
+        }
+      }
+      // Rule 5: written as an argument, the word is one; bare, it is not known to be.
+      expect(await problems(`${bin} ${command.name} ./no-such-word-zz --ci`)).toEqual([]);
+      expect(await problems(`${bin} ${command.name} . --ci`)).toEqual([]);
+      expect(await problems(`${bin} ${command.name} "no-such-word-zz" --ci`)).toEqual([]);
+      expect(await problems(`${bin} ${command.name} <directory> --ci`)).toEqual([]);
+      const bare = await problems(`${bin} ${command.name} no-such-word-zz --ci`);
+      expect(bare).toHaveLength(1);
+      expect(bare[0]).toContain(`the CLI has no subcommand \`${command.name} no-such-word-zz\` of its own`);
+      expect(bare[0]).toContain('this test cannot tell what that tool takes');
+    }
+    expect(own).toBeGreaterThan(0);
+    // The word src/router.ts takes off is the adapter's `subcommand`, and the word of an adapter's own help is one too.
+    expect(adapters.some((c) => ADAPTER_REGISTRY[c.name].subcommand !== undefined && handedOn(c).own.includes(ADAPTER_REGISTRY[c.name].subcommand!))).toBe(true);
+    expect(adapters.some((c) => handedOn(c).own.some((word) => word !== ADAPTER_REGISTRY[c.name].subcommand))).toBe(true);
+
+    // A command that declares an argument takes any word there: rule 5.
+    const plain = ofKind('argument').find((c) => c.argumentNames[0] === 'directory')!;
+    expect(await problems(`${bin} ${plain.name} no-such-word-zz --ci`)).toEqual([]);
   }, TEST_TIMEOUT);
 
   it('the same, read from a script and a tape as they would be written', async () => {
     const root = await commandTree();
     const group = root.commands.find((c) => c.argumentNames[0] === 'subcommand')!;
-    const script = readSource('scripts/synthetic.sh', ['CLI="${OPENA2A_CLI:-' + BIN_NAMES[0] + '}"', '', `run_cmd "$CLI ${group.name}-zz --ci" 3`, `run_cmd "$CLI ${group.name} ${NO_SUCH_FLAG}" 3`].join('\n'));
-    const tape = readSource('docs/vhs/synthetic.tape', ['Hide', `Type "${BIN_NAMES[0]} ${group.name} no-such-word-zz"`, 'Enter'].join('\n'));
+    // A command that hands its words on, and the word it has of its own: `scan secure`.
+    const adapter = root.commands.find((c) => wordKind(c) === 'handed on' && handedOn(c).own.length > 0)!;
+    const [own] = handedOn(adapter).own;
+    const script = readSource(
+      'scripts/synthetic.sh',
+      [
+        'CLI="${OPENA2A_CLI:-' + BIN_NAMES[0] + '}"',
+        '',
+        `run_cmd "$CLI ${group.name}-zz --ci" 3`,
+        `run_cmd "$CLI ${group.name} ${NO_SUCH_FLAG}" 3`,
+        `run_cmd "$CLI ${adapter.name} ${own} --ci" 4`,
+        `run_cmd "$CLI ${adapter.name} ${own}zz --ci" 4`,
+      ].join('\n'),
+    );
+    const tape = readSource('docs/vhs/synthetic.tape', ['Hide', `Type "${BIN_NAMES[0]} ${group.name} no-such-word-zz"`, 'Enter', `Type "${BIN_NAMES[0]} ${adapter.name} ${own}zz"`, 'Enter'].join('\n'));
     const found = (await Promise.all([...script.invocations, ...tape.invocations].map(problemsOf))).flat();
-    expect(found).toHaveLength(3);
+    expect(found).toHaveLength(5);
     expect(found[0]).toContain(`scripts/synthetic.sh line 3: \`$CLI ${group.name}-zz --ci\`: the CLI has no command \`${group.name}-zz\``);
     expect(found[1]).toContain(`scripts/synthetic.sh line 4: \`$CLI ${group.name} ${NO_SUCH_FLAG}\`: the CLI has no flag \`${NO_SUCH_FLAG}\``);
-    expect(found[2]).toContain(`docs/vhs/synthetic.tape line 2: \`${BIN_NAMES[0]} ${group.name} no-such-word-zz\`: the CLI has no subcommand \`${group.name} no-such-word-zz\``);
+    expect(found[2]).toContain(`scripts/synthetic.sh line 6: \`$CLI ${adapter.name} ${own}zz --ci\`: the CLI has no subcommand \`${adapter.name} ${own}zz\``);
+    expect(found[3]).toContain(`docs/vhs/synthetic.tape line 2: \`${BIN_NAMES[0]} ${group.name} no-such-word-zz\`: the CLI has no subcommand \`${group.name} no-such-word-zz\``);
+    expect(found[4]).toContain(`docs/vhs/synthetic.tape line 4: \`${BIN_NAMES[0]} ${adapter.name} ${own}zz\`: the CLI has no subcommand \`${adapter.name} ${own}zz\``);
   }, TEST_TIMEOUT);
 });
 
