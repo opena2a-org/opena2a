@@ -450,4 +450,168 @@ describe('init with a project file', () => {
     // The absent lock file row is not scored as a missing lock file.
     expect(report.scoreBreakdown.configuration.deduction).toBeLessThanOrEqual(before.scoreBreakdown.configuration.deduction);
   });
+
+  // --- A check scan.checks leaves out is never reported as one that ran ---
+
+  /** `scan.checks` holding exactly `checks`. */
+  const writeChecks = (checks: readonly string[]): void => {
+    fs.writeFileSync(path.join(dir, '.opena2a.json'), JSON.stringify({ version: 1, scan: { checks } }));
+  };
+  /** Checks that read only the directory: none probes a port or the shell. */
+  const LOCAL_CHECKS = INIT_CHECKS.filter(c => c !== 'llm-server' && c !== 'shell' && c !== 'advisories');
+  const NO_FILES_SCANNED = 'No files were scanned for credentials';
+  const SKIPPED_TYPES = 'is a file type or folder it skips';
+  const OTHER_FOLDER = 'opena2a init "${PROJECT_DIR';
+  /** Text on one line: a paragraph of the report is wrapped wherever it is long. */
+  const flat = (text: string): string => text.replace(/\s+/g, ' ');
+
+  it('scan.checks without credentials: no "Credential scan" row, though the env template check read a file', async () => {
+    fs.writeFileSync(path.join(dir, '.env.example'), 'PROVIDER_KEY=your-key-here\n');
+
+    writeChecks(LOCAL_CHECKS);
+    const withCheck = JSON.parse((await run(dir, 'json')).stdout);
+    expect(withCheck.hygieneChecks.find((c: Row) => c.label === 'Credential scan'))
+      .toEqual({ label: 'Credential scan', status: 'fail', detail: '1 finding' });
+
+    writeChecks(LOCAL_CHECKS.filter(c => c !== 'credentials'));
+    const { exitCode, stdout } = await run(dir, 'json');
+    const report = JSON.parse(stdout);
+
+    expect(exitCode).toBe(0);
+    // The env template check opened its file; the credential check opened none.
+    expect(report.credentialFilesScanned).toBe(1);
+    expect(report.credentialFindings).toBe(0);
+    expect(findingPaths(report)).toEqual([]);
+    expect(labels(report)).not.toContain('Credential scan');
+    expect(report.projectFile.checksSkipped).toContain('credentials');
+    expect(report.scoreBreakdown.credentials).toEqual({ deduction: 0, detail: 'not checked: credentials' });
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain('The credential check did not run, so this is not a clean result for credentials.');
+    expect(flat(text)).toContain('.opena2a.json leaves credentials out of scan.checks, so no source file and no MCP config was read for credentials.');
+    expect(text).not.toContain('No security findings detected');
+    expect(text).not.toContain('Strong baseline');
+    expect(text).not.toContain('Good posture');
+    expect(text).not.toContain(NO_FILES_SCANNED);
+  });
+
+  it('scan.checks without credentials, no file read: the report does not say the directory holds only files the check skips', async () => {
+    writeChecks(['gitignore', 'lockfile']);
+
+    const report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.credentialFilesScanned).toBe(0);
+    expect(report.credentialFindings).toBe(0);
+    expect(labels(report)).toEqual(['.gitignore', '.env protection', 'Lock file', 'Security config']);
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain('The credential check did not run, so this is not a clean result for credentials.');
+    expect(text).not.toContain(NO_FILES_SCANNED);
+    expect(flat(text)).not.toContain(SKIPPED_TYPES);
+    // Another folder would not turn the check on: the project file left it out.
+    expect(text).not.toContain(OTHER_FOLDER);
+    expect(text).not.toContain('No security findings detected');
+    expect(text).not.toContain('Strong baseline');
+    expect(text).not.toContain('Good posture');
+  });
+
+  it('scan.checks without credentials: a key file the key-files check finds is reported, with no "Credential scan" row', async () => {
+    fs.writeFileSync(path.join(dir, 'server.key'), 'not a real key\n');
+    writeChecks(['key-files']);
+
+    const report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(findingPaths(report)).toEqual(['server.key']);
+    expect(report.credentialFindings).toBe(1);
+    expect(labels(report)).toEqual(['Security config']);
+    expect(report.scoreBreakdown.credentials.detail).toMatch(/; not checked: credentials, env-templates$/);
+
+    // The finding is the result: the report does not add that nothing ran.
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain('server.key');
+    expect(text).not.toContain(NO_FILES_SCANNED);
+    expect(text).not.toContain('No security findings detected');
+  });
+
+  it('scan.checks: every row belongs to a check, and an empty list leaves only the Security config row', async () => {
+    fs.mkdirSync(path.join(dir, '.git'));
+    fs.rmSync(path.join(dir, 'package-lock.json'));
+    fs.rmSync(path.join(dir, '.gitignore'));
+    writeMcpConfig();
+    writeSoul();
+    writeSkills();
+
+    // Each check alone, over a directory in which every check has something
+    // to say: the rows are that check's and the Security config row.
+    const rowsOf: Record<string, string[]> = {
+      'credentials': ['Credential scan'],
+      'key-files': [],
+      'env-templates': [],
+      'gitignore': ['.gitignore', '.env protection'],
+      'lockfile': ['Lock file'],
+      'mcp': ['MCP config', 'MCP high-risk tools', 'MCP credentials'],
+      'ai-config': ['AI config exposure'],
+      'skills': ['Skill files'],
+      'soul': ['Soul file'],
+    };
+    expect(Object.keys(rowsOf)).toEqual([...LOCAL_CHECKS]);
+    for (const check of LOCAL_CHECKS) {
+      writeChecks([check]);
+      const one = JSON.parse((await run(dir, 'json')).stdout);
+      expect([check, labels(one).sort()]).toEqual([check, [...rowsOf[check], 'Security config'].sort()]);
+    }
+
+    writeChecks([]);
+    const report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.hygieneChecks).toEqual([{ label: 'Security config', status: 'pass', detail: '.opena2a.json' }]);
+    expect(report.findings).toEqual([]);
+    expect(report.projectFile.checksRemoved).toBe(INIT_CHECKS.length);
+    // No category of the score reads as examined and found clean.
+    expect(report.scoreBreakdown.credentials.detail).toBe('not checked: credentials, key-files, env-templates');
+    expect(report.scoreBreakdown.environment.detail).toBe('not checked: gitignore, mcp, ai-config, skills, soul, llm-server, shell');
+    expect(report.scoreBreakdown.configuration.detail).toMatch(/; not checked: lockfile$/);
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain(`.opena2a.json read: 0 paths and ${INIT_CHECKS.length} checks left out of this scan`);
+    expect(text).toContain(`${INIT_CHECKS.length} checks left out by .opena2a.json)`);
+    expect(text).not.toContain('No security findings detected');
+    expect(text).not.toContain(NO_FILES_SCANNED);
+  });
+
+  it('scan.checks that names every check changes no row and no wording', async () => {
+    fs.rmSync(path.join(dir, 'vendor'), { recursive: true });
+    const plainRun = JSON.parse((await run(dir, 'json')).stdout);
+
+    writeChecks(LOCAL_CHECKS);
+    const report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.hygieneChecks.filter((c: Row) => c.label !== 'Security config' && c.label !== 'LLM server exposure'))
+      .toEqual(plainRun.hygieneChecks.filter((c: Row) => c.label !== 'Security config' && c.label !== 'LLM server exposure'));
+    expect(report.hygieneChecks.find((c: Row) => c.label === 'Credential scan'))
+      .toEqual({ label: 'Credential scan', status: 'pass', detail: 'no findings' });
+    expect(report.scoreBreakdown.credentials).toEqual({ deduction: 0, detail: 'none' });
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain('No security findings detected.');
+    expect(text).not.toContain('The credential check did not run');
+  });
+
+  it('paths left out, credentials still run, no file read: the report names the project file, not only the file types the check skips', async () => {
+    fs.mkdirSync(path.join(dir, 'docs'));
+    fs.writeFileSync(path.join(dir, 'docs', 'logo.png'), 'PNG');
+    fs.writeFileSync(path.join(dir, '.opena2a.yaml'), 'version: 1\nscan:\n  include: [docs]\n');
+
+    const report = JSON.parse((await run(dir, 'json')).stdout);
+    expect(report.credentialFilesScanned).toBe(0);
+    expect(report.credentialFindings).toBe(0);
+    expect(report.projectFile.pathsRemoved).toBeGreaterThanOrEqual(1);
+    // The check ran and opened nothing: the row says so.
+    expect(report.hygieneChecks.find((c: Row) => c.label === 'Credential scan'))
+      .toEqual({ label: 'Credential scan', status: 'pass', detail: 'no files scanned' });
+
+    const text = plain((await run(dir, 'text')).stdout);
+    expect(text).toContain(`${NO_FILES_SCANNED}, so this is not a clean result.`);
+    expect(flat(text)).toMatch(/\.opena2a\.yaml leaves \d+ paths? out of this scan, and nothing in the rest of this directory is a file the check opens/);
+    expect(flat(text)).not.toContain(`everything in this directory ${SKIPPED_TYPES}`);
+    expect(text).not.toContain(OTHER_FOLDER);
+    expect(text).not.toContain('No security findings detected');
+    expect(text).not.toContain('Strong baseline');
+  });
 });
