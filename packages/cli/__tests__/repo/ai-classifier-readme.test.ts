@@ -29,6 +29,8 @@
  *    what this proves.
  * 7. Links: every relative link is a file inside the repository, and every
  *    `#anchor` a heading of the page.
+ * 8. URLs and environment variables: every one the page names, in prose, in a
+ *    link or in a code block, is a string literal of the source.
  *
  * How the source is read: with the TypeScript type checker, so every form of
  * export (`export { a } from`, `export *`, `export const`) counts, and with
@@ -439,6 +441,25 @@ function spanProblems(prose: string, source: Analysis, packageName: string, from
   return problems;
 }
 
+/**
+ * The URLs and environment variables of the whole page, code blocks included,
+ * that the source does not hold. A variable is a name in capitals with an
+ * underscore, or any name written `$NAME` or `process.env.NAME`; an exported
+ * constant has the same shape and is not one.
+ */
+function outsideNameProblems(markdown: string, source: Pick<Analysis, 'exports' | 'literals'>): string[] {
+  const urls = [...markdown.matchAll(/\b(?:https?|wss?):\/\/[^\s<>()"'`\]|]+/gi)].map((match) => match[0].replace(/[.,;:!?*]+$/, ''));
+  const variables = [
+    ...[...markdown.matchAll(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g)].map((match) => match[0]),
+    ...[...markdown.matchAll(/(?:\$\{?|\bprocess\.env\.)([A-Z][A-Z0-9_]*)\b/g)].map((match) => match[1]),
+  ].filter((name) => !source.exports.has(name));
+  const missing = (names: string[]): string[] => [...new Set(names)].filter((name) => !source.literals.has(name));
+  return [
+    ...missing(urls).map((url) => `${url}: a URL the source does not hold`),
+    ...missing(variables).map((name) => `${name}: an environment variable the source does not hold`),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 
 const MANIFEST = readManifest(path.join(PKG_DIR, 'package.json'));
@@ -561,6 +582,10 @@ describe('packages/ai-classifier/README.md and the package agree', () => {
   it('has relative links that all resolve inside the repository', () => {
     expect(linkProblems(PAGE, PKG_DIR)).toEqual([]);
   });
+
+  it('names no URL and no environment variable the source does not hold', () => {
+    expect(outsideNameProblems(README, SOURCE)).toEqual([]);
+  });
 });
 
 describe('the checks above fail when they should', () => {
@@ -610,6 +635,24 @@ describe('the checks above fail when they should', () => {
       './absent.md: does not exist',
       '../../../outside.md: does not exist',
       './README.md#install: an anchor into another file is not checked here',
+    ]);
+  });
+
+  it('reports a URL and an environment variable the source does not hold, wherever the page names them', () => {
+    const text = [
+      'Asks [the API](https://api.example.com/a), then https://api.example.com/b. Set GHOST_ONE to stop it.',
+      'These hold: `HELD_NAME`, `HELD_VARIABLE` and https://held.example.com/.',
+      '```sh',
+      'GHOST_TWO=1 run "$GHOST"',
+      '```',
+    ].join('\n');
+    const source = { exports: new Set(['HELD_NAME']), literals: new Set(['HELD_VARIABLE', 'https://held.example.com/']) };
+    expect(outsideNameProblems(text, source)).toEqual([
+      'https://api.example.com/a: a URL the source does not hold',
+      'https://api.example.com/b: a URL the source does not hold',
+      'GHOST_ONE: an environment variable the source does not hold',
+      'GHOST_TWO: an environment variable the source does not hold',
+      'GHOST: an environment variable the source does not hold',
     ]);
   });
 
