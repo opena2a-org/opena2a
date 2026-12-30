@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { PathSkip } from './project-policy.js';
 
 // --- Types ---
 
@@ -740,6 +741,7 @@ export function walkFiles(
   dir: string,
   callback: (filePath: string) => void,
   onSkippedDir?: (name: string) => void,
+  skip?: PathSkip,
 ): void {
   let entries: fs.Dirent[];
   try {
@@ -784,11 +786,15 @@ export function walkFiles(
         onSkippedDir?.(entry.name);
         continue;
       }
-      walkFiles(path.join(dir, entry.name), callback, onSkippedDir);
+      // The project file's path rule, after the walk's own: it removes only
+      // what the walk would otherwise have entered.
+      if (skip?.(path.join(dir, entry.name), true)) continue;
+      walkFiles(path.join(dir, entry.name), callback, onSkippedDir, skip);
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
       if (SKIP_EXTENSIONS.has(ext)) continue;
       if (SKIP_FILENAME_PATTERNS.some(re => re.test(entry.name))) continue;
+      if (skip?.(path.join(dir, entry.name), false)) continue;
       // Skip large files (>1MB)
       try {
         const stat = fs.statSync(path.join(dir, entry.name));
@@ -827,6 +833,8 @@ export interface CredentialScanOptions {
    *  for credentials but is left out of `filesScanned`, so reading it does
    *  not turn "nothing examined" into a clean result. */
   notCounted?: (filePath: string, content: string) => boolean;
+  /** The project file's path rule: a path it answers true for is not read. */
+  skip?: PathSkip;
 }
 
 export async function scanCredentialsWithCoverage(
@@ -917,7 +925,7 @@ export async function scanCredentialsWithCoverage(
     // (Slack, Stripe, Groq, GitLab, …), deduped against the local matches above
     // so overlapping providers keep their richer local label (#130).
     collectCatalogMatches(lines, filePath, catalog, isKnownExample, seen, matches, suppressed);
-  }, (name) => skippedDirs.add(name));
+  }, (name) => skippedDirs.add(name), options.skip);
 
   // A value one pattern dropped and another reported is a finding, not a skip.
   let placeholdersSkipped = 0;
@@ -973,6 +981,7 @@ export function scanTemplateEnvLeaks(targetDir: string): TemplateEnvLeak[] {
 /** {@link scanTemplateEnvLeaks}, together with how many template files it read. */
 export function scanTemplateEnvLeaksWithCoverage(
   targetDir: string,
+  options: { skip?: PathSkip } = {},
 ): { leaks: TemplateEnvLeak[]; filesScanned: number } {
   const leaks: TemplateEnvLeak[] = [];
   let filesScanned = 0;
@@ -992,10 +1001,12 @@ export function scanTemplateEnvLeaksWithCoverage(
         // Recurse hidden dirs too (a `.config/.env.example` can still leak),
         // but never the version-control store.
         if (entry.name === '.git') continue;
+        if (options.skip?.(full, true)) continue;
         walk(full);
         continue;
       }
       if (!entry.isFile() || !TEMPLATE_ENV_FILES.has(entry.name)) continue;
+      if (options.skip?.(full, false)) continue;
       let content: string;
       try {
         if (fs.statSync(full).size > 1_048_576) continue;

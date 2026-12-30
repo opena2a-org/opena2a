@@ -138,6 +138,8 @@ Every export of the entry point has one entry here. A function is written with w
 - `projectConfigSchema` -- the Zod schema of a project config. `version` is required and must be the number `1`. The sections `project`, `scan`, `protect` and `registry` may each be left out.
 - `ProjectConfig` -- the type of a value that `projectConfigSchema` parses to.
 - `loadProjectConfig(startDir?: string): ProjectConfig | null` -- takes a directory, the current working directory when it is left out. It looks in that directory, and in no parent of it, for `.opena2a.yaml`, `.opena2a.yml`, `.opena2a.json` and `opena2a.config.json`, in that order, and returns the first that can be read, parses and passes `projectConfigSchema`, as the schema returns it. It returns `null` when none of the four does.
+- `readProjectConfig(startDir?: string): ProjectConfigRead` -- takes a directory, the current working directory when it is left out, and reads its project file for a command that applies it. The project file is the first of the four names of `loadProjectConfig()` that exists in that directory. Unlike `loadProjectConfig()`, a file that is there and cannot be used is reported, and no later name is tried.
+- `ProjectConfigRead` -- what `readProjectConfig()` returns, told apart by `status`: `none` when the directory has no project file; `loaded`, with the name of the `file` and its `config` as `projectConfigSchema` returns it; `invalid`, with the name of the `file`, the `member` the schema refused (such as `scan.exclude`, empty when the file cannot be read or does not parse) and a `message` that says why.
 
 ### User home and project store
 

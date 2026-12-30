@@ -488,12 +488,14 @@ function installedNpmVersion(dir: string, name: string): string | null {
   }
 }
 
-function detectProjectPackages(dir: string): ProjectDependency[] {
+function detectProjectPackages(dir: string, leftOut?: (rel: string) => boolean): ProjectDependency[] {
   const packages: ProjectDependency[] = [];
+  // A manifest the command's path rule leaves out is not read.
+  const read = (rel: string): boolean => fs.existsSync(path.join(dir, rel)) && !leftOut?.(rel);
 
   // Read package.json dependencies
   const pkgPath = path.join(dir, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  if (read('package.json')) {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
       const deps = {
@@ -518,7 +520,7 @@ function detectProjectPackages(dir: string): ProjectDependency[] {
 
   // Read go.mod dependencies
   const goModPath = path.join(dir, 'go.mod');
-  if (fs.existsSync(goModPath)) {
+  if (read('go.mod')) {
     try {
       const content = fs.readFileSync(goModPath, 'utf-8');
       const requireBlock = content.match(/require\s*\(([\s\S]*?)\)/);
@@ -536,7 +538,7 @@ function detectProjectPackages(dir: string): ProjectDependency[] {
 
   // Read requirements.txt
   const reqPath = path.join(dir, 'requirements.txt');
-  if (fs.existsSync(reqPath)) {
+  if (read('requirements.txt')) {
     try {
       const content = fs.readFileSync(reqPath, 'utf-8');
       for (const line of content.split('\n')) {
@@ -797,6 +799,7 @@ export function olderVersion(a: string, b: string): boolean | null {
 export async function checkAdvisories(
   dir: string,
   configuredUrl: string,
+  manifestLeftOut?: (rel: string) => boolean,
 ): Promise<AdvisoryCheck> {
   const registryUrl = normalizeRegistryUrl(configuredUrl);
   // Check cache first
@@ -830,7 +833,7 @@ export async function checkAdvisories(
   }
 
   // Match advisories against project packages
-  const projectPackages = detectProjectPackages(dir);
+  const projectPackages = detectProjectPackages(dir, manifestLeftOut);
   const matched: Advisory[] = [];
   const matchedDependencies: AffectedDependency[][] = [];
   const matchedNames: string[] = [];
@@ -865,12 +868,15 @@ export async function checkAdvisories(
  * OPENA2A_ADVISORIES=off or `skip` is true (--no-advisories), otherwise read
  * from the Registry `resolveRegistryUrl` names. A configured URL the resolver refuses leaves the advisories not
  * checked, with the refusal, named without the URL's user name and
- * password, as the reason, and `urlRefused` set.
+ * password, as the reason, and `urlRefused` set. `manifestLeftOut` is the
+ * caller's path rule for a dependency manifest under `dir` (a project file's
+ * `scan.exclude` and `scan.include`): one it answers true for is not read.
  */
 export async function readAdvisories(
   dir: string,
   resolveRegistryUrl: () => Promise<string>,
   skip = false,
+  manifestLeftOut?: (rel: string) => boolean,
 ): Promise<AdvisoryCheck> {
   if (skip) {
     return advisoriesNotChecked(`the advisory request is turned off (${NO_ADVISORIES_FLAG})`, true);
@@ -888,7 +894,7 @@ export async function readAdvisories(
   // comparison throws leaves the advisories not checked. Its message is not
   // shown, since it could repeat the configured URL.
   try {
-    return await checkAdvisories(dir, registryUrl);
+    return await checkAdvisories(dir, registryUrl, manifestLeftOut);
   } catch {
     return advisoriesNotChecked('the advisory list could not be read or compared');
   }
