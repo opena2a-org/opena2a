@@ -1,8 +1,9 @@
 /**
  * The root README sends a reader on to docs/USE-CASES.md, and that page to the
- * walkthroughs under docs/use-cases. This suite holds every relative link and
- * heading anchor on those pages to something the repository holds, so a reader
- * one click past the README does not meet a dead link.
+ * walkthroughs under docs/use-cases. It also sends them to docs/commands.md, by
+ * heading anchor, and to docs/verifying-npm-packages.md. This suite holds every
+ * relative link and heading anchor on those pages to something the repository
+ * holds, so a reader one click past the README does not meet a dead link.
  *
  * For every Markdown link and image outside fenced code blocks (inline
  * `[text](target)`, `![alt](target)` and reference definitions `[label]: target`)
@@ -32,6 +33,8 @@ import * as path from 'node:path';
 const PAGES: readonly string[] = [
   'docs/USE-CASES.md',
   'docs/use-cases/**/*.md',
+  'docs/commands.md',
+  'docs/verifying-npm-packages.md',
 ];
 
 /** packages/cli/__tests__/repo/ -> four levels up is the repository root. */
@@ -342,13 +345,19 @@ function brokenLinks(tree: Tree, pageRel: string, markdown: string = tree.read(p
 
 // ---------------------------------------------------------------------------
 
-describe('relative links and anchors in docs/USE-CASES.md and docs/use-cases', () => {
+describe('relative links and anchors in the docs pages the README sends a reader to', () => {
   it('covers docs/USE-CASES.md and at least one Markdown file under docs/use-cases', () => {
     expect(PAGES).toContain('docs/USE-CASES.md');
     expect(PAGES).toContain('docs/use-cases/**/*.md');
     for (const entry of PAGES) {
       expect(pagesOf(entry), `${entry} names no Markdown file of the repository`).not.toEqual([]);
     }
+  });
+
+  it('covers docs/commands.md and docs/verifying-npm-packages.md', () => {
+    const pages = PAGES.flatMap(pagesOf);
+    expect(pages).toContain('docs/commands.md');
+    expect(pages).toContain('docs/verifying-npm-packages.md');
   });
 
   it('every relative link is a file or folder of the repository, and every anchor a heading', () => {
@@ -428,6 +437,20 @@ describe('the link checker, on pages held in memory', () => {
     ].join('\n');
     expect(check(live)).toEqual([]);
     expect(linksOf(live)).toHaveLength(16);
+  });
+
+  it('reports the link to a missing file and the link to a missing anchor, and not the good one', () => {
+    const sample = [
+      '# Sample',
+      '[good](guide/other.md#other-page)',
+      '[missing file](guide/missing.md)',
+      '[missing anchor](guide/other.md#no-such-heading)',
+    ].join('\n');
+    expect(linksOf(sample)).toHaveLength(3);
+    expect(check(sample)).toEqual([
+      'docs/page.md:3: guide/missing.md resolves to docs/guide/missing.md, which the repository does not hold',
+      'docs/page.md:4: guide/other.md#no-such-heading names #no-such-heading, and no heading of docs/guide/other.md gives that anchor',
+    ]);
   });
 
   it('refuses a dead link, a dead anchor and a path in the wrong letter case, naming page, line and target', () => {
