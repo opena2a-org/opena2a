@@ -1526,30 +1526,30 @@ function isJavaScriptFamily(ext: string): boolean {
 }
 
 /**
- * What a JavaScript file becomes when the quoted string the rewrite above
- * matched holds text besides the credential, as in "Bearer <key>": that
- * string turns into a template literal that keeps the other text byte for
- * byte around `${reference}`. Replacing the whole string would drop the
- * prefix and send a request no server accepts.
+ * What a JavaScript file becomes, given the quoted string the rewrite above
+ * matched and `whole`, the file that rewrite made by replacing all of it.
  *
- * `whole` is what the rewrite above already made, and it is returned as it is
- * when that rewrite matched no string, when the string is exactly the
- * credential, and when the string around the credential cannot be told with
- * certainty. `content` is returned unchanged, and the caller then leaves the
- * file as it was, when the other text holds a backtick, a backslash or `${`:
- * inside backticks each can mean something else than it does between quotes.
+ * No match, or one that is exactly the credential in its quotes, gives
+ * `whole`. Any other match holds text besides the credential, as in
+ * "Bearer <key>", and `whole` would drop it. A rewrite that cannot keep it is not made:
+ * `content` comes back unchanged, and the caller leaves the file as it was,
+ * when the string around the credential cannot be told with certainty, and
+ * when its text holds a backtick, a backslash or `${`, which inside backticks
+ * can mean something else than between quotes. Otherwise that string becomes a
+ * template literal with its text byte for byte around `${reference}`, or the
+ * bare reference when it turns out to be the credential alone, the match
+ * having run from the quote of one string to the quote of another.
  */
 function keepSurroundingText(content: string, match: RegExpMatchArray | null, value: string, reference: string, whole: string): string {
-  if (!match || match.index === undefined || match[0].length === value.length + 2) return whole;
-  const at = match.index + match[0].indexOf(value);
-  const end = at + value.length;
-  const quotes = enclosingString(content, at, end);
-  if (!quotes) return whole;
-  const before = content.slice(quotes.open + 1, at);
-  const after = content.slice(end, quotes.close);
-  if (before + after === '' || (before + after).includes(value)) return whole;
-  if (/[`\\]|\$\{/.test(before + after)) return content;
-  return content.slice(0, quotes.open) + `\`${before}\${${reference}}${after}\`` + content.slice(quotes.close + 1);
+  if (!match || match[0].length === value.length + 2) return whole;
+  const at = content.indexOf(value, match.index);
+  const quotes = enclosingString(content, at, at + value.length);
+  if (!quotes) return content;
+  const text = content.slice(quotes.open + 1, quotes.close);
+  const kept = text.split(value);
+  if (kept.some((part) => /[`\\]|\$\{/.test(part))) return content;
+  const rewritten = text === value ? reference : `\`${kept.join(`\${${reference}}`)}\``;
+  return content.slice(0, quotes.open) + rewritten + content.slice(quotes.close + 1);
 }
 
 /**

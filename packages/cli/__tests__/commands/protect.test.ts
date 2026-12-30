@@ -244,33 +244,44 @@ describe('protect command', () => {
         before: `/* don't */ f("${google}", 'a');\n`,
         after: `/* don't */ f(${ref}, 'a');\n`,
       },
-      // Where the string around the key cannot be told with certainty, the
-      // rewrite is main's as well: the whole string becomes the reference.
+      // Where the string around the key cannot be told with certainty, its
+      // other text cannot be kept for sure: the file stays as it was.
       {
         name: 'prefix-in-template.ts',
         before: `const auth = \`x \${f("Bearer ${google}")}\`;\n`,
-        after: `const auth = \`x \${f(${ref})}\`;\n`,
+        after: `const auth = \`x \${f("Bearer ${google}")}\`;\n`,
       },
       {
         name: 'prefix-in-long-template.mjs',
         before: `const doc = \`\n  curl -H "Bearer ${google}"\n\`;\n`,
-        after: `const doc = \`\n  curl -H ${ref}\n\`;\n`,
+        after: `const doc = \`\n  curl -H "Bearer ${google}"\n\`;\n`,
       },
       {
         name: 'prefix-after-apostrophe.js',
         before: `/* don't */ f("Bearer ${google}", 'a');\n`,
-        after: `/* don't */ f(${ref}, 'a');\n`,
+        after: `/* don't */ f("Bearer ${google}", 'a');\n`,
       },
       {
         name: 'prefix-after-regexp.cjs',
         before: `const auth = s.replace(/'/g, "Bearer ${google}");\n`,
-        after: `const auth = s.replace(/'/g, ${ref});\n`,
+        after: `const auth = s.replace(/'/g, "Bearer ${google}");\n`,
       },
       // A comment with no quote in it leaves the string certain.
       {
         name: 'prefix-before-comment.jsx',
         before: `const auth = "Bearer ${google}"; // sent with each call\n`,
         after: `const auth = \`Bearer \${${ref}}\`; // sent with each call\n`,
+      },
+      // The key alone in one kind of quote, between two strings in the other.
+      {
+        name: 'plain-between-strings.ts',
+        before: `f("a", '${google}', "b");\n`,
+        after: `f("a", ${ref}, "b");\n`,
+      },
+      {
+        name: 'twice.js',
+        before: `const pair = "${google} or ${google}";\n`,
+        after: `const pair = \`\${${ref}} or \${${ref}}\`;\n`,
       },
     ];
 
@@ -281,9 +292,23 @@ describe('protect command', () => {
       fs.writeFileSync(path.join(dir, 'package.json'), '{"name": "test"}');
       fs.writeFileSync(path.join(dir, cell.name), cell.before);
 
-      await protect({ targetDir: dir, ci: true, skipVerify: true });
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write;
+      process.stdout.write = ((chunk: any) => {
+        chunks.push(String(chunk));
+        return true;
+      }) as any;
+      try {
+        await protect({ targetDir: dir, ci: true, skipVerify: true, format: 'json' });
+      } finally {
+        process.stdout.write = origWrite;
+      }
 
       expect(fs.readFileSync(path.join(dir, cell.name), 'utf-8'), cell.name).toBe(cell.after);
+      if (cell.after === cell.before) {
+        // A file left as it was is not reported as rewritten.
+        expect(JSON.parse(chunks.join('')), cell.name).toMatchObject({ totalFound: 1, migrated: 0, results: [{ replaced: false }] });
+      }
     }
   });
 
