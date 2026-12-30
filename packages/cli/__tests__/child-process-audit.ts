@@ -513,4 +513,22 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'scratch folder with its stand-ins and preload; plus spawnSync(node -e <one refused ' +
       'connection>), one at a time',
   },
+  'repo/post-incident-review-doc.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 2,
+    spawns:
+      'spawnSync(node dist/index.js identity log | integrate | detach | sync | trust | check-trust | ' +
+      'connect | create | disconnect | audit | <command> --help | shield init --ci | shield monitor | ' +
+      'shield selfcheck | shield evaluate | guard verify | setup --ci) in a scratch HOME, ' +
+      'OPENA2A_HOME, TMPDIR and cwd, with stand-ins that exit 1 for the keychain and cloud command ' +
+      'lines first on the PATH; spawnSync(bash -o pipefail -c <a command line of ' +
+      'docs/post-incident-review.md>) per line (bash runs the opena2a stub, jq, shasum and node -e ' +
+      'as its own children); spawnSync(node -e <a loop of the logEvent of @opena2a/aim-core>) to ' +
+      'write the lines of a long log in one process; spawnSync(bash -c <a script that follows the ' +
+      'log across one rotation>) once (bash holds tail -F and tail -f as its own children, runs the ' +
+      'opena2a stub three times and ends the two by the ids it started them with); and ' +
+      'spawnSync(jq | shasum --version, ' +
+      'jq -s -c ., grep -c), one at a time; beside them, for the cases of a connected agent alone, spawn(node <a stand-in AIM ' +
+      'server on 127.0.0.1>) once, stopped by the handle it was started with before those cases end',
+  },
 };
