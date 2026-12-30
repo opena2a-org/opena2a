@@ -1,4 +1,4 @@
 export { type ProjectConfig, type ProjectConfigRead, projectConfigSchema, loadProjectConfig, readProjectConfig } from './config.js';
 export { type UserConfig, type LlmConfig, type PreferencesConfig, type TelemetryConfig, loadUserConfig, saveUserConfig, getUserConfigDir, getUserConfigPath, getProjectStoreKey, getProjectStoreDir, isContributeEnabled, setContributeEnabled, isLlmEnabled, setLlmEnabled, getRememberedChoice, setRememberedChoice, incrementScanCount, getScanCount, shouldPromptContribute, dismissContributePrompt } from './user-config.js';
-export { type ScanHistory, type ScanEntry, loadScanHistory, appendScanEntry, getLastScan, getRecentScans } from './history.js';
+export { type ScanHistory, type ScanEntry, type SharedScan, type LookupCounts, type SharingSummary, loadScanHistory, appendScanEntry, getLastScan, getRecentScans, recordSharedScan, recordLookups, getLastSharedScan, getSharingSummary } from './history.js';
 export { type AdapterType, type AdapterResult, type AdapterOptions, type Finding } from './types.js';

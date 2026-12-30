@@ -4,12 +4,14 @@ declare module '@opena2a/aim-core' {
     agentName: string;
     dataDir?: string;
     serverUrl?: string;
+    agentType?: string;
   }
 
   interface AIMIdentity {
     agentId: string;
     publicKey: string;
     agentName: string;
+    agentType?: string;
     createdAt: string;
   }
 
@@ -39,6 +41,7 @@ declare module '@opena2a/aim-core' {
     constructor(options: AIMCoreOptions);
     getIdentity(): AIMIdentity;
     getOrCreateIdentity(): AIMIdentity;
+    setAgentType(agentType: string): AIMIdentity;
     loadPolicy(inline?: { allow?: string[]; deny?: string[]; default?: 'allow' | 'deny' }): unknown;
     savePolicy(policy: {
       version: string;

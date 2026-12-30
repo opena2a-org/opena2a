@@ -42,6 +42,7 @@ const TEXTS = [
   'packages/cli/src/util/telemetry-help.ts',
   'packages/cli/src/contextual/advisor.ts',
   'packages/cli/src/identity/manifest.ts',
+  'packages/cli-ui/src/contribution-consent.ts',
   'packages/cli-ui/src/telemetry-command.ts',
   'packages/contribute/README.md',
   'packages/contribute/src/client.ts',

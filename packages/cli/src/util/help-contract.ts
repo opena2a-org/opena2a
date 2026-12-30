@@ -355,7 +355,7 @@ export const HELP_CONTRACTS: Readonly<Record<string, HelpContract>> = {
       ['1', 'verify failed, the server or its identity was not found, no server name was given, an unknown subcommand, or an error'],
     ],
     json: 'prints JSON',
-    ci: 'audit skips the registry trust-score lookup',
+    ci: 'audit and verify skip the registry trust-score lookup',
   },
 };
 

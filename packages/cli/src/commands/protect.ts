@@ -121,7 +121,12 @@ export interface ProtectOptions {
   format?: 'text' | 'json';
   /** Skip verification re-scan */
   skipVerify?: boolean;
-  /** Skip liveness verification for DRIFT findings (offline/CI) */
+  /**
+   * Ask the issuer whether a found Google API key or AWS key pair is live.
+   * Sends the key, or a request signed with it, to that issuer. Off unless set.
+   */
+  checkLiveness?: boolean;
+  /** Accepted for older scripts. With it there is no check, whatever checkLiveness says. */
   skipLiveness?: boolean;
   /** Path to write interactive HTML report */
   report?: string;
@@ -389,11 +394,14 @@ export async function protect(options: ProtectOptions): Promise<number> {
     return keyFiles.length > 0 ? 1 : 0;
   }
 
-  // Phase 1.5: Liveness verification for DRIFT findings
+  // Phase 1.5: Liveness verification for DRIFT findings. It sends a found
+  // Google API key, or a request signed with a found AWS secret, to the key's
+  // issuer, so it runs only when --check-liveness asks for it.
   let livenessResults: Map<string, LivenessResult> | undefined;
   const hasDriftFindings = matches.some(m => m.findingId.startsWith('DRIFT-'));
+  const checkLiveness = options.checkLiveness === true && !options.skipLiveness;
 
-  if (hasDriftFindings && !options.skipLiveness) {
+  if (hasDriftFindings && checkLiveness) {
     if (!isJson) {
       spinner.update('Verifying credential drift (liveness check)...');
       spinner.start();
@@ -426,8 +434,8 @@ export async function protect(options: ProtectOptions): Promise<number> {
         }
       }
     }
-  } else if (hasDriftFindings && options.skipLiveness && !isJson) {
-    process.stdout.write(yellow('Liveness verification skipped (--skip-liveness)') + '\n\n');
+  } else if (matches.some(m => m.findingId === 'DRIFT-001' || m.findingId === 'DRIFT-002') && !isJson) {
+    process.stdout.write(yellow('Liveness not checked. --check-liveness asks the issuer and sends it the found key.') + '\n\n');
   }
 
   if (!isJson) {
@@ -1076,10 +1084,8 @@ function replaceInSource(credential: CredentialMatch): boolean {
 
   if (shouldStripQuotes(ext)) {
     // For programming languages, replace the entire quoted expression
-    // (including surrounding quotes) with the bare env var reference.
-    // Use regex to find the enclosing quoted string so we handle cases
-    // where the matched credential is a substring of the quoted content
-    // (e.g., regex matches 20-char AWS key but string has trailing chars).
+    // (including surrounding quotes) with the bare env var reference,
+    // also when the string holds more than the credential.
     const escVal = credential.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const dblQuoteRegex = new RegExp(`"[^"]*${escVal}[^"]*"`);
     const sglQuoteRegex = new RegExp(`'[^']*${escVal}[^']*'`);
@@ -1095,6 +1101,8 @@ function replaceInSource(credential: CredentialMatch): boolean {
       // No enclosing quotes found (e.g., template literal or unquoted)
       newContent = content.replace(credential.value, replacement);
     }
+    // JavaScript alone keeps the text its string holds around the credential.
+    if (isJavaScriptFamily(ext)) newContent = keepSurroundingText(content, dblMatch ?? sglMatch, credential.value, replacement, newContent);
   } else {
     // For config files (YAML, JSON, .env, etc.), replace value inside quotes
     newContent = content.replace(credential.value, replacement);
@@ -1510,6 +1518,157 @@ function isInsideGitWorkTree(dir: string): 'yes' | 'no' | 'unknown' {
     return /not a git repository/i.test(stderr) ? 'no' : 'unknown';
   }
   return out.trim() === 'true' ? 'yes' : 'no';
+}
+
+/** The JavaScript family, where a template literal can hold the reference. */
+function isJavaScriptFamily(ext: string): boolean {
+  return ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].includes(ext);
+}
+
+/**
+ * What a JavaScript file becomes, given the quoted string the rewrite above
+ * matched and `whole`, the file that rewrite made by replacing all of it.
+ *
+ * No match, or one that is exactly the credential in its quotes, gives
+ * `whole`. Any other match holds text besides the credential, as in
+ * "Bearer <key>", and `whole` would drop it. A rewrite that cannot keep it is not made:
+ * `content` comes back unchanged, and the caller leaves the file as it was,
+ * when the string around the credential cannot be told with certainty, and
+ * when its text holds a backtick, a backslash or `${`, which inside backticks
+ * can mean something else than between quotes. Otherwise that string becomes a
+ * template literal with its text byte for byte around `${reference}`, or the
+ * bare reference when it turns out to be the credential alone, the match
+ * having run from the quote of one string to the quote of another.
+ */
+function keepSurroundingText(content: string, match: RegExpMatchArray | null, value: string, reference: string, whole: string): string {
+  if (!match || match[0].length === value.length + 2) return whole;
+  const at = content.indexOf(value, match.index);
+  const quotes = enclosingString(content, at, at + value.length);
+  if (!quotes) return content;
+  const text = content.slice(quotes.open + 1, quotes.close);
+  const kept = text.split(value);
+  if (kept.some((part) => /[`\\]|\$\{/.test(part))) return content;
+  const rewritten = text === value ? reference : `\`${kept.join(`\${${reference}}`)}\``;
+  return content.slice(0, quotes.open) + rewritten + content.slice(quotes.close + 1);
+}
+
+/**
+ * The '...' or "..." string that holds content[at, end), as the indexes of
+ * its two quotes; null when no such string can be told with certainty. It
+ * cannot when the line starts inside a template literal or a comment, when a
+ * quote on the line has no partner on it, and when the line holds a backtick,
+ * a comment with a quote in it, or a `/` that divides or opens a regular
+ * expression: each can make a quote mean something else than it seems.
+ */
+function enclosingString(content: string, at: number, end: number): { open: number; close: number } | null {
+  const lineStart = content.lastIndexOf('\n', at - 1) + 1;
+  const newline = content.indexOf('\n', end);
+  const lineEnd = newline === -1 ? content.length : newline;
+  if (!startsInCode(content, lineStart)) return null;
+
+  let found: { open: number; close: number } | null = null;
+  let i = lineStart;
+  while (i < lineEnd) {
+    const c = content[i];
+    if (c === '`') return null;
+    if (c === '"' || c === "'") {
+      let close = i + 1;
+      while (close < lineEnd && content[close] !== c) close += content[close] === '\\' ? 2 : 1;
+      if (close >= lineEnd) return null;
+      if (i < at && close >= end) found = { open: i, close };
+      i = close + 1;
+    } else if (c === '/' && content[i + 1] === '/') {
+      // The rest of the line is a comment: the string has to come before it.
+      return found && !/["'`]/.test(content.slice(i, lineEnd)) ? found : null;
+    } else if (c === '/' && content[i + 1] === '*') {
+      const close = content.indexOf('*/', i + 2);
+      if (close === -1 || close >= lineEnd || /["'`]/.test(content.slice(i, close))) return null;
+      i = close + 2;
+    } else if (c === '/') {
+      return null;
+    } else {
+      i++;
+    }
+  }
+  return found;
+}
+
+/**
+ * Whether the JavaScript in `content` is, at the line start `upTo`, plain
+ * code: in no string, no comment, no template literal and no `${...}` of one.
+ * False as well when the text before it cannot be read with certainty.
+ */
+function startsInCode(content: string, upTo: number): boolean {
+  const braces: number[] = []; // open `{` inside each `${` being read, outermost first
+  let inTemplate = false;
+  let i = 0;
+  while (i < upTo) {
+    const c = content[i];
+    if (inTemplate) {
+      if (c === '\\') {
+        i += 2;
+      } else if (c === '$' && content[i + 1] === '{') {
+        braces.push(0);
+        inTemplate = false;
+        i += 2;
+      } else {
+        if (c === '`') inTemplate = false;
+        i++;
+      }
+    } else if (c === '`') {
+      inTemplate = true;
+      i++;
+    } else if (c === '{' && braces.length > 0) {
+      braces[braces.length - 1]++;
+      i++;
+    } else if (c === '}' && braces.length > 0) {
+      if (braces[braces.length - 1] === 0) {
+        braces.pop();
+        inTemplate = true;
+      } else {
+        braces[braces.length - 1]--;
+      }
+      i++;
+    } else if (c === '"' || c === "'") {
+      let close = i + 1;
+      while (close < upTo && content[close] !== c && content[close] !== '\n') close += content[close] === '\\' ? 2 : 1;
+      if (close >= upTo || content[close] !== c) return false;
+      i = close + 1;
+    } else if (c === '/' && content[i + 1] === '/') {
+      const newline = content.indexOf('\n', i);
+      i = newline === -1 ? content.length : newline + 1;
+    } else if (c === '/' && content[i + 1] === '*') {
+      const close = content.indexOf('*/', i + 2);
+      if (close === -1) return false;
+      i = close + 2;
+    } else if (c === '/') {
+      i = afterSlash(content, i);
+    } else {
+      i++;
+    }
+  }
+  return i === upTo && !inTemplate && braces.length === 0;
+}
+
+/**
+ * Where reading goes on after the `/` at `at`: past the regular expression it
+ * opens, so that a quote inside one opens no string, or past the `/` alone
+ * when it divides. It opens a regular expression after an operator or an
+ * opening bracket, and when one closes on the same line.
+ */
+function afterSlash(content: string, at: number): number {
+  let prev = at - 1;
+  while (prev >= 0 && (content[prev] === ' ' || content[prev] === '\t')) prev--;
+  if (prev >= 0 && !'(,=:[!&|?{};+-*%~^\n'.includes(content[prev])) return at + 1;
+  let inClass = false;
+  for (let j = at + 1; j < content.length && content[j] !== '\n'; j++) {
+    const c = content[j];
+    if (c === '\\') j++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) return j + 1;
+  }
+  return at + 1;
 }
 
 // The file and the vault entry are the reader's to name, so each is a shell

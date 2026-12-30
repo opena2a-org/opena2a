@@ -11,14 +11,23 @@
  * which passes every access check. The same holds for a process that is not
  * root and carries CAP_DAC_OVERRIDE: there the mode cases fail, and the
  * refusal does not apply to that process either.
+ *
+ * The probes look at the target resolved, the path the refusal prints. With a
+ * directory `ab` and no `missing`, the file system does not find
+ * `missing/../ab` while `resolve` makes it `ab`: probed as given and printed
+ * resolved, the refusal read `<tmp>/ab does not exist` beside an `ab` that
+ * exists. An empty target resolved to the current directory and was reported
+ * as that directory not existing; it is reported as empty before any probe.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { refuseUnusableTarget, unusableTargetDir } from '../../src/util/refused-target.js';
+import { checkedTarget, refusedTarget, refuseUnusableTarget, unusableTargetDir } from '../../src/util/refused-target.js';
 
 const modeIsNotEnforced = process.platform === 'win32' || process.getuid?.() === 0;
+/** win32 drops `missing/..` itself before it looks the path up, so the two readings agree there. */
+const systemNormalisesDotDot = process.platform === 'win32';
 
 let tmp: string;
 
@@ -132,6 +141,134 @@ describe('refuseUnusableTarget on a mode 444 directory', () => {
     const r = await captureStderr(() => refuseUnusableTarget('benchmark', dir, 'nothing was scanned'));
     expect(r.value).toBeNull();
     expect(r.stderr).toBe('');
+    expect(r.stdout).toBe('');
+  });
+});
+
+/**
+ * `<tmp>/missing/../ab`, written out: `join` would fold it to `<tmp>/ab`, and
+ * the point is the target as a user types it.
+ */
+function throughMissing(name: string): string {
+  return `${tmp}${sep}missing${sep}..${sep}${name}`;
+}
+
+/** Run `fn` with `dir` as the current directory. */
+async function inDir<T>(dir: string, fn: () => T | Promise<T>): Promise<T> {
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(cwd);
+  }
+}
+
+describe('the probes look at the resolved target', () => {
+  it.skipIf(systemNormalisesDotDot)('premise: the file system does not find missing/../ab beside an existing ab', () => {
+    mkdirSync(join(tmp, 'ab'));
+    expect(existsSync(join(tmp, 'ab'))).toBe(true);
+    expect(existsSync(throughMissing('ab'))).toBe(false);
+  });
+
+  it('checkedTarget resolves missing/../ab to ab and is unchanged when applied again', () => {
+    const checked = checkedTarget(throughMissing('ab'));
+    expect(checked).toBe(join(tmp, 'ab'));
+    expect(checkedTarget(checked)).toBe(checked);
+  });
+
+  it('unusableTargetDir returns null for missing/../ab beside an existing ab', () => {
+    mkdirSync(join(tmp, 'ab'));
+    expect(unusableTargetDir(throughMissing('ab'))).toBeNull();
+  });
+
+  it('refuseUnusableTarget prints nothing and returns null for missing/../ab beside an existing ab', async () => {
+    mkdirSync(join(tmp, 'ab'));
+    const r = await captureStderr(() => refuseUnusableTarget('benchmark', throughMissing('ab'), 'nothing was scanned'));
+    expect(r.value).toBeNull();
+    expect(r.stderr).toBe('');
+    expect(r.stdout).toBe('');
+  });
+
+  it('a relative missing/../ab beside an existing ab is accepted from its directory', async () => {
+    mkdirSync(join(tmp, 'ab'));
+    const r = await inDir(tmp, () =>
+      captureStderr(() => refuseUnusableTarget('harden-soul', `missing${sep}..${sep}ab`, 'nothing was written')));
+    expect(r.value).toBeNull();
+    expect(r.stderr).toBe('');
+  });
+
+  it('missing/../ab with no ab is refused as does not exist, and both lines name ab', async () => {
+    const ab = join(tmp, 'ab');
+    expect(unusableTargetDir(throughMissing('ab'))).toBe('does not exist');
+    const r = await captureStderr(() => refuseUnusableTarget('benchmark', throughMissing('ab'), 'nothing was scanned'));
+    expect(r.value).toBe('does not exist');
+    expect(r.stderr).toBe(
+      `opena2a benchmark: ${ab} does not exist, so nothing was scanned.\n`
+      + `  Verify: ls -ld ${ab}\n`,
+    );
+  });
+
+  it('missing/../ab beside a file ab is refused as not a directory, the kind of the path named', async () => {
+    const ab = join(tmp, 'ab');
+    writeFileSync(ab, 'text\n');
+    expect(unusableTargetDir(throughMissing('ab'))).toBe('is not a directory');
+    const r = await captureStderr(() => refuseUnusableTarget('harden-soul', throughMissing('ab'), 'nothing was written'));
+    expect(r.value).toBe('is not a directory');
+    expect(r.stderr).toBe(
+      `opena2a harden-soul: ${ab} is not a directory, so nothing was written.\n`
+      + `  Verify: ls -ld ${ab}\n`,
+    );
+  });
+
+  it('a file named with a trailing slash is refused as not a directory', async () => {
+    const file = join(tmp, 'afile');
+    writeFileSync(file, 'text\n');
+    expect(unusableTargetDir(`${file}${sep}`)).toBe('is not a directory');
+    const r = await captureStderr(() => refuseUnusableTarget('benchmark', `${file}${sep}`, 'nothing was scanned'));
+    expect(r.stderr).toBe(
+      `opena2a benchmark: ${file} is not a directory, so nothing was scanned.\n`
+      + `  Verify: ls -ld ${file}\n`,
+    );
+  });
+
+  it('refusedTarget names the resolved path for missing/../ab', async () => {
+    const ab = join(tmp, 'ab');
+    expect(await refusedTarget(throughMissing('ab'))).toEqual({ shown: ab, operand: ab });
+  });
+});
+
+describe('an empty target', () => {
+  it('unusableTargetDir returns is empty, in a current directory that can be used', async () => {
+    const dir = dirWithMode('usable', 0o755);
+    await inDir(dir, () => {
+      expect(unusableTargetDir('.')).toBeNull();
+      expect(unusableTargetDir('')).toBe('is empty');
+    });
+  });
+
+  it('checkedTarget keeps it empty', () => {
+    expect(checkedTarget('')).toBe('');
+  });
+
+  it("refusedTarget shows it as '' and not as the current directory", async () => {
+    expect(await refusedTarget('')).toEqual({ shown: "''", operand: "''" });
+  });
+
+  it.each([
+    ['benchmark', 'nothing was scanned'],
+    ['harden-soul', 'nothing was written'],
+  ])('is refused as empty for %s, and the current directory is not named', async (command, outcome) => {
+    const dir = dirWithMode('usable', 0o755);
+    const r = await inDir(dir, () => captureStderr(() => refuseUnusableTarget(command, '', outcome)));
+    expect(r.value).toBe('is empty');
+    expect(r.stderr).toBe(
+      `opena2a ${command}: the target is empty (''), so ${outcome}.\n`
+      + `  Name a directory, or . for the current one: opena2a ${command} .\n`,
+    );
+    expect(r.stderr).not.toContain(dir);
+    expect(r.stderr).not.toContain(realpathSync(dir));
+    expect(r.stderr).not.toContain('does not exist');
     expect(r.stdout).toBe('');
   });
 });

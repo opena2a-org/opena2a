@@ -443,6 +443,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited to exit before the next, asynchronous so the in-process registry stub ' +
       'keeps answering while it runs',
   },
+  'repo/readme-walk.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(/bin/sh -c <a README command>) in a scratch HOME, OPENA2A_HOME, TMPDIR and cwd, ' +
+      'where opena2a and npx opena2a-cli on the PATH start node dist/index.js, one at a time',
+  },
   'repo/readme-walk-commands.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
@@ -478,5 +485,32 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'awaited, with a server of the test on 127.0.0.1 as its only proxy; on a runtime that ' +
       'ignores NODE_USE_ENV_PROXY, execFile(tsx offline-scope-proxy-child.ts) after it, ' +
       'awaited, never alongside the first (#556)',
+  },
+  'runtime/init-config-shape.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --import tsx model-call-probe-child.ts <mode> <arp.yaml>) in a scratch HOME ' +
+      'and cwd, one at a time; the child replaces its network functions with stand-ins that refuse ' +
+      'every call',
+  },
+  'repo/readme-commands.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js [<command> [<subcommand>]] --help | <the search and the phrase ' +
+      'the root README writes> | <a misspelled command>) in a scratch HOME, OPENA2A_HOME, TMPDIR ' +
+      'and cwd, with stand-ins for npx, open and xdg-open first on the PATH and a preload that ' +
+      'refuses connections to other hosts; plus spawnSync(node -e <one refused connection>), one ' +
+      'at a time',
+  },
+  'repo/cli-package-readme.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js [<command> [<subcommand>]] --help | <the searches and the phrase ' +
+      'packages/cli/README.md writes> | <a misspelled command>) through readme-commands.ts, in its ' +
+      'scratch folder with its stand-ins and preload; plus spawnSync(node -e <one refused ' +
+      'connection>), one at a time',
   },
 };

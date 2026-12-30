@@ -230,4 +230,18 @@ describe('subcommand --help layout', () => {
     ]);
     expect(contractViolations(render(true))).toEqual([]);
   });
+
+  it('protect --help lists --check-liveness with what it sends, and --skip-liveness as accepted', () => {
+    const { stdout, status } = runCli(['protect', '--help']);
+    expect(status).toBe(0);
+    // Wrapped rows read as one line each.
+    const help = stdout.replace(STRIP_ANSI, '').replace(/\s+/g, ' ');
+    expect(help).toContain(
+      '--check-liveness Ask the issuer whether a found Google API key or AWS key pair is live. '
+        + 'Sends the key, or a request signed with it, to that issuer. ',
+    );
+    expect(help).toContain(
+      '--skip-liveness Accepted for older scripts: the check is off unless --check-liveness is passed ',
+    );
+  });
 });

@@ -630,6 +630,50 @@ describe("RegistryClient", () => {
       await expectInvalid(() => client.batchQuery([{ name: "p" }]));
     });
 
+    it("rejects {} as a checkTrust answer", async () => {
+      fetchMock.mockResolvedValue(jsonResponse({}));
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects {} as a checkTrust answer from a real stream, and says what is missing", async () => {
+      fetchMock.mockImplementation(async () => new Response("{}"));
+      await expect(client.checkTrust("p")).rejects.toThrow(
+        "Registry returned an unexpected answer: answer has no name",
+      );
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("does not cache an answer it rejected for having no name", async () => {
+      fetchMock.mockResolvedValue(jsonResponse({}));
+      await expectInvalid(() => client.checkTrust("p"));
+      fetchMock.mockResolvedValue(
+        jsonResponse({ name: "p", trustLevel: 0, trustScore: 0, verdict: "unknown" }),
+      );
+      const r = await client.checkTrust("p");
+      expect(r.found).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("rejects an answer whose name is null or not a string", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ packageId: "x", name: null, trustLevel: 3, trustScore: 0.8, verdict: "safe" }),
+      );
+      await expectInvalid(() => client.checkTrust("p"));
+      fetchMock.mockResolvedValue(
+        jsonResponse({ packageId: "x", name: 5, trustLevel: 3, trustScore: 0.8, verdict: "safe" }),
+      );
+      await expect(client.checkTrust("p")).rejects.toThrow("answer.name is not a string");
+      await expectInvalid(() => client.checkTrust("p"));
+    });
+
+    it("rejects {} as a result inside a batch", async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ results: [{}], total: 1, queriedAt: "2026-01-01T00:00:00Z" }),
+      );
+      await expect(client.batchQuery([{ name: "p" }])).rejects.toThrow("results[0] has no name");
+      await expectInvalid(() => client.batchQuery([{ name: "p" }]));
+    });
+
     it('rejects {"results":5} as a batch answer', async () => {
       fetchMock.mockResolvedValue(jsonResponse({ results: 5 }));
       await expectInvalid(() => client.batchQuery([{ name: "p" }]));

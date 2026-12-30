@@ -83,6 +83,8 @@ An event holds the tool name and version, the command name (with an error code a
 
 Turn it off for one run with `OPENA2A_TELEMETRY=off`, or for every run with `opena2a telemetry off`. `opena2a telemetry status` shows the current state, and `OPENA2A_TELEMETRY_DEBUG=print` prints each event to stderr as JSON with the keys `tool`, `version`, `install_id`, `event`, `platform`, `node_major`, `name`, `success` and `duration_ms`, and `reason` when one is given. The policy is at [opena2a.org/telemetry](https://opena2a.org/telemetry).
 
+Setting `DO_NOT_TRACK` also turns usage events off, whatever `OPENA2A_TELEMETRY` says, unless its value is empty, `0`, `false` or `no` (in any letter case); `opena2a telemetry status` then shows `off (DO_NOT_TRACK is set)`. It covers usage events only: the advisory request below is still made.
+
 `init` and `review` also read the Registry's list of published advisories with one request, `GET /api/v1/trust/advisories?since=<date 30 days ago>&limit=100`, that waits at most 5 seconds. It names the date and the count and nothing about the project; the dependencies are compared on your machine. `--no-advisories` or `OPENA2A_ADVISORIES=off` skips it, and the advisories show as not checked.
 
 ## Documentation
@@ -94,6 +96,7 @@ In this repository:
 - [Post-incident review](docs/post-incident-review.md): reading the local audit log.
 - [Recorded walkthrough of `review`](docs/images/review-demo.gif).
 - [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), [status](STATUS.md) and [release readiness](docs/release-readiness.md).
+- [LLM instructions](llm-instructions.md): running the CLI.
 
 Elsewhere:
 

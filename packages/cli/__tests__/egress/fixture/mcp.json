@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "filesystem-root": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/"],
+      "env": {
+        "FIXTURE_NOTE": "EGRESS_MARKER_PLACEHOLDER",
+        "GOOGLE_API_KEY": "EGRESS_KEY_PLACEHOLDER"
+      }
+    }
+  }
+}

@@ -107,6 +107,41 @@ describe('config contribute / llm (unchanged forms)', () => {
   });
 });
 
+describe('config contribute with no value', () => {
+  it('prints the state, then what this machine shared and the lookups counted on it', async () => {
+    expect(await runConfig('contribute', undefined, undefined)).toBe(0);
+    expect(out).toMatch(
+      /^Contribute: (enabled|disabled)\n(Consented: .+\n)?Shared from this machine: 0 scans\nLookups answered with shared scans: 0 of 0\n$/,
+    );
+  });
+
+  it('reads both counts from the history file in the home directory', async () => {
+    fs.mkdirSync(path.join(home, '.opena2a'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.opena2a', 'history.json'), JSON.stringify({
+      version: 1,
+      entries: [],
+      shared: [
+        { timestamp: '2026-11-03T10:15:00.000Z', packageName: 'a', tool: 'HackMyAgent', endpoint: 'https://api.oa2a.org/api/v1/trust/publish' },
+        { timestamp: '2026-11-05T23:59:59.000Z', packageName: 'b', tool: 'HackMyAgent', endpoint: 'https://api.oa2a.org/api/v1/trust/publish' },
+      ],
+      sharedCount: 2,
+      lookups: { answered: 7, withSharedScans: 4 },
+    }));
+
+    expect(await runConfig('contribute', undefined, undefined)).toBe(0);
+    expect(out).toContain('Shared from this machine: 2 scans, last on 2026-11-05\n');
+    expect(out).toContain('Lookups answered with shared scans: 4 of 7\n');
+  });
+
+  it('prints neither line when a value is given, and neither for llm', async () => {
+    expect(await runConfig('contribute', 'off', undefined)).toBe(0);
+    expect(await runConfig('llm', undefined, undefined)).toBe(0);
+    expect(out).toMatch(/^Community contributions disabled\.\nLLM features: (enabled|disabled)\n/);
+    expect(out).not.toContain('Shared from this machine');
+    expect(out).not.toContain('Lookups answered');
+  });
+});
+
 describe('config with no action', () => {
   it('prints the usage listing the actions and exits 1', async () => {
     expect(await runConfig(undefined, undefined, undefined)).toBe(1);

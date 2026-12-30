@@ -11,6 +11,7 @@
  */
 
 import type { ContributionBatch } from './types.js';
+import { CONTRIBUTION_ORIGINS, SEND_ORIGIN } from './origin.js';
 
 /** What a key holds. A value of another kind is not copied. */
 type Kind = 'string' | 'number' | 'boolean' | 'object' | 'list of objects' | 'list of strings';
@@ -35,6 +36,8 @@ const FORMAT: ReadonlyMap<string, Kind> = new Map<string, Kind>([
   ['contributorToken', 'string'],
   ['events', 'list of objects'],
   ['submittedAt', 'string'],
+  // Copied only while `SEND_ORIGIN` is on; see `toWire`.
+  ['origin', 'string'],
 
   // An event
   [`${EVENT}type`, 'string'],
@@ -87,7 +90,8 @@ const FORMAT: ReadonlyMap<string, Kind> = new Map<string, Kind>([
 /**
  * Every key allowed in a batch, an event, each summary and a suppression
  * row, written as its path in the batch (`events[].package.name`). Nothing
- * outside this list is sent.
+ * outside this list is sent. `origin` is in the list and is sent only while
+ * `SEND_ORIGIN` is on.
  */
 export const CONTRIBUTION_WIRE_KEYS: readonly string[] = Object.freeze([...FORMAT.keys()]);
 
@@ -257,6 +261,10 @@ function eventProblem(event: Record<string, unknown>): string | null {
  * `severity` is not in the closed list for that key, or when its `tool`,
  * its `package.name` or a suppression row's `checkId` has a character
  * outside letters, digits, `.`, `_`, `-`, `@`, `/`.
+ *
+ * `origin` is copied only while `SEND_ORIGIN` is on and only when it holds
+ * one of `CONTRIBUTION_ORIGINS`. Otherwise the key alone is left out: it
+ * never causes an event or the batch to be dropped.
  */
 export function toWire(batch: ContributionBatch): WireResult {
   const dropped: DroppedEvent[] = [];
@@ -280,5 +288,8 @@ export function toWire(batch: ContributionBatch): WireResult {
 
   const out = copyAllowed({ ...source, events: null }, '');
   out.events = events;
+  if (!SEND_ORIGIN || !(CONTRIBUTION_ORIGINS as readonly unknown[]).includes(out.origin)) {
+    delete out.origin;
+  }
   return { batch: out as unknown as ContributionBatch, dropped };
 }

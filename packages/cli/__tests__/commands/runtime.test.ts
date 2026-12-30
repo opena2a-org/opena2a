@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { runtime } from '../../src/commands/runtime.js';
+import * as yaml from 'js-yaml';
+import { isGeneratedInitConfig, runtime, runtimeEngineConfig } from '../../src/commands/runtime.js';
+import { earlierInitConfig } from '../runtime/earlier-init-config.js';
 
 function captureStdout(fn: () => Promise<number>): Promise<{ exitCode: number; output: string }> {
   const chunks: string[] = [];
@@ -92,6 +94,71 @@ describe('runtime', () => {
     expect(configContent).toContain('mcp: { enabled:');
     expect(configContent).not.toContain('mcp-protocol:');
     expect(configContent).toContain('MCP detected in this project');
+  });
+
+  it('init ends the file with a cap of 0 model calls an hour and names no adapter', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ name: 'my-agent' }));
+    await captureStdout(() => runtime({ subcommand: 'init', targetDir: tempDir, format: 'json' }));
+
+    const content = fs.readFileSync(path.join(tempDir, 'arp.yaml'), 'utf-8');
+    expect(content).toBe(`${earlierInitConfig('my-agent')}
+# Model-assisted analysis (L2). No adapter is named, so it is allowed no call.
+# To use it, name intelligence.adapter and raise maxCallsPerHour.
+intelligence:
+  maxCallsPerHour: 0
+`);
+    expect(yaml.load(content)).toMatchObject({ intelligence: { maxCallsPerHour: 0 } });
+  });
+
+  it('isGeneratedInitConfig knows the file of this template and of the earlier one, unedited', async () => {
+    for (const hasMcp of [false, true]) {
+      const dir = path.join(tempDir, hasMcp ? 'mcp' : 'plain');
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'my-agent' }));
+      if (hasMcp) fs.writeFileSync(path.join(dir, 'mcp.json'), '{}');
+      await captureStdout(() => runtime({ subcommand: 'init', targetDir: dir, format: 'json' }));
+
+      const written = fs.readFileSync(path.join(dir, 'arp.yaml'), 'utf-8');
+      for (const content of [written, earlierInitConfig('my-agent', hasMcp)]) {
+        expect(content.includes('MCP detected in this project')).toBe(hasMcp);
+        expect(isGeneratedInitConfig(content)).toBe(true);
+        expect(isGeneratedInitConfig(`${content}rules: []\n`)).toBe(false);
+      }
+      expect(isGeneratedInitConfig(written.replace('maxCallsPerHour: 0', 'maxCallsPerHour: 5'))).toBe(false);
+    }
+  });
+
+  describe('runtimeEngineConfig', () => {
+    const load = async (intelligence: string) => {
+      const arp = await import('hackmyagent/arp') as unknown as { loadConfig(file: string): Record<string, unknown> };
+      const file = path.join(tempDir, 'arp.yaml');
+      fs.writeFileSync(file, `agentName: my-agent\n${intelligence}`);
+      return { loaded: arp.loadConfig(file), result: runtimeEngineConfig(arp, file) };
+    };
+
+    it.each([
+      ['no intelligence block', ''],
+      ['a block without an adapter', 'intelligence:\n  maxCallsPerHour: 20\n  budgetUsd: 2\n'],
+      ['an empty adapter', 'intelligence:\n  adapter:\n  maxCallsPerHour: 20\n'],
+      ['adapter agent-proxy', 'intelligence:\n  adapter: agent-proxy\n  maxCallsPerHour: 20\n'],
+    ])('%s: sets the cap to 0 and changes nothing else', async (_name, block) => {
+      const { loaded, result } = await load(block);
+      expect(result.capped).toBe(true);
+      expect(result.config).toEqual({
+        ...loaded,
+        intelligence: { ...(loaded.intelligence as object), maxCallsPerHour: 0 },
+      });
+    });
+
+    it('a named adapter: passes the config on as loaded', async () => {
+      const { loaded, result } = await load('intelligence:\n  adapter: ollama\n  maxCallsPerHour: 20\n');
+      expect(result).toEqual({ config: loaded, capped: false });
+      expect(result.config.intelligence).toMatchObject({ adapter: 'ollama', maxCallsPerHour: 20 });
+    });
+
+    it('a module without loadConfig is refused, not started uncapped', () => {
+      expect(() => runtimeEngineConfig({}, path.join(tempDir, 'arp.yaml'))).toThrow('loadConfig');
+    });
   });
 
   it('status returns JSON with expected fields', async () => {

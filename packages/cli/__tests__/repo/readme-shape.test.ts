@@ -441,15 +441,16 @@ describe('each passage that left the README is at its new path', () => {
   });
 });
 
+/** Command lines inside fenced blocks, comments dropped. */
+const commands = (markdown: string): string[] =>
+  blocks(markdown)
+    .filter((b) => FENCE.test(b.split('\n')[0]))
+    .flatMap((b) => b.split('\n').slice(1, -1))
+    .map((l) => l.replace(/#.*$/, '').trim())
+    .filter(Boolean);
+
 describe('CONTRIBUTING gives the setup steps once', () => {
   const contributing = read('CONTRIBUTING.md');
-  /** Command lines inside fenced blocks, comments dropped. */
-  const commands = (markdown: string): string[] =>
-    blocks(markdown)
-      .filter((b) => FENCE.test(b.split('\n')[0]))
-      .flatMap((b) => b.split('\n').slice(1, -1))
-      .map((l) => l.replace(/#.*$/, '').trim())
-      .filter(Boolean);
 
   it('has one setup section, Development Setup, and no From source section beside it', () => {
     const titles = h2Titles(contributing);
@@ -463,6 +464,40 @@ describe('CONTRIBUTING gives the setup steps once', () => {
     expect(lines.filter((l) => l === 'npm install'), 'npm install').toHaveLength(1);
     const setup = commands(h2Section(contributing, 'Development Setup'));
     expect(setup.filter((l) => /^(npm run build|npx turbo( run)? build)$/.test(l)), 'build').toHaveLength(1);
+  });
+});
+
+describe('CONTRIBUTING verifies a CLI release tag it names', () => {
+  // This repository tags every package it releases (`contribute-v0.3.0-publish2`,
+  // `shared-v0.1.3`, `cli-v0.10.13`), so `git describe --tags --abbrev=0` with
+  // no filter returns whichever package was tagged last on the branch, not
+  // the CLI's release. The setup steps name the CLI tag they verify.
+  const lines = commands(read('CONTRIBUTING.md'));
+  const verify = lines.filter((l) => /^git verify-tag\b/.test(l));
+  const numbers = (version: string): number[] => version.split('.').map(Number);
+  const notAbove = (a: string, b: string): boolean => {
+    const [x, y] = [numbers(a), numbers(b)];
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+    return true;
+  };
+
+  it('has one tag verification command, and its argument is a cli-v tag written out', () => {
+    expect(verify).toHaveLength(1);
+    expect(verify[0]).toMatch(/^git verify-tag cli-v\d+\.\d+\.\d+$/);
+  });
+
+  it('no command takes the tag `git describe` returns', () => {
+    expect(lines.filter((l) => /\bgit describe\b/.test(l))).toEqual([]);
+  });
+
+  it('the tag it names is a release the changelog records, not above the version in the tree', () => {
+    const version = /^git verify-tag cli-v(\d+\.\d+\.\d+)$/.exec(verify[0])?.[1] ?? '';
+    const released = [...read('CHANGELOG.md').matchAll(/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$/gm)].map(
+      (m) => m[1],
+    );
+    expect(released).toContain(version);
+    const current = JSON.parse(read('packages/cli/package.json')).version as string;
+    expect(notAbove(version, current), `${version} is not above ${current}`).toBe(true);
   });
 });
 

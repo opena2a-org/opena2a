@@ -13,11 +13,15 @@
  * copy of the CLI's own predicates, so a future template edit that stops
  * matching the engine fails here.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runtimeInitSilent } from '../../src/commands/runtime.js';
+import { earlierInitConfig } from './earlier-init-config.js';
 
 type ARPClass = new (configOrPath: string) => {
   getStatus(): { monitors: Array<{ type: string; running: boolean }> };
@@ -93,5 +97,96 @@ describe('runtime init emits a config the ARP engine honors', () => {
     expect(built.filter((t) => t === 'process').length).toBe(2);
     expect(built.filter((t) => t === 'network').length).toBe(2);
     expect(built.filter((t) => t === 'filesystem').length).toBe(2);
+  });
+});
+
+/**
+ * Which outside calls the model layer (L2) attempts for one critical event,
+ * with a model key exported. Each cell runs in a child process whose network
+ * functions are stand-ins that record a call and refuse it; see
+ * model-call-probe-child.ts.
+ */
+describe('the model layer is allowed no call unless an adapter is named', { timeout: 60_000 }, () => {
+  const child = path.join(__dirname, 'model-call-probe-child.ts');
+  const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+  const capLine = (configPath: string) =>
+    `Model-assisted analysis (L2): no call allowed, no adapter is named in ${configPath}.\n`;
+  let scratch: string;
+
+  beforeAll(() => {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'arp-model-calls-'));
+  });
+
+  afterAll(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /** Writes `content` with the three polling monitors off into a new project. */
+  function configFile(content: string): string {
+    const quiet = content.replace(
+      /^( {2}(?:process|network|filesystem): \{ enabled: )true/gm,
+      '$1false',
+    );
+    expect(quiet.match(/^ {2}(?:process|network|filesystem): \{ enabled: true/gm)).toBeNull();
+    const file = path.join(fs.mkdtempSync(path.join(scratch, 'project-')), 'arp.yaml');
+    fs.writeFileSync(file, quiet);
+    return file;
+  }
+
+  async function newInitConfig(): Promise<string> {
+    const dir = fs.mkdtempSync(path.join(scratch, 'init-'));
+    const file = initInto(dir);
+    expect((await runtimeInitSilent(dir)).created).toBe(true);
+    return fs.readFileSync(file, 'utf-8');
+  }
+
+  function probe(mode: 'path' | 'config' | 'start', configPath: string): { calls: string[]; printed: string } {
+    const home = fs.mkdtempSync(path.join(scratch, 'home-'));
+    const r = spawnSync(process.execPath, ['--import', tsx, child, mode, configPath], {
+      cwd: path.dirname(configPath),
+      encoding: 'utf8',
+      timeout: 50_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        USERPROFILE: home,
+        TMPDIR: home,
+        NO_COLOR: '1',
+        ANTHROPIC_API_KEY: 'placeholder-not-a-key',
+      },
+    });
+    const line = /^PROBE (.*)$/m.exec(r.stdout ?? '')?.[1];
+    if (r.status !== 0 || line === undefined) {
+      throw new Error(`the probe ended with ${r.status ?? r.signal}:\n${r.stdout}${r.stderr}`);
+    }
+    return JSON.parse(line);
+  }
+
+  it('a file the earlier template wrote: no call', () => {
+    const file = configFile(earlierInitConfig('fixture-agent'));
+    expect(probe('config', file).calls).toEqual([]);
+  });
+
+  it('a file init writes now, built from its path alone: no call', async () => {
+    const file = configFile(await newInitConfig());
+    expect(probe('path', file).calls).toEqual([]);
+  });
+
+  it('a file that names an adapter: the call is made, and the stand-in refuses it', () => {
+    const file = configFile(
+      `${earlierInitConfig('fixture-agent')}\nintelligence:\n  adapter: ollama\n  maxCallsPerHour: 20\n`,
+    );
+    expect(probe('path', file).calls).toEqual(['http.request localhost:11434']);
+
+    const start = probe('start', file);
+    expect(start.calls).toEqual(['http.request localhost:11434']);
+    expect(start.printed).not.toContain('Model-assisted analysis (L2)');
+  });
+
+  it('runtime start on a file the earlier template wrote: no call, and one line says so', () => {
+    const file = configFile(earlierInitConfig('fixture-agent'));
+    const start = probe('start', file);
+    expect(start.calls).toEqual([]);
+    expect(start.printed.split(capLine(file))).toHaveLength(2);
   });
 });

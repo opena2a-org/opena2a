@@ -677,9 +677,10 @@ export const SKILL_HELP: SubcommandHelpRegistry = {
 export const MCP_HELP: SubcommandHelpRegistry = {
   audit: {
     summary:
-      'List the MCP servers configured in your home directory and in the project, with their signature status and Registry trust score.',
+      'List the MCP servers configured in your home directory and in the project, with their signature status and Registry trust score. Asks the OpenA2A Registry about each server started from an npm package, by package name.',
     options: [
       { flag: '--dir <path>', description: 'Project directory (default: current directory)' },
+      { flag: '--ci', description: 'Send no Registry lookup; trust shows as not looked up' },
     ],
     examples: ['opena2a mcp audit', 'opena2a mcp audit --format json'],
   },
@@ -694,10 +695,11 @@ export const MCP_HELP: SubcommandHelpRegistry = {
   },
   verify: {
     summary:
-      "Check that a signed MCP server's configuration still matches its identity, and show its Registry trust score.",
+      "Check that a signed MCP server's configuration still matches its identity, and show its Registry trust score. Asks the OpenA2A Registry about each server started from an npm package, by package name.",
     usage: '[server]',
     options: [
       { flag: '--server <name>', description: 'Server name (same as the positional)' },
+      { flag: '--ci', description: 'Send no Registry lookup; trust shows as not looked up' },
     ],
     examples: ['opena2a mcp verify my-server'],
   },

@@ -36,7 +36,7 @@
 
 import { scanCredentialsWithCoverage } from '../util/credential-patterns.js';
 import { shellWord } from '../util/shell-word.js';
-import { refuseUnusableTarget } from '../util/refused-target.js';
+import { checkedTarget, refuseUnusableTarget } from '../util/refused-target.js';
 
 export interface BenchmarkOptions {
   targetDir?: string;
@@ -205,6 +205,12 @@ export async function benchmark(options: BenchmarkOptions): Promise<number> {
   // throwing, so without this check a mistyped path printed a rating over a
   // run that read nothing, and exited 0.
   if (await refuseUnusableTarget('benchmark', targetDir, 'nothing was scanned')) return 2;
+  // Both scans read the path the check accepted. The check looks at the
+  // target resolved, and the file system reads some targets otherwise
+  // (`missing/../ab` beside a directory `ab`), so a scan of the target as
+  // given could read nothing in a directory that was accepted. The `Target:`
+  // line and the JSON `target` still show the target as given.
+  const scanDir = checkedTarget(targetDir);
 
   const level = (options.level ?? 'L1').toUpperCase();
 
@@ -221,7 +227,7 @@ export async function benchmark(options: BenchmarkOptions): Promise<number> {
     // Every id it reports on was assessed, whether it passed or failed. Ids it
     // never mentions were NOT assessed, which is the whole point of #250.
     const scanner = new HardeningScanner();
-    const scanResult = await scanner.scan({ targetDir });
+    const scanResult = await scanner.scan({ targetDir: scanDir });
     const hardeningFindings: any[] = scanResult?.findings ?? [];
     for (const f of hardeningFindings) {
       const id = f.checkId ?? f.ruleId ?? f.id;
@@ -244,7 +250,7 @@ export async function benchmark(options: BenchmarkOptions): Promise<number> {
     let unmappedCredentialFindings: Array<{ id: string; severity: string }> = [];
     let credentialFilesScanned: number | null = null;
     try {
-      const { matches, filesScanned } = await scanCredentialsWithCoverage(targetDir);
+      const { matches, filesScanned } = await scanCredentialsWithCoverage(scanDir);
       credentialFilesScanned = filesScanned;
       if (filesScanned > 0 || matches.length > 0) {
         for (const id of OASB_CREDENTIAL_CONTROLS) assessment.evaluated.add(id);

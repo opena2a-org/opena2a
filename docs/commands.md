@@ -120,7 +120,7 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 | Command | What it does |
 |---|---|
 | `opena2a identity create --name X` | Generate an Ed25519 keypair locally. Writes `~/.opena2a/aim-core/identity.json` and appends an `identity_created` event, with the new agent ID, to `~/.opena2a/aim-core/audit.jsonl`. |
-| `opena2a identity create --name X --type custom` | The same, and record an agent type for the identity in `~/.opena2a/aim-core/agent-type.json`: `claude`, `gpt`, `gemini`, `langchain`, `crewai`, `autogen`, `semantic-kernel`, `mcp-server`, `a2a-agent` or `custom`. Any other value exits 1 and creates nothing. With `--server` the type is also sent in the registration. The type is informational and is not verified. |
+| `opena2a identity create --name X --type custom` | The same, and record an agent type for the identity, as `agentType` in `~/.opena2a/aim-core/identity.json`: `claude`, `gpt`, `gemini`, `langchain`, `crewai`, `autogen`, `semantic-kernel`, `mcp-server`, `a2a-agent` or `custom`. Any other value exits 1 and creates nothing. With `--server` the type is also sent in the registration. The type is informational and is not verified. |
 | `opena2a identity integrate` | Wire up cross-tool bridges so Secretless, HMA, ConfigGuard, Shield, and ARP events flow into one unified audit log. |
 | `opena2a identity audit [--limit N]` | Read back the unified audit log. The query path for incident response. |
 | `opena2a identity trust` | Local 8-factor posture score. |
@@ -128,7 +128,7 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 | `opena2a identity sign --data X` | Sign arbitrary bytes with the agent's Ed25519 key. |
 | `opena2a runtime tail [-c N]` | Tail the HMA ARP runtime event stream for the current project. |
 | `opena2a secrets ...` | Credential management via Secretless. `secret set`, `secret list`, `run`, `vault revoke`. |
-| `opena2a mcp ...` | MCP server lifecycle: `audit`, `sign`, `verify`. |
+| `opena2a mcp ...` | MCP server lifecycle: `audit`, `sign`, `verify`. `mcp audit` and `mcp verify` ask the Registry about each configured MCP server that is started from an npm package: one `GET /api/v1/trust/query` per server with the package name and the type `mcp_server`, waiting at most 5 seconds. The label the server has in your config file is not sent. `--ci` sends no lookup. |
 | `opena2a status` | What's running, what's protected, what's missing. |
 | `opena2a login` | OAuth 2.0 device flow against AIM Cloud or your self-hosted server. |
 | `opena2a whoami` | Current auth status. |
@@ -137,9 +137,77 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 
 Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 
+## Sharing scan results
+
+Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
+
+```text
+Share scan results with the OpenA2A Registry? Sharing is off until you turn
+it on.
+
+Sent in batches while sharing is on. A batch holds these fields:
+  the batch: a token made on this device, the events, the time the batch was
+    built, one word for where the batch was built (this version does not
+    send it)
+  the events: the kind of event, the name of the tool, the version of the
+    tool, the time of the event, the package scanned, the scan summary, the
+    detection summary, the behavior summary, the adoption summary
+  the package scanned: its name, its version, its ecosystem
+  the scan summary: the number of checks run, the number of checks passed,
+    the number of critical failures, the number of high failures, the number
+    of medium failures, the number of low failures, the score, the verdict,
+    how long the scan took, the exit code of the run, the score before it
+    was clamped, whether the clamp changed the score, the suppressed checks,
+    the out-of-scope checks
+  the suppressed checks: the id of the check, its name, its category, its
+    severity, how many times it matched, what set it aside
+  the out-of-scope checks: the id of the check, its name, its category, its
+    severity, how many times it matched, what set it aside
+  the detection summary: the number of agents found, the number of MCP
+    servers found, the names of the frameworks found
+  the behavior summary: the number of interactions seen, the share that
+    succeeded, the number of anomalies seen, the names of the protocols seen
+  the adoption summary: the kind of secret backend in use
+opena2a scan and opena2a check on a directory add one event to a batch. The
+event names the directory as the package scanned: by the name in its
+package.json, or by the name of the directory where no package.json names
+it. The directory can be your own project.
+
+Sent as well by opena2a detect, for an installed MCP server package:
+  the published scan: the name of the package, its version, its package
+    type, its ecosystem, the score, the highest possible score, the name of
+    the scanner, the version of the scanner, the findings, the time of
+    sending, the verdict
+  the findings: the id of the check, the same id as its name, its severity,
+    whether the check passed, an empty message, its category, its attack
+    class
+The title, the description, the file path and the line number of a finding
+are not part of the published scan.
+When the Registry answers that request with 404, the same fields are sent
+once more, to the older address of the Registry.
+
+Not sent: a batch key that is not listed above; the results of opena2a
+review, identity and scan-soul; any scan result while sharing is off, unless
+that scan is run with --contribute.
+
+The token is made the first time a scan is shared: a SHA-256 hash of the
+hostname, the user name and a random value kept in
+~/.opena2a/contributor-salt. Every batch from this device and user carries
+the same token, so the Registry can link them to each other.
+
+This one choice covers opena2a-cli, hackmyagent and ai-trust on this
+machine.
+
+What you get: the shared scan counts and trust levels that check, detect
+--registry and mcp audit show come from scans like these.
+
+Turn on:  opena2a config contribute on
+Turn off: opena2a config contribute off
+```
+
 ## Self-host or AIM Cloud
 
-`opena2a-cli` needs no server. Without one, `opena2a review` and `opena2a init` still read the list of published advisories from the OpenA2A Registry (`GET /api/v1/trust/advisories?since=<date 30 days ago>&limit=100`, waiting at most 5 seconds) and compare it with the project's dependencies on your machine. That request names the date and the count and nothing about the project; set `OPENA2A_ADVISORIES=off` to skip it, and the advisories are then reported as not checked. Usage telemetry is also on by default; CI and `DO_NOT_TRACK=1` turn it off. Each command you run, other than `opena2a telemetry` and `opena2a help`, sends OpenA2A an event that names the command, says whether it succeeded and how long it took (or, when an error stopped it, the error's code), and carries the CLI version, the operating system platform and the Node.js major version; it carries nothing about the project. Each event carries an install ID that identifies the machine, so the data is personal data. `opena2a --help` says whether telemetry is on; `OPENA2A_TELEMETRY=off` turns it off for one run and `opena2a telemetry off` for every run. The optional server path:
+`opena2a-cli` needs no server. Without one, `opena2a review` and `opena2a init` still read the list of published advisories from the OpenA2A Registry (`GET /api/v1/trust/advisories?since=<date 30 days ago>&limit=100`, waiting at most 5 seconds) and compare it with the project's dependencies on your machine. That request names the date and the count and nothing about the project; set `OPENA2A_ADVISORIES=off` to skip it, and the advisories are then reported as not checked. `mcp audit` and `mcp verify` ask the Registry about each configured MCP server that is started from an npm package: one `GET /api/v1/trust/query` per server with the package name and the type `mcp_server`, waiting at most 5 seconds. The label the server has in your config file is not sent. `--ci` sends no lookup. Usage telemetry is also on by default; CI and `DO_NOT_TRACK=1` turn it off. Each command you run, other than `opena2a telemetry` and `opena2a help`, sends OpenA2A an event that names the command, says whether it succeeded and how long it took (or, when an error stopped it, the error's code), and carries the CLI version, the operating system platform and the Node.js major version; it carries nothing about the project. Each event carries an install ID that identifies the machine, so the data is personal data. `opena2a --help` says whether telemetry is on; `OPENA2A_TELEMETRY=off` turns it off for one run and `opena2a telemetry off` for every run. The optional server path:
 
 - **AIM Cloud.** Managed at [aim.opena2a.org](https://aim.opena2a.org). `opena2a login` and you're done.
 - **Self-hosted AIM.** Docker stack from [`agent-identity-management`](https://github.com/opena2a-org/agent-identity-management). REST API, dashboard, Postgres-backed audit log, OAuth, 9-factor real-time trust scoring with NanoMind, 5-step Fine-Grained Authorization pipeline. Run `bash quickstart.sh` to bring it up.

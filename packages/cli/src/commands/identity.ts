@@ -27,9 +27,7 @@ import { parsePolicyFile, policyFileFormat, PolicyFileError, type Policy } from 
 import {
   AGENT_TYPES,
   isAgentType,
-  readAgentType,
   readStoredIdentity,
-  writeAgentType,
   type AgentType,
 } from '../identity/agent-type.js';
 
@@ -150,6 +148,7 @@ const USAGE = [
   'With OPENA2A_INTERNAL_API_KEY set, each request a command above sends to the',
   'AIM server it acts on carries that key in the X-API-Key header, beside the',
   'login. The request that renews an expired login does not carry it.',
+  'create and connect register the agent with the --api-key key when you type one.',
   '',
 ].join('\n');
 
@@ -399,10 +398,8 @@ async function handleList(options: IdentityOptions): Promise<number> {
     }
 
     const id = aim.getIdentity();
-    // The type identity create --type recorded for this identity, if any.
-    const agentType = readAgentType(aim.getDataDir(), id.agentId);
-    const local = agentType ? { ...id, agentType } : { ...id };
-    const typeLine = agentType ? `  Type:        ${agentType}\n` : '';
+    // The type identity create --type stored in this identity, if any.
+    const typeLine = id.agentType ? `  Type:        ${printable(id.agentType)}\n` : '';
 
     // If server is configured, fetch enriched data
     const client = getServerClient(options);
@@ -449,7 +446,7 @@ async function handleList(options: IdentityOptions): Promise<number> {
     if (serverAgentList && serverAgentList.agents?.length > 0) {
       if (isJson) {
         process.stdout.write(JSON.stringify({
-          local,
+          local: id,
           server: { url: effectiveServerUrl, agents: serverAgentList.agents, total: serverAgentList.total },
         }, null, 2) + '\n');
         return 0;
@@ -477,7 +474,7 @@ async function handleList(options: IdentityOptions): Promise<number> {
     }
 
     if (isJson) {
-      const result: Record<string, unknown> = { ...local };
+      const result: Record<string, unknown> = { ...id };
       if (serverAgent) {
         result.server = {
           id: serverAgent.id,
@@ -553,10 +550,9 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     // --type changes nothing, so it is refused, not answered as a success.
     if (type) {
       const dataDir = new mod.AIMCore({ agentName: name }).getDataDir();
-      const stored = readStoredIdentity(dataDir);
-      const recorded = stored ? readAgentType(dataDir, stored.agentId) : undefined;
+      const recorded = readStoredIdentity(dataDir)?.agentType;
       if (recorded && recorded !== type) {
-        process.stderr.write(`The identity that already exists has the type ${recorded}; --type ${type} was not applied.\n`);
+        process.stderr.write(`The identity that already exists has the type ${printable(recorded)}; --type ${type} was not applied.\n`);
         process.stderr.write('  aim-core uses a single identity per data directory.\n');
         process.stderr.write(`  To start fresh, remove ${displayAimCoreDir()} and re-run.\n`);
         return 1;
@@ -569,21 +565,20 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     }
 
     // Local-only creation
-    const aim = new mod.AIMCore({ agentName: name });
+    const aim = new mod.AIMCore({ agentName: name, agentType: type });
 
     const dataDir = aim.getDataDir();
     const identityPath = await import('node:path').then(p => p.join(dataDir, 'identity.json'));
     const { existsSync } = await import('node:fs');
     const existing = existsSync(identityPath);
 
-    const id = aim.getIdentity();
-
-    // Record the type for this identity; without --type, show the one it has.
-    if (type) writeAgentType(dataDir, id.agentId, type);
-    const agentType = readAgentType(dataDir, id.agentId);
+    // A new identity is written with the type; one that exists without a type
+    // gets it now. Without --type, the type it has is shown.
+    let id = aim.getIdentity();
+    if (type && !id.agentType) id = aim.setAgentType(type);
 
     if (isJson) {
-      process.stdout.write(JSON.stringify({ ...id, ...(agentType ? { agentType } : {}), created: !existing }, null, 2) + '\n');
+      process.stdout.write(JSON.stringify({ ...id, created: !existing }, null, 2) + '\n');
       return 0;
     }
 
@@ -596,7 +591,7 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     }
     process.stdout.write(`  Agent ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Name:        ${id.agentName}\n`);
-    if (agentType) process.stdout.write(`  Type:        ${agentType}\n`);
+    if (id.agentType) process.stdout.write(`  Type:        ${printable(id.agentType)}\n`);
     process.stdout.write(`  Public Key:  ${dim(id.publicKey.slice(0, 32) + '...')}\n`);
     process.stdout.write(`  Stored in:   ${dim(aim.getDataDir())}\n`);
     return 0;
@@ -619,7 +614,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   // Sign in with what is stored for this server, or the key typed with --api-key
-  // or the key in OPENA2A_INTERNAL_API_KEY, which every request carries in X-API-Key
+  // or the key in OPENA2A_INTERNAL_API_KEY, which the client sends in X-API-Key
   const { token, apiKey, envKey } = authFor(serverUrl, options);
   if (!token && !apiKey && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
@@ -638,8 +633,10 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   }
 
   try {
-    // 2. Register on server (use authenticated endpoint if OAuth, public endpoint if API key).
-    // With the environment key alone, the authenticated endpoint is the one that reads X-API-Key.
+    // 2. Register on server, with the login when there is one. Without a login,
+    // a key typed with --api-key registers the agent, else the environment key,
+    // which the client sends itself, else the key stored for this server.
+    const registerKey = options.apiKey || (envKey ? undefined : apiKey);
     // The registration carries the --type value; without --type the client
     // sends its default, custom, as before.
     const registration = {
@@ -649,10 +646,10 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
       ...(type ? { agentType: type } : {}),
     };
     let resp: any;
-    if (token || !apiKey) {
+    if (token || !registerKey) {
       resp = await client.createAgent(registration);
     } else {
-      resp = await client.register(registration, apiKey);
+      resp = await client.register(registration, registerKey);
     }
 
     // Normalize response - server may return different shapes
@@ -661,13 +658,8 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
 
     // 3. Also create local identity via aim-core
     const mod = await loadAimCore();
-    let localId = null;
-    let localDataDir: string | undefined;
-    if (mod) {
-      const aim = new mod.AIMCore({ agentName: name });
-      localId = aim.getIdentity();
-      localDataDir = aim.getDataDir();
-    }
+    const aim = mod ? new mod.AIMCore({ agentName: name, agentType: type }) : null;
+    let localId = aim ? aim.getIdentity() : null;
 
     // 4. Store server config locally
     const config: ServerConfig = {
@@ -678,17 +670,16 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
     };
     saveServerConfig(config);
 
-    // 5. Record the type for the local identity too. The agent is registered
-    // by now, so a record that cannot be written is reported as that.
-    if (type && localId && localDataDir !== undefined) {
+    // 5. A local identity that existed without a type gets it too. The agent is
+    // registered by now, so a type that cannot be written is reported as that.
+    if (type && aim && localId && !localId.agentType) {
       try {
-        writeAgentType(localDataDir, localId.agentId, type);
+        localId = aim.setAgentType(type);
       } catch (err) {
         process.stderr.write(`Agent registered on ${serverUrl} as ${agentId}, but its type was not recorded locally: ${err instanceof Error ? err.message : String(err)}\n`);
         return 1;
       }
     }
-    const localType = localId && localDataDir !== undefined ? readAgentType(localDataDir, localId.agentId) : undefined;
 
     if (isJson) {
       process.stdout.write(JSON.stringify({
@@ -706,7 +697,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
         local: localId ? {
           agentId: localId.agentId,
           agentName: localId.agentName,
-          ...(localType ? { agentType: localType } : {}),
+          ...(localId.agentType ? { agentType: localId.agentType } : {}),
           publicKey: localId.publicKey,
         } : null,
       }, null, 2) + '\n');
@@ -1168,9 +1159,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
   }
 
   const serverUrl = resolveServerUrl(rawUrl);
-  // With OPENA2A_INTERNAL_API_KEY set, every request carries that key in
-  // X-API-Key. The key typed with --api-key is still the one registered with
-  // and stored.
+  // The key typed with --api-key is the one registered with and stored. With
+  // OPENA2A_INTERNAL_API_KEY set, the health check carries that key.
   const client = new AimClient(serverUrl, { requestKey: envApiKey() });
   const isJson = options.format === 'json';
 
@@ -1229,8 +1219,8 @@ async function handleConnect(options: IdentityOptions): Promise<number> {
     process.stdout.write(`  Local ID:    ${cyan(id.agentId)}\n`);
     process.stdout.write(`  Server ID:   ${cyan(resp.agentId)}\n`);
     process.stdout.write(`  Server URL:  ${dim(serverUrl)}\n`);
-    process.stdout.write(`  Trust Score: ${resp.trustScore}\n`);
-    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status)}\n`);
+    process.stdout.write(`  Trust Score: ${resp.trustScore ?? 'pending'}\n`);
+    process.stdout.write(`  Status:      ${resp.status === 'verified' ? green(resp.status) : yellow(resp.status ?? 'pending')}\n`);
     process.stdout.write(gray('-'.repeat(50)) + '\n');
     process.stdout.write(dim('Future commands will automatically use this server.') + '\n');
     process.stdout.write(dim('Disconnect with: opena2a identity disconnect') + '\n');
