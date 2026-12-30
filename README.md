@@ -34,7 +34,7 @@ What `npx opena2a-cli init my-agent` prints, trimmed ([full output](docs/capture
   Security Score: 43 / 100  (project posture: credentials, config, environment)
 ```
 
-`init` changes nothing in the project. Under the home directory it appends to the Shield event log `~/.opena2a/shield/events.jsonl`, caches the advisory list and, depending on telemetry, writes or deletes `~/.config/opena2a/telemetry.json`: [what init writes](docs/commands.md#what-init-writes) lists each file and its condition. It needs Node.js 20.19 or later, and exits 1 while a critical finding is open, 0 otherwise.
+`init` changes nothing in the project. Under the home directory it appends to the Shield event log `~/.opena2a/shield/events.jsonl`, caches the advisory list and, depending on telemetry, writes or deletes `~/.config/opena2a/telemetry.json`: [what init writes](docs/commands.md#what-init-writes) lists each file and its condition. It needs Node.js 22.12 or later, and exits 1 while a critical finding is open, 0 otherwise.
 
 Then apply the fixes and build the full report:
 
@@ -73,7 +73,7 @@ npm install -g opena2a-cli             # installs the opena2a command
 brew install opena2a-org/tap/opena2a   # or with Homebrew
 ```
 
-Requires Node.js 20.19 or later. To check where a release came from, see [Verifying OpenA2A npm packages](docs/verifying-npm-packages.md). To build from a clone, see [Development Setup](CONTRIBUTING.md#development-setup).
+Requires Node.js 22.12 or later. To check where a release came from, see [Verifying OpenA2A npm packages](docs/verifying-npm-packages.md). To build from a clone, see [Development Setup](CONTRIBUTING.md#development-setup).
 
 ## Telemetry
 

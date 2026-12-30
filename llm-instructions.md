@@ -6,7 +6,7 @@
 
 ## How to run it
 
-Requires Node.js 20.19 or later.
+Requires Node.js 22.12 or later.
 
 Without installing:
 
@@ -104,7 +104,7 @@ Other:
 
 ## Running it on someone's behalf
 
-- `init` changes nothing in the project. Under the home directory it appends to the Shield event log `~/.opena2a/shield/events.jsonl`, caches the advisory list and, depending on telemetry, writes or deletes `~/.config/opena2a/telemetry.json`: [what init writes](docs/commands.md#what-init-writes) lists each file and its condition. It needs Node.js 20.19 or later, and exits 1 while a critical finding is open, 0 otherwise.
+- `init` changes nothing in the project. Under the home directory it appends to the Shield event log `~/.opena2a/shield/events.jsonl`, caches the advisory list and, depending on telemetry, writes or deletes `~/.config/opena2a/telemetry.json`: [what init writes](docs/commands.md#what-init-writes) lists each file and its condition. It needs Node.js 22.12 or later, and exits 1 while a critical finding is open, 0 otherwise.
 - `protect` moves each hardcoded credential out of the source files into Secretless, which stores it outside the project (a local vault or the OS keychain), and rewrites the source to read environment variables.
 - `review` downloads the NanoMind model files on its first run and opens an HTML report in the browser; `--no-open` skips the browser.
 - Telemetry is on by default. `opena2a` sends usage events to the OpenA2A Registry at `api.oa2a.org`.

@@ -5,7 +5,7 @@ You develop or maintain MCP (Model Context Protocol) servers. You want to ensure
 **Time estimate:** 10 minutes for a full audit, signing, and registration.
 
 **Prerequisites:**
-- Node.js 20.19 or later
+- Node.js 22.12 or later
 - An MCP server project directory
 - npm account (for publishing and trust verification)
 
@@ -276,7 +276,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Security scan
         run: npx hackmyagent secure --ci

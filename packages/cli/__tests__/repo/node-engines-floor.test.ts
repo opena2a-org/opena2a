@@ -11,6 +11,11 @@ import * as path from 'path';
 // require Node 20.19 or 20. This test walks each workspace's runtime
 // dependency tree in package-lock.json, as `npm ls --omit=dev --all` does,
 // and compares every `engines.node` range it finds with the declared floor.
+// The floor was then `>=20.19.0`, which admits Node.js 21 and the 22 releases
+// before 22.12. The scanner the CLI runs, hackmyagent, supports
+// `^20.19.0 || >=22.12.0` from 0.34.0 on, so a floor of 20.19 could not hold
+// once that release is pinned. The floor is `>=22.12.0`, raised before the
+// pin, and the scanner's range is held below so that it stays inside it.
 // Contributors also install the devDependencies of the root and of every
 // workspace (eslint, typescript, turbo, vitest, tsx). Several of those skip
 // Node.js releases above the floor, so CONTRIBUTING.md states the range of
@@ -274,7 +279,35 @@ describe('engines.node admits only Node versions the runtime dependency tree adm
   }
 });
 
-// "Development: Node.js `^20.19.0 || ^22.13.0 || >=24`".
+// The scanner's supported range from hackmyagent 0.34.0 on. The release the
+// lockfile pins today may declare a wider one; when the pin moves, the walk
+// above reads the range from the lockfile, and this statement of it keeps the
+// floor from being lowered to a release the scanner refuses in the meantime.
+const SCANNER_NODE_RANGE = '^20.19.0 || >=22.12.0';
+
+describe('engines.node admits only Node versions the scanner supports', () => {
+  for (const rel of ['.', 'packages/cli']) {
+    const manifest = readManifest(rel);
+    it(`${manifest.name} (${rel === '.' ? 'workspace root' : rel}) admits no release outside ${SCANNER_NODE_RANGE}`, () => {
+      const floor = declaredFloor(manifest.engines!.node!);
+      expect(
+        admitsEverythingFrom(floor, SCANNER_NODE_RANGE),
+        `engines.node "${manifest.engines!.node}" admits a Node.js release that ${SCANNER_NODE_RANGE} does not`,
+      ).toBe(true);
+    });
+  }
+
+  it('the workspace root and opena2a-cli declare the same floor', () => {
+    expect(readManifest('.').engines!.node).toBe(readManifest('packages/cli').engines!.node);
+  });
+
+  it('package-lock.json records the floor each of the two manifests declares', () => {
+    expect(lock.packages[''].engines?.node).toBe(readManifest('.').engines!.node);
+    expect(lock.packages['packages/cli'].engines?.node).toBe(readManifest('packages/cli').engines!.node);
+  });
+});
+
+// "Development: Node.js `^22.13.0 || >=24`".
 const DEV_RANGE_STATEMENT = /Development:\s*Node\.js\s*`([^`]+)`/g;
 
 describe('CONTRIBUTING.md states the Node.js releases the development tree admits', () => {
@@ -319,13 +352,15 @@ const FLOOR_DOCS: Array<{ file: string; manifest: string }> = [
   { file: 'README.md', manifest: 'packages/cli' },
   { file: 'packages/cli/README.md', manifest: 'packages/cli' },
   { file: 'CONTRIBUTING.md', manifest: '.' },
+  { file: 'llm-instructions.md', manifest: 'packages/cli' },
+  { file: 'docs/getting-started.md', manifest: 'packages/cli' },
   ...fs
     .readdirSync(path.join(REPO_ROOT, 'docs', 'use-cases'))
     .filter(f => f.endsWith('.md'))
     .map(f => ({ file: `docs/use-cases/${f}`, manifest: 'packages/cli' })),
 ];
 
-// "Node.js 20.19 or later", "Node.js >= 20.19", "Node.js 20.19+".
+// "Node.js 22.12 or later", "Node.js >= 22.12", "Node.js 22.12+".
 const FLOOR_STATEMENT = /Node(?:\.js)?\s*(?:>=\s*(\d+(?:\.\d+){0,2})|(\d+(?:\.\d+){0,2})(?:\+|\s+or\s+later))/g;
 
 // A CI runtime a doc tells the reader to use. A partial version floats to
@@ -353,18 +388,35 @@ describe('the docs state the Node.js floor the manifests declare', () => {
   }
 });
 
-/** Files that set a CI runtime a reader copies: the docs above and the shipped examples. */
+const GENERATED_WORKFLOW_SOURCE = 'packages/cli/src/commands/create/templates.ts';
+
+/** Files that set a CI runtime a reader copies: the docs above, the shipped examples and the workflow the CLI generates. */
 const CI_RUNTIME_FILES: Array<{ file: string; manifest: string }> = [
   ...FLOOR_DOCS,
   ...fs
     .readdirSync(path.join(REPO_ROOT, 'packages', 'cli', 'examples'))
     .filter(f => /\.(ya?ml|md)$/.test(f))
     .map(f => ({ file: `packages/cli/examples/${f}`, manifest: 'packages/cli' })),
+  // The workflow `opena2a create skill` writes into a new skill, `.github/workflows/skill-verify.yml`.
+  { file: GENERATED_WORKFLOW_SOURCE, manifest: 'packages/cli' },
 ];
 
 describe('the docs and examples run CI on a Node.js release the manifests admit', () => {
   it('covers the examples directory', () => {
     expect(CI_RUNTIME_FILES.map(f => f.file)).toContain('packages/cli/examples/github-actions-shield.yml');
+  });
+
+  // A file that is known to set a runtime must be read as setting one, so a
+  // spelling the pattern stops matching fails here and does not pass unread.
+  it.each([
+    'docs/use-cases/ci-cd.md',
+    'docs/use-cases/mcp-server-author.md',
+    'packages/cli/examples/github-actions-shield.yml',
+    GENERATED_WORKFLOW_SOURCE,
+  ])('%s sets a CI runtime the pattern reads', file => {
+    expect(CI_RUNTIME_FILES.map(f => f.file)).toContain(file);
+    const text = fs.readFileSync(path.join(REPO_ROOT, file), 'utf-8');
+    expect([...text.matchAll(CI_RUNTIME)].length).toBeGreaterThan(0);
   });
 
   for (const { file, manifest } of CI_RUNTIME_FILES) {
@@ -393,6 +445,11 @@ describe('the range reader', () => {
     ['^18.17.0 || ^20 || >=22', [20, 19, 0], false],
     ['^14.21.3 || >=16', [18, 0, 0], true],
     ['>=16 <22', [20, 19, 0], false],
+    ['^20.19.0 || >=22.12.0', [22, 12, 0], true],
+    ['^20.19.0 || >=22.12.0', [20, 19, 0], false],
+    ['^20.19.0 || >=22.12.0', [22, 0, 0], false],
+    ['^20.19.0 || ^22.13.0 || >=24', [22, 12, 0], false],
+    ['>=20.19.0', [22, 12, 0], true],
   ] as Array<[string, Version, boolean]>)('%s admits every version from %j: %s', (range, floor, expected) => {
     expect(admitsEverythingFrom(floor, range)).toBe(expected);
   });
@@ -406,6 +463,11 @@ describe('the range reader', () => {
     ['^20.19.0 || ^22.13.0 || >=24', '^20.19.0 || ^22.14.0 || >=24', false],
     ['^20.19.0 || ^22.13.0 || >=24', '^20.19.0 || >=24', false],
     ['>=20.19.0', '^20.19.0 || >=22.12.0', false],
+    ['^22.13.0 || >=24', '^20.19.0 || ^22.13.0 || >=24', true],
+    ['^22.13.0 || >=24', '^20.0.0 || ^22.0.0 || >=24.0.0', true],
+    ['^22.13.0 || >=24', '>=22.12.0', true],
+    ['^20.19.0 || ^22.13.0 || >=24', '>=22.12.0', false],
+    ['>=22.12.0', '^20.19.0 || >=22.12.0', true],
     ['^20.19.0', '>=20.19.0 <21', true],
     ['^20.19.0', '>=20.19.0 <20.20', false],
   ])('every version of %s lies in %s: %s', (inner, range, expected) => {

@@ -6,7 +6,7 @@ You want to automate AI security checks in your CI/CD pipeline. This guide cover
 
 **Prerequisites:**
 - A GitHub repository
-- Node.js 20.19 or later available in your CI environment
+- Node.js 22.12 or later available in your CI environment
 - Familiarity with GitHub Actions (or equivalent CI system)
 
 ---
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       # Step 1: Detect shadow AI and check governance
       - name: Shadow AI detection
@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Detect shadow AI
         id: detect
@@ -209,7 +209,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Security review
         working-directory: ${{ runner.temp }}
@@ -239,7 +239,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: SOUL.md governance scan
         working-directory: ${{ runner.temp }}
@@ -252,7 +252,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Credential check
         working-directory: ${{ runner.temp }}
@@ -296,7 +296,7 @@ For repositories with MCP servers or AI agent code, add a HackMyAgent deep scan:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: HackMyAgent security scan
         working-directory: ${{ runner.temp }}
@@ -354,7 +354,7 @@ The commands work in any CI environment with Node.js. Here are examples for othe
 ```yaml
 # .gitlab-ci.yml
 ai-security:
-  image: node:20
+  image: node:22
   stage: test
   script:
     # Run from outside the checkout, naming it as the operand, so a
@@ -417,7 +417,7 @@ version: 2.1
 jobs:
   ai-security:
     docker:
-      - image: cimg/node:20.19
+      - image: cimg/node:22.12
     steps:
       - checkout
       - run:
@@ -485,7 +485,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Full security review
         working-directory: ${{ runner.temp }}
