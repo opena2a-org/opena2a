@@ -504,4 +504,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'refuses connections to other hosts; plus spawnSync(node -e <one refused connection>), one ' +
       'at a time',
   },
+  'repo/cli-package-readme.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js [<command> [<subcommand>]] --help | <the searches and the phrase ' +
+      'packages/cli/README.md writes> | <a misspelled command>) through readme-commands.ts, in its ' +
+      'scratch folder with its stand-ins and preload; plus spawnSync(node -e <one refused ' +
+      'connection>), one at a time',
+  },
 };
