@@ -390,7 +390,7 @@ pool:
 steps:
   - task: NodeTool@0
     inputs:
-      versionSpec: '20.x'
+      versionSpec: '22.x'
 
   - script: npx opena2a-cli detect "$(Build.SourcesDirectory)" --format json --ci > "$(Build.SourcesDirectory)/detect.json"
     displayName: Shadow AI Detection
