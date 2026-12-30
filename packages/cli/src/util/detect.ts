@@ -13,7 +13,12 @@ export interface ProjectInfo {
   frameworkHints: string[];
 }
 
-export function detectProject(dir: string): ProjectInfo {
+/**
+ * `options.leftOut` is a command's path rule for a file this function looks
+ * for by name under `dir` (a project file's `scan.exclude` and
+ * `scan.include`): an MCP config it answers true for is not reported as found.
+ */
+export function detectProject(dir: string, options: { leftOut?: (rel: string) => boolean } = {}): ProjectInfo {
   const info: ProjectInfo = {
     type: 'generic',
     name: null,
@@ -110,10 +115,9 @@ export function detectProject(dir: string): ProjectInfo {
   }
 
   // Check for MCP configuration
-  info.hasMcp =
-    existsSync(resolve(dir, 'mcp.json')) ||
-    existsSync(resolve(dir, '.mcp.json')) ||
-    existsSync(resolve(dir, '.mcp', 'config.json'));
+  info.hasMcp = ['mcp.json', '.mcp.json', '.mcp/config.json'].some(
+    rel => existsSync(resolve(dir, rel)) && !options.leftOut?.(rel),
+  );
 
   if (info.hasMcp) {
     info.frameworkHints.push('MCP server');

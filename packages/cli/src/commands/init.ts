@@ -33,7 +33,7 @@ import {
   type ScoreBreakdown as ScoreBreakdownShared,
 } from '../util/scoring.js';
 import { hmaCheckCount, hmaChecksPhrase } from '../util/hma-checks.js';
-import { loadProjectPolicy, projectPolicyNotice, type ProjectPolicy } from '../util/project-policy.js';
+import { leftOut, loadProjectPolicy, projectPolicyNotice, type PathSkip, type ProjectPolicy } from '../util/project-policy.js';
 
 /**
  * The rerun this command suggests for another directory. The directory is a
@@ -211,7 +211,7 @@ export async function init(options: InitOptions): Promise<number> {
   if (isTTY) spinner.start();
 
   // 1. Detect project type
-  const project = detectProject(targetDir);
+  const project = detectProject(targetDir, { leftOut: rel => leftOut(policy.skip, targetDir, rel) });
 
   // 2. Quick credential scan (source files + MCP configs)
   if (isTTY) spinner.update('Scanning for credentials...');
@@ -275,7 +275,12 @@ export async function init(options: InitOptions): Promise<number> {
   // 4. Check advisories (non-blocking). A configured Registry URL that fails
   // validation leaves the advisories not checked, with the refusal as the
   // reason.
-  let advisoryCheck = await readAdvisories(targetDir, getRegistryUrl, options.advisories === false || !policy.runs('advisories'));
+  let advisoryCheck = await readAdvisories(
+    targetDir,
+    getRegistryUrl,
+    options.advisories === false || !policy.runs('advisories'),
+    rel => leftOut(policy.skip, targetDir, rel),
+  );
   if (!policy.runs('advisories') && options.advisories !== false) {
     advisoryCheck = { ...advisoryCheck, reason: `the project file ${policy.file} leaves the advisories check out` };
   }
@@ -302,7 +307,7 @@ export async function init(options: InitOptions): Promise<number> {
   }
 
   // 6. Group findings
-  const groupedFindings = groupFindings(credentialMatches, checks, hmaFindings, targetDir, templateEnvLeaks);
+  const groupedFindings = groupFindings(credentialMatches, checks, hmaFindings, targetDir, templateEnvLeaks, policy.skip);
 
   // 7. Calculate unified security score
   if (isTTY) spinner.update('Assessing security posture...');
@@ -310,10 +315,11 @@ export async function init(options: InitOptions): Promise<number> {
   for (const f of hmaFindings) {
     hmaBySeverity[f.severity] = (hmaBySeverity[f.severity] || 0) + 1;
   }
-  // A check the project file removed takes no points: the score reads a
-  // missing "Lock file" row as a missing lock file, so it is given a passed
-  // row of its own here. The report's hygieneChecks do not carry that row.
-  const scoredChecks: HygieneCheck[] = policy.runs('lockfile')
+  // A check the project file removed, or whose only lock file it leaves out,
+  // takes no points: the score reads a missing "Lock file" row as a missing
+  // lock file, so it is given a passed row of its own here. The report's
+  // hygieneChecks do not carry that row.
+  const scoredChecks: HygieneCheck[] = checks.some(c => c.label === 'Lock file')
     ? checks
     : [...checks, { label: 'Lock file', status: 'pass', detail: 'not checked' }];
   const { score, grade, breakdown } = calculateSecurityScore(credsBySeverity, scoredChecks, hmaBySeverity, { templateEnvLeak: hasTemplateEnvLeak });
@@ -549,8 +555,9 @@ async function runHygieneChecks(
 
   // .gitignore
   const gitignorePath = path.join(dir, '.gitignore');
-  if (!policy.runs('gitignore')) {
-    // The project file leaves this check out.
+  if (!policy.runs('gitignore') || (fs.existsSync(gitignorePath) && leftOut(policy.skip, dir, '.gitignore'))) {
+    // The project file leaves this check, or the .gitignore itself, out: no
+    // row is printed from a file the scan was told not to read.
   } else if (fs.existsSync(gitignorePath)) {
     checks.push({ label: '.gitignore', status: 'pass', detail: 'present' });
 
@@ -576,9 +583,12 @@ async function runHygieneChecks(
     { file: 'poetry.lock', label: 'poetry.lock' },
     { file: 'Pipfile.lock', label: 'Pipfile.lock' },
   ];
-  const foundLock = lockFiles.find(lf => fs.existsSync(path.join(dir, lf.file)));
-  if (!policy.runs('lockfile')) {
-    // The project file leaves this check out.
+  // A lock file the project file leaves out is not reported; when it is the
+  // only one, the row is absent rather than "none found".
+  const presentLocks = policy.runs('lockfile') ? lockFiles.filter(lf => fs.existsSync(path.join(dir, lf.file))) : [];
+  const foundLock = presentLocks.find(lf => !leftOut(policy.skip, dir, lf.file));
+  if (!policy.runs('lockfile') || (!foundLock && presentLocks.length > 0)) {
+    // The project file leaves this check, or every lock file, out.
   } else if (foundLock) {
     checks.push({ label: 'Lock file', status: 'pass', detail: foundLock.label });
   } else {
@@ -610,14 +620,15 @@ async function runHygieneChecks(
 
   // AI-specific configuration scans. `items` is propagated to feed the
   // structured-count path in scoring.ts (closes #125).
-  for (const f of policy.runs('mcp') ? scanMcpConfig(dir) : []) {
+  const scope = { skip: policy.skip };
+  for (const f of policy.runs('mcp') ? scanMcpConfig(dir, scope) : []) {
     checks.push({ label: f.label, status: f.status, detail: f.detail, ...(f.items ? { items: f.items } : {}) });
   }
-  const aiCfg = policy.runs('ai-config') ? scanAiConfigFiles(dir) : null;
+  const aiCfg = policy.runs('ai-config') ? scanAiConfigFiles(dir, scope) : null;
   if (aiCfg) checks.push({ label: aiCfg.label, status: aiCfg.status, detail: aiCfg.detail });
-  const skills = policy.runs('skills') ? scanSkillFiles(dir) : null;
+  const skills = policy.runs('skills') ? scanSkillFiles(dir, scope) : null;
   if (skills) checks.push({ label: skills.label, status: skills.status, detail: skills.detail });
-  const soul = policy.runs('soul') ? scanSoulFile(dir) : null;
+  const soul = policy.runs('soul') ? scanSoulFile(dir, scope) : null;
   if (soul) checks.push({ label: soul.label, status: soul.status, detail: soul.detail });
 
   return checks;
@@ -677,12 +688,18 @@ const HYGIENE_FILE_PROBES: Record<string, string[]> = {
   'AI-SOUL': ['SOUL.md', 'soul.md'],
 };
 
-function probeHygieneLocation(findingId: string, dir: string): { file: string; line: number }[] {
+function probeHygieneLocation(findingId: string, dir: string, skip?: PathSkip): { file: string; line: number }[] {
   const candidates = HYGIENE_FILE_PROBES[findingId];
   if (!candidates) return [];
   for (const rel of candidates) {
     const full = path.join(dir, rel);
-    if (fs.existsSync(full)) return [{ file: full, line: 1 }];
+    if (!fs.existsSync(full)) continue;
+    // A file the project file leaves out was not read, so the finding did not
+    // come from it and is not placed there. `.git/info/exclude` is inside
+    // git's own store, which no scan enters or counts: the AI config check
+    // reads it as the setting of git it is, and its finding may be placed there.
+    if (rel !== '.git/info/exclude' && leftOut(skip, dir, rel)) continue;
+    return [{ file: full, line: 1 }];
   }
   return [];
 }
@@ -693,6 +710,7 @@ function groupFindings(
   hmaFindings: { severity: string; checkId: string; message: string; attackClass?: string }[],
   targetDir: string,
   templateLeaks: TemplateEnvLeak[] = [],
+  skip?: PathSkip,
 ): GroupedFinding[] {
   const groups = new Map<string, GroupedFinding>();
 
@@ -767,7 +785,7 @@ function groupFindings(
       count: 1,
       explanation: 'Environment files may be committed to version control.',
       businessImpact: 'Adding .env to .gitignore keeps secrets out of version control.',
-      locations: probeHygieneLocation('ENV-DOTENV', targetDir),
+      locations: probeHygieneLocation('ENV-DOTENV', targetDir, skip),
     });
   }
 
@@ -788,7 +806,7 @@ function groupFindings(
       count: 1,
       explanation: 'MCP servers with filesystem or shell access can read, modify, or delete files on your system when invoked by an AI assistant.',
       businessImpact: 'Review server permissions to ensure each server has only the access it needs.',
-      locations: probeHygieneLocation('MCP-TOOLS', targetDir),
+      locations: probeHygieneLocation('MCP-TOOLS', targetDir, skip),
     });
   }
 
@@ -801,7 +819,7 @@ function groupFindings(
       count: 1,
       explanation: 'API keys hardcoded in MCP config files are readable by anyone with access to the project directory.',
       businessImpact: 'Move credentials to environment variables so they are not stored in plaintext.',
-      locations: probeHygieneLocation('MCP-CRED', targetDir),
+      locations: probeHygieneLocation('MCP-CRED', targetDir, skip),
     });
   }
 
@@ -814,7 +832,7 @@ function groupFindings(
       count: 1,
       explanation: 'AI instruction files (CLAUDE.md, .cursorrules, etc.) reveal tooling choices and system prompts when committed to a public repository.',
       businessImpact: 'Add these files to .git/info/exclude to keep them local without modifying .gitignore.',
-      locations: probeHygieneLocation('AI-CONFIG', targetDir),
+      locations: probeHygieneLocation('AI-CONFIG', targetDir, skip),
     });
   }
 
@@ -831,7 +849,7 @@ function groupFindings(
       count: 1,
       explanation: 'Skill files declare AI-agent capabilities. Without an opena2a-guard signature block, modifications are not detectable and the agent has no integrity baseline.',
       businessImpact: 'Sign each skill file so future tampering is visible and the agent\'s capability surface is anchored to a known-good baseline.',
-      locations: probeHygieneLocation('AI-SKILLS', targetDir),
+      locations: probeHygieneLocation('AI-SKILLS', targetDir, skip),
     });
   }
 
@@ -845,7 +863,7 @@ function groupFindings(
       count: 1,
       explanation: 'SOUL.md is the agent\'s governance document. Override / injection patterns here can defeat trust hierarchies and broaden the agent\'s authority beyond what the operator intended.',
       businessImpact: 'Review the patterns and either remove them or document why they are required. Re-sign the file once corrections land.',
-      locations: probeHygieneLocation('AI-SOUL', targetDir),
+      locations: probeHygieneLocation('AI-SOUL', targetDir, skip),
     });
   }
 
@@ -1209,7 +1227,8 @@ export function getVerificationCommand(
     return `grep -c '\\.env' ${shellPath(path.join(reportDir, '.gitignore'))} 2>/dev/null || echo 0`;
   }
   if (finding.findingId === 'MCP-TOOLS' || finding.findingId === 'MCP-CRED') {
-    // Show the first MCP config file found
+    // Show the MCP config the finding is placed at, else the first one found
+    if (finding.locations[0]) return `cat ${shellPath(finding.locations[0].file)}`;
     for (const f of HYGIENE_FILE_PROBES[finding.findingId]) {
       if (fs.existsSync(path.join(reportDir, f))) {
         return `cat ${shellPath(path.join(reportDir, f))}`;

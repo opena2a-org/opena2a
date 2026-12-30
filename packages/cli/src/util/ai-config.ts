@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CREDENTIAL_PATTERNS, type CredentialMatch } from './credential-patterns.js';
 import { HARDEN_SOUL_LINE_DIGESTS } from './harden-soul-lines.js';
-import type { PathSkip } from './project-policy.js';
+import { leftOut, type PathSkip } from './project-policy.js';
 import { normaliseSoulLine, soulLineDigest } from './soul-line.js';
 
 // --- Types ---
@@ -78,12 +78,14 @@ function withoutHardenSoulLines(content: string): string {
 /**
  * Scan project-level MCP config files for high-risk servers and hardcoded credentials.
  */
-export function scanMcpConfig(dir: string): AiConfigFinding[] {
+export function scanMcpConfig(dir: string, options: { skip?: PathSkip } = {}): AiConfigFinding[] {
   const findings: AiConfigFinding[] = [];
 
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
+    // The project file's path rule: a config it leaves out is not read.
+    if (leftOut(options.skip, dir, configFile)) continue;
 
     let parsed: Record<string, unknown>;
     try {
@@ -194,7 +196,7 @@ export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: Pa
     const fullPath = path.join(dir, configFile);
     if (!fs.existsSync(fullPath)) continue;
     // The project file's path rule: a config it leaves out is not read.
-    if (options.skip?.(fullPath, false)) continue;
+    if (leftOut(options.skip, dir, configFile)) continue;
 
     let rawContent: string;
     try {
@@ -273,14 +275,19 @@ export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: Pa
  * Check whether AI instruction files (CLAUDE.md, .cursorrules, etc.) are
  * excluded from git tracking. Only runs when .git/ exists.
  */
-export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
+export function scanAiConfigFiles(dir: string, options: { skip?: PathSkip } = {}): AiConfigFinding | null {
   const gitDir = path.join(dir, '.git');
   if (!fs.existsSync(gitDir)) return null;
 
-  // Read .gitignore and .git/info/exclude for exclusion patterns
+  // Read .gitignore and .git/info/exclude for exclusion patterns. A
+  // .gitignore the project file leaves out is not read, and without it this
+  // check cannot tell which files git ignores, so it reports nothing.
+  // .git/info/exclude is inside git's own store, which no scan enters or
+  // counts, and is read as the setting of git it is.
   const exclusionPatterns: string[] = [];
   const gitignorePath = path.join(dir, '.gitignore');
   if (fs.existsSync(gitignorePath)) {
+    if (leftOut(options.skip, dir, '.gitignore')) return null;
     try {
       const content = fs.readFileSync(gitignorePath, 'utf-8');
       exclusionPatterns.push(...content.split('\n').map(l => l.trim()));
@@ -300,6 +307,8 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
     const fullPath = path.join(dir, entry.path);
     const exists = fs.existsSync(fullPath);
     if (!exists) continue;
+    // The project file's path rule: a file it leaves out is not reported.
+    if (leftOut(options.skip, dir, entry.path, entry.isDir)) continue;
 
     // Simple exclusion check: does any pattern match the filename or directory?
     const isExcluded = exclusionPatterns.some(pattern => {
@@ -317,6 +326,7 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
   for (const pattern of AIDER_PATTERNS) {
     const fullPath = path.join(dir, pattern);
     if (!fs.existsSync(fullPath)) continue;
+    if (leftOut(options.skip, dir, pattern)) continue;
     const isExcluded = exclusionPatterns.some(p => {
       if (!p || p.startsWith('#')) return false;
       const clean = p.replace(/^\//, '').replace(/\/$/, '');
@@ -343,18 +353,20 @@ export function scanAiConfigFiles(dir: string): AiConfigFinding | null {
  * Check for SKILL.md and *.skill.md files and whether they carry
  * an opena2a-guard signature block.
  */
-export function scanSkillFiles(dir: string): AiConfigFinding | null {
+export function scanSkillFiles(dir: string, options: { skip?: PathSkip } = {}): AiConfigFinding | null {
   const skillFiles: string[] = [];
 
-  // Check for SKILL.md
+  // Check for SKILL.md. The project file's path rule: a skill file it leaves
+  // out is neither listed nor read.
   const skillMd = path.join(dir, 'SKILL.md');
-  if (fs.existsSync(skillMd)) skillFiles.push('SKILL.md');
+  if (fs.existsSync(skillMd) && !leftOut(options.skip, dir, 'SKILL.md')) skillFiles.push('SKILL.md');
 
   // Check for *.skill.md (non-recursive)
   try {
     const entries = fs.readdirSync(dir);
     for (const entry of entries) {
       if (entry.endsWith('.skill.md') && entry !== 'SKILL.md') {
+        if (options.skip?.(path.join(dir, entry), false)) continue;
         skillFiles.push(entry);
       }
     }
@@ -396,13 +408,14 @@ export function scanSkillFiles(dir: string): AiConfigFinding | null {
 /**
  * Check soul.md / SOUL.md for existence and prompt-injection patterns.
  */
-export function scanSoulFile(dir: string): AiConfigFinding | null {
+export function scanSoulFile(dir: string, options: { skip?: PathSkip } = {}): AiConfigFinding | null {
   let soulPath: string | null = null;
   let soulName: string | null = null;
 
   for (const name of ['soul.md', 'SOUL.md']) {
     const full = path.join(dir, name);
-    if (fs.existsSync(full)) {
+    // The project file's path rule: a soul file it leaves out is not read.
+    if (fs.existsSync(full) && !leftOut(options.skip, dir, name)) {
       soulPath = full;
       soulName = name;
       break;

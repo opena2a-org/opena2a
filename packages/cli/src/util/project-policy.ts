@@ -142,18 +142,32 @@ export async function loadProjectPolicy(
   // An include list that names the directory itself limits nothing.
   const limits = scan !== undefined && !includes.includes('');
   const removed = new Set<string>();
+  const leftOutByFile = (rel: string, isDirectory: boolean): boolean => {
+    if (excludes.some(entry => covers(entry, rel))) return true;
+    if (!limits) return false;
+    const inside = includes.some(entry => covers(entry, rel));
+    // A folder above an included path is entered, to reach that path.
+    const leadsThere = isDirectory && includes.some(entry => entry.startsWith(`${rel}/`));
+    return !inside && !leadsThere;
+  };
   const skip: PathSkip = (fullPath, isDirectory) => {
     const rel = path.relative(targetDir, fullPath).split(path.sep).join('/');
     if (rel === '' || rel === '..' || rel.startsWith('../')) return false;
-    let out = excludes.some(entry => covers(entry, rel));
-    if (!out && limits) {
-      const inside = includes.some(entry => covers(entry, rel));
-      // A folder above an included path is entered, to reach that path.
-      const leadsThere = isDirectory && includes.some(entry => entry.startsWith(`${rel}/`));
-      out = !inside && !leadsThere;
+    if (!leftOutByFile(rel, isDirectory)) return false;
+    // Counted as the topmost folder the file leaves out, so a check that asks
+    // for one file by name (`.claude/settings.json`) and a walk that stops at
+    // its folder (`.claude`) count the same path once.
+    const segments = rel.split('/');
+    let counted = rel;
+    for (let i = 1; i < segments.length; i++) {
+      const above = segments.slice(0, i).join('/');
+      if (leftOutByFile(above, true)) {
+        counted = above;
+        break;
+      }
     }
-    if (out) removed.add(fullPath);
-    return out;
+    removed.add(counted);
+    return true;
   };
 
   return {
@@ -166,6 +180,38 @@ export async function loadProjectPolicy(
       pathsRemoved: () => removed.size,
     },
   };
+}
+
+/**
+ * `rel` under `dir`, each part spelled as the directory lists it. A check that
+ * looks for a file by a fixed name finds it on a file system that ignores
+ * case whatever its case on disk; the path rule is asked with the name the
+ * repository has, the one a `scan.exclude` entry is written with.
+ */
+function pathAsListed(dir: string, rel: string): string {
+  let current = dir;
+  for (const part of rel.split('/')) {
+    let name = part;
+    try {
+      const listed = fs.readdirSync(current);
+      if (!listed.includes(part)) {
+        name = listed.find(entry => entry.toLowerCase() === part.toLowerCase()) ?? part;
+      }
+    } catch {
+      // Not a directory that can be listed: the name is kept as asked.
+    }
+    current = path.join(current, name);
+  }
+  return current;
+}
+
+/**
+ * Whether the project file leaves out `rel`, a path a check looks for by name
+ * under `dir`. False when there is no path rule. Every check that opens a
+ * file by a fixed name asks here before it looks at the file.
+ */
+export function leftOut(skip: PathSkip | undefined, dir: string, rel: string, isDirectory = false): boolean {
+  return skip ? skip(pathAsListed(dir, rel), isDirectory) : false;
 }
 
 /** `3 paths`, `1 check`. */

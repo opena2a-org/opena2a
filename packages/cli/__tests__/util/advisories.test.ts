@@ -99,6 +99,42 @@ describe('advisories', () => {
     expect(result.matchedPackages).not.toContain('unrelated-package');
   });
 
+  it('reads no manifest the caller\'s path rule leaves out', async () => {
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({
+      name: 'test-project',
+      dependencies: { 'vulnerable-package': '1.0.0' },
+    }));
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        advisories: [{
+          id: 'OA2A-2026-0001',
+          summary: 'Critical vulnerability in vulnerable-package',
+          severity: [{ type: 'ADVISORY', score: 'CRITICAL' }],
+          affected: [{ package: { name: 'vulnerable-package', ecosystem: 'npm' } }],
+          published: '2026-03-01T00:00:00Z',
+        }],
+        total: 1,
+        format: 'osv',
+      }),
+    });
+
+    const asked: string[] = [];
+    const leftOut = await checkAdvisories(tempDir, 'https://registry.test', (rel) => {
+      asked.push(rel);
+      return rel === 'package.json';
+    });
+    expect(asked).toEqual(['package.json']);
+    expect(leftOut.matchedPackages).toEqual([]);
+    expect(leftOut.advisories).toHaveLength(0);
+
+    // The same directory with a rule that leaves nothing out, and with none.
+    const kept = await checkAdvisories(tempDir, 'https://registry.test', () => false);
+    expect(kept.matchedPackages).toEqual(['vulnerable-package']);
+    const noRule = await checkAdvisories(tempDir, 'https://registry.test');
+    expect(noRule.matchedPackages).toEqual(['vulnerable-package']);
+  });
+
   it('handles network errors gracefully', async () => {
     mockFetch.mockRejectedValue(new Error('Network error'));
 
