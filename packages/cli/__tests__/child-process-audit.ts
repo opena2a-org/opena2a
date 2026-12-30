@@ -494,4 +494,14 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'and cwd, one at a time; the child replaces its network functions with stand-ins that refuse ' +
       'every call',
   },
+  'repo/readme-commands.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js [<command> [<subcommand>]] --help | <the search and the phrase ' +
+      'the root README writes> | <a misspelled command>) in a scratch HOME, OPENA2A_HOME, TMPDIR ' +
+      'and cwd, with stand-ins for npx, open and xdg-open first on the PATH and a preload that ' +
+      'refuses connections to other hosts; plus spawnSync(node -e <one refused connection>), one ' +
+      'at a time',
+  },
 };
