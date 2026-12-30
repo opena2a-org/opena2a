@@ -1082,12 +1082,10 @@ function replaceInSource(credential: CredentialMatch): boolean {
 
   let newContent: string;
 
-  if (isJavaScriptFamily(ext)) {
-    newContent = rewriteJavaScriptString(content, credential.value, replacement) ?? content;
-  } else if (shouldStripQuotes(ext)) {
-    // For the other programming languages, replace the entire quoted
-    // expression (including surrounding quotes) with the bare env var
-    // reference, also when the string holds more than the credential.
+  if (shouldStripQuotes(ext)) {
+    // For programming languages, replace the entire quoted expression
+    // (including surrounding quotes) with the bare env var reference,
+    // also when the string holds more than the credential.
     const escVal = credential.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const dblQuoteRegex = new RegExp(`"[^"]*${escVal}[^"]*"`);
     const sglQuoteRegex = new RegExp(`'[^']*${escVal}[^']*'`);
@@ -1103,6 +1101,8 @@ function replaceInSource(credential: CredentialMatch): boolean {
       // No enclosing quotes found (e.g., template literal or unquoted)
       newContent = content.replace(credential.value, replacement);
     }
+    // JavaScript alone keeps the text its string holds around the credential.
+    if (isJavaScriptFamily(ext)) newContent = keepSurroundingText(content, dblMatch ?? sglMatch, credential.value, replacement, newContent);
   } else {
     // For config files (YAML, JSON, .env, etc.), replace value inside quotes
     newContent = content.replace(credential.value, replacement);
@@ -1526,55 +1526,149 @@ function isJavaScriptFamily(ext: string): boolean {
 }
 
 /**
- * Rewrite the first quoted JavaScript string that holds `value`.
+ * What a JavaScript file becomes when the quoted string the rewrite above
+ * matched holds text besides the credential, as in "Bearer <key>": that
+ * string turns into a template literal that keeps the other text byte for
+ * byte around `${reference}`. Replacing the whole string would drop the
+ * prefix and send a request no server accepts.
  *
- * A string that is exactly the credential becomes the bare reference. One
- * that holds other text, as in "Bearer <key>", becomes a template literal
- * that keeps that text byte for byte around `${reference}`: replacing the
- * whole string would drop the prefix and send a request no server accepts.
- *
- * Returns null, and the caller leaves the file as it was, when the other text
- * holds a backtick, a backslash or `${`: inside backticks each can mean
- * something else than it does between quotes.
+ * `whole` is what the rewrite above already made, and it is returned as it is
+ * when that rewrite matched no string, when the string is exactly the
+ * credential, and when the string around the credential cannot be told with
+ * certainty. `content` is returned unchanged, and the caller then leaves the
+ * file as it was, when the other text holds a backtick, a backslash or `${`:
+ * inside backticks each can mean something else than it does between quotes.
  */
-function rewriteJavaScriptString(content: string, value: string, reference: string): string | null {
-  for (let at = content.indexOf(value); at !== -1; at = content.indexOf(value, at + 1)) {
-    const end = at + value.length;
-    const quotes = enclosingQuotes(content, at, end);
-    if (!quotes) continue;
-    const before = content.slice(quotes.open + 1, at);
-    const after = content.slice(end, quotes.close);
-    if (/[`\\]|\$\{/.test(before + after)) return null;
-    const rewritten = before + after === '' ? reference : `\`${before}\${${reference}}${after}\``;
-    return content.slice(0, quotes.open) + rewritten + content.slice(quotes.close + 1);
-  }
-  // In no quoted string (a template literal, or unquoted): the value alone.
-  return content.replace(value, () => reference);
+function keepSurroundingText(content: string, match: RegExpMatchArray | null, value: string, reference: string, whole: string): string {
+  if (!match || match.index === undefined || match[0].length === value.length + 2) return whole;
+  const at = match.index + match[0].indexOf(value);
+  const end = at + value.length;
+  const quotes = enclosingString(content, at, end);
+  if (!quotes) return whole;
+  const before = content.slice(quotes.open + 1, at);
+  const after = content.slice(end, quotes.close);
+  if (before + after === '' || (before + after).includes(value)) return whole;
+  if (/[`\\]|\$\{/.test(before + after)) return content;
+  return content.slice(0, quotes.open) + `\`${before}\${${reference}}${after}\`` + content.slice(quotes.close + 1);
 }
 
 /**
- * The '...' or "..." string that holds content[start, end), as the indexes of
- * its two quotes; null when that span is in no such string. Such a string
- * ends on the line it starts on, so only that line is read.
+ * The '...' or "..." string that holds content[at, end), as the indexes of
+ * its two quotes; null when no such string can be told with certainty. It
+ * cannot when the line starts inside a template literal or a comment, when a
+ * quote on the line has no partner on it, and when the line holds a backtick,
+ * a comment with a quote in it, or a `/` that divides or opens a regular
+ * expression: each can make a quote mean something else than it seems.
  */
-function enclosingQuotes(content: string, start: number, end: number): { open: number; close: number } | null {
-  let open = -1;
-  for (let i = content.lastIndexOf('\n', start - 1) + 1; i < start; i++) {
+function enclosingString(content: string, at: number, end: number): { open: number; close: number } | null {
+  const lineStart = content.lastIndexOf('\n', at - 1) + 1;
+  const newline = content.indexOf('\n', end);
+  const lineEnd = newline === -1 ? content.length : newline;
+  if (!startsInCode(content, lineStart)) return null;
+
+  let found: { open: number; close: number } | null = null;
+  let i = lineStart;
+  while (i < lineEnd) {
     const c = content[i];
-    if (open === -1) {
-      if (c === '"' || c === "'" || c === '`') open = i;
-    } else if (c === '\\') {
+    if (c === '`') return null;
+    if (c === '"' || c === "'") {
+      let close = i + 1;
+      while (close < lineEnd && content[close] !== c) close += content[close] === '\\' ? 2 : 1;
+      if (close >= lineEnd) return null;
+      if (i < at && close >= end) found = { open: i, close };
+      i = close + 1;
+    } else if (c === '/' && content[i + 1] === '/') {
+      // The rest of the line is a comment: the string has to come before it.
+      return found && !/["'`]/.test(content.slice(i, lineEnd)) ? found : null;
+    } else if (c === '/' && content[i + 1] === '*') {
+      const close = content.indexOf('*/', i + 2);
+      if (close === -1 || close >= lineEnd || /["'`]/.test(content.slice(i, close))) return null;
+      i = close + 2;
+    } else if (c === '/') {
+      return null;
+    } else {
       i++;
-    } else if (c === content[open]) {
-      open = -1;
     }
   }
-  if (open === -1 || content[open] === '`') return null;
-  for (let i = end; i < content.length && content[i] !== '\n'; i++) {
-    if (content[i] === '\\') i++;
-    else if (content[i] === content[open]) return { open, close: i };
+  return found;
+}
+
+/**
+ * Whether the JavaScript in `content` is, at the line start `upTo`, plain
+ * code: in no string, no comment, no template literal and no `${...}` of one.
+ * False as well when the text before it cannot be read with certainty.
+ */
+function startsInCode(content: string, upTo: number): boolean {
+  const braces: number[] = []; // open `{` inside each `${` being read, outermost first
+  let inTemplate = false;
+  let i = 0;
+  while (i < upTo) {
+    const c = content[i];
+    if (inTemplate) {
+      if (c === '\\') {
+        i += 2;
+      } else if (c === '$' && content[i + 1] === '{') {
+        braces.push(0);
+        inTemplate = false;
+        i += 2;
+      } else {
+        if (c === '`') inTemplate = false;
+        i++;
+      }
+    } else if (c === '`') {
+      inTemplate = true;
+      i++;
+    } else if (c === '{' && braces.length > 0) {
+      braces[braces.length - 1]++;
+      i++;
+    } else if (c === '}' && braces.length > 0) {
+      if (braces[braces.length - 1] === 0) {
+        braces.pop();
+        inTemplate = true;
+      } else {
+        braces[braces.length - 1]--;
+      }
+      i++;
+    } else if (c === '"' || c === "'") {
+      let close = i + 1;
+      while (close < upTo && content[close] !== c && content[close] !== '\n') close += content[close] === '\\' ? 2 : 1;
+      if (close >= upTo || content[close] !== c) return false;
+      i = close + 1;
+    } else if (c === '/' && content[i + 1] === '/') {
+      const newline = content.indexOf('\n', i);
+      i = newline === -1 ? content.length : newline + 1;
+    } else if (c === '/' && content[i + 1] === '*') {
+      const close = content.indexOf('*/', i + 2);
+      if (close === -1) return false;
+      i = close + 2;
+    } else if (c === '/') {
+      i = afterSlash(content, i);
+    } else {
+      i++;
+    }
   }
-  return null;
+  return i === upTo && !inTemplate && braces.length === 0;
+}
+
+/**
+ * Where reading goes on after the `/` at `at`: past the regular expression it
+ * opens, so that a quote inside one opens no string, or past the `/` alone
+ * when it divides. It opens a regular expression after an operator or an
+ * opening bracket, and when one closes on the same line.
+ */
+function afterSlash(content: string, at: number): number {
+  let prev = at - 1;
+  while (prev >= 0 && (content[prev] === ' ' || content[prev] === '\t')) prev--;
+  if (prev >= 0 && !'(,=:[!&|?{};+-*%~^\n'.includes(content[prev])) return at + 1;
+  let inClass = false;
+  for (let j = at + 1; j < content.length && content[j] !== '\n'; j++) {
+    const c = content[j];
+    if (c === '\\') j++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) return j + 1;
+  }
+  return at + 1;
 }
 
 // The file and the vault entry are the reader's to name, so each is a shell

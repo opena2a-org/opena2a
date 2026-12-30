@@ -233,6 +233,45 @@ describe('protect command', () => {
         before: `const auth = "Bearer\\t${google}";\n`,
         after: `const auth = "Bearer\\t${google}";\n`,
       },
+      // A string that is only the key gives what main gives, wherever it sits.
+      {
+        name: 'plain-in-template.ts',
+        before: `const auth = \`Bearer \${process.env.MAPS_KEY || "${google}"}\`;\n`,
+        after: `const auth = \`Bearer \${process.env.MAPS_KEY || ${ref}}\`;\n`,
+      },
+      {
+        name: 'plain-after-apostrophe.js',
+        before: `/* don't */ f("${google}", 'a');\n`,
+        after: `/* don't */ f(${ref}, 'a');\n`,
+      },
+      // Where the string around the key cannot be told with certainty, the
+      // rewrite is main's as well: the whole string becomes the reference.
+      {
+        name: 'prefix-in-template.ts',
+        before: `const auth = \`x \${f("Bearer ${google}")}\`;\n`,
+        after: `const auth = \`x \${f(${ref})}\`;\n`,
+      },
+      {
+        name: 'prefix-in-long-template.mjs',
+        before: `const doc = \`\n  curl -H "Bearer ${google}"\n\`;\n`,
+        after: `const doc = \`\n  curl -H ${ref}\n\`;\n`,
+      },
+      {
+        name: 'prefix-after-apostrophe.js',
+        before: `/* don't */ f("Bearer ${google}", 'a');\n`,
+        after: `/* don't */ f(${ref}, 'a');\n`,
+      },
+      {
+        name: 'prefix-after-regexp.cjs',
+        before: `const auth = s.replace(/'/g, "Bearer ${google}");\n`,
+        after: `const auth = s.replace(/'/g, ${ref});\n`,
+      },
+      // A comment with no quote in it leaves the string certain.
+      {
+        name: 'prefix-before-comment.jsx',
+        before: `const auth = "Bearer ${google}"; // sent with each call\n`,
+        after: `const auth = \`Bearer \${${ref}}\`; // sent with each call\n`,
+      },
     ];
 
     for (const cell of cells) {
