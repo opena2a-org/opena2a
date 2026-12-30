@@ -165,7 +165,7 @@ The client has four methods.
 
 **`client.publishScan(submission, signer?)`** — send a scan result to the registry.
 
-- Takes a `ScanSubmission`: `name`, `score`, `maxScore`, `findings` (an array of `ScanFinding`), `tool`, `toolVersion` and `scanTimestamp` are required; `version`, `type`, `projectType`, `ecosystem`, `verdict` and `durationMs` are optional. The client does not check the submission; it sends it as given. The optional second argument is a `FirstPartySigner`.
+- Takes a `ScanSubmission`: `name`, `score`, `maxScore`, `findings` (an array of `ScanFinding`), `tool`, `toolVersion` and `scanTimestamp` are required; `version`, `type`, `projectType`, `ecosystem`, `verdict` and `durationMs` are optional. So are `source`, `nonce`, `signedAt`, `signature` and `publicKey`, the five fields a signer fills in: leave them out, because a signer overwrites them and without one they are sent as you set them. The client does not check the submission; it sends it as given. The optional second argument is a `FirstPartySigner`.
 - Returns a promise of a `PublishResponse`: whatever the registry answered (`accepted`, and when sent `publishId`, `packageId`, `consensusStatus`, `weight`, `idempotent`) plus `signing`, which the client sets to `"signed"` or to `"unsigned: <reason>"`. `"signed"` means a signature was sent, not that the registry honored it.
 - Never cached. The only check on the answer is that it is a JSON object, so read `accepted` before treating the publish as done.
 - Use it after your tool has scanned a package and you want to contribute the result to the registry.
@@ -187,6 +187,7 @@ The constructor throws an `Error` when the key is not 32 or 64 bytes long, when 
 
 - `signer.publicKey` is the public key in base64. Give it to the registry operator: a signature counts only when this key is on the registry's allowlist.
 - `signer.sign(scan)` takes a `SignableScan` (`{ name, version?, score, maxScore }`) and returns a `FirstPartyProvenance`: `{ source, nonce, signedAt, signature, publicKey }`. It throws an `Error` instead of signing when `name`, `version` or the nonce contains a pipe, a newline or a control character, and in the cases listed under [First-party provenance signing](#first-party-provenance-signing).
+- `signer.toJSON()` takes nothing and returns `{ publicKey, source }`. It is what `JSON.stringify` writes for a signer, so the key is never in the output.
 
 Use it when you run a scanner or CI publisher whose key the registry operator has allowlisted. You rarely call `sign` yourself: pass the signer to `publishScan`, which calls it and merges the result into the submission.
 
@@ -262,13 +263,13 @@ A call to `checkTrust`, `batchQuery` or `publishScan` that fails once its input 
 
 ### `PackageNotFoundError`
 
-What happened: the registry answered 404 to `checkTrust`. Only `checkTrust` throws it. It carries `packageName`, the name that was asked for, and `code`, which is always `"not_found"`.
+What happened: the registry answered 404 to `checkTrust`. Only `checkTrust` throws it. It carries `packageName`, the name that was asked for, and `code`, which is always `"not_found"`. `new PackageNotFoundError(name)` builds one, for a test that stands in for the client.
 
 What to do: treat the package as unknown to the registry. Do not retry; the answer will be the same. Check the spelling of the name, and the `type` if you passed one. Every 404 to `checkTrust` becomes this error, so if every package comes back not found, the `baseUrl` is probably wrong.
 
 ### `RegistryApiError`
 
-What happened: any other failure. It carries:
+What happened: any other failure. `new RegistryApiError(message, code, statusCode?, body?, details?)` builds one, for a test that stands in for the client; `details` is an object that may hold `retryAfterSeconds` and `cause`. It carries:
 
 - `code`, a `RegistryErrorCode`: one of the values in the table below.
 - `statusCode`, when the registry sent an HTTP status.
