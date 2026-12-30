@@ -51,7 +51,7 @@ const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'
   packages: Record<string, LockEntry>;
 };
 
-function readManifest(rel: string): { name: string; engines?: { node?: string } } {
+function readManifest(rel: string): { name: string; version: string; engines?: { node?: string } } {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, rel, 'package.json'), 'utf-8'));
 }
 
@@ -706,24 +706,184 @@ describe('the CI runtime reader', () => {
 // The changelog entry that announces a floor says which runtimes the CI
 // examples run on. The entry for 22.12 said "the CI examples run on Node.js
 // 22" and listed them while the Azure Pipelines example ran 20.x.
+//
+// It also says which release to stay on. The entry for 22.12 was written
+// under [Unreleased] and said "stay on opena2a-cli 0.11.0, the last release
+// whose `engines.node` admits them", while packages/cli/package.json was at
+// 0.11.0 with the new floor and the section [0.11.0] was already written:
+// 0.11.0 is the release that carries the floor, and 0.10.13 is the one to stay
+// on. A version cannot be published twice, so the manifest that declares the
+// floor at a version makes that version a release with the floor. Two things
+// follow, and `floorEntryFaults` holds both: once the changelog has the
+// section of the manifest's version, the entry is in a release's section and
+// not under [Unreleased]; and the release the entry says to stay on is the
+// release before the one that carries the floor, the highest dated heading
+// below it.
+interface ChangelogSection {
+  /** The text between the brackets of the heading: `Unreleased` or a version. */
+  name: string;
+  /** The version of a heading that carries a date, and null for any other. */
+  release: Version | null;
+  lines: string[];
+}
+
+function changelogSections(text: string): ChangelogSection[] {
+  const sections: ChangelogSection[] = [];
+  for (const line of text.split('\n')) {
+    const heading = /^## \[([^\]]+)\](.*)$/.exec(line);
+    if (!heading) {
+      sections[sections.length - 1]?.lines.push(line);
+      continue;
+    }
+    const dated = /^\d+\.\d+\.\d+$/.test(heading[1]) && /^ - \d{4}-\d{2}-\d{2}$/.test(heading[2]);
+    sections.push({ name: heading[1], release: dated ? parseVersion(heading[1]).v : null, lines: [] });
+  }
+  return sections;
+}
+
+const STAY_ON = /\bor stay on opena2a-cli (\d+\.\d+\.\d+), the last release whose `engines\.node` admits them/g;
+
+/** Where the floor entry stands in a changelog, for a manifest at `manifestVersion` that declares the floor. */
+function floorEntry(changelog: string, announced: string, manifestVersion: string) {
+  const sections = changelogSections(changelog);
+  const holders = sections.filter(s => s.lines.some(l => l.startsWith(announced)));
+  const holder = holders[0];
+  const entry = holder?.lines.find(l => l.startsWith(announced)) ?? '';
+  /** The release in preparation: its version is the manifest's, so no later change can be in an earlier release. */
+  const preparing = sections.find(s => s.name === manifestVersion && s.release !== null);
+  return { sections, holder, entry, preparing, open: holder !== undefined && (holder.release === null || holder === preparing) };
+}
+
+/** What is wrong with where the floor entry sits and with the release it says to stay on; empty when nothing is. */
+function floorEntryFaults(changelog: string, announced: string, manifestVersion: string): string[] {
+  const { sections, holder, entry, preparing } = floorEntry(changelog, announced, manifestVersion);
+  if (!holder) return [`no entry starts with "${announced}"`];
+  const faults: string[] = [];
+  const manifest = parseVersion(manifestVersion).v;
+  if (holder.release === null && preparing) {
+    faults.push(`the entry is under [${holder.name}] while the section [${manifestVersion}] of the manifest's version is written: the release ${manifestVersion} carries the floor`);
+  }
+  if (holder.release !== null && cmp(holder.release, manifest) > 0) {
+    faults.push(`the entry is under [${holder.name}], a release above the manifest's version ${manifestVersion}`);
+  }
+  // The release that carries the floor: the one whose section holds the entry, and the manifest's while it is not cut.
+  const carrier = holder.release ?? manifest;
+  const named = [...entry.matchAll(STAY_ON)].map(m => m[1]);
+  if (named.length !== 1) return [...faults, `the entry names ${named.length} release(s) to stay on, and one is expected`];
+  const before = sections
+    .flatMap(s => (s.release !== null && cmp(s.release, carrier) < 0 ? [s.release] : []))
+    .sort(cmp)
+    .pop();
+  if (!before) return [...faults, `the changelog has no dated release below ${carrier.join('.')}`];
+  if (named[0] !== before.join('.')) {
+    faults.push(`the entry says to stay on ${named[0]}, and the release before ${carrier.join('.')}, which carries the floor, is ${before.join('.')}`);
+  }
+  return faults;
+}
+
 describe('CHANGELOG.md announces the floor the manifests declare', () => {
   const changelog = fs.readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf-8');
-  const floor = declaredFloor(readManifest('packages/cli').engines!.node!);
+  const manifest = readManifest('packages/cli');
+  const floor = declaredFloor(manifest.engines!.node!);
   const announced = `- opena2a-cli requires Node.js ${floor[0]}.${floor[1]} or later`;
   const entries = changelog.split('\n').filter(l => l.startsWith(announced));
-  const unreleased = changelog.slice(changelog.indexOf('\n## [Unreleased]'), changelog.indexOf('\n## [', changelog.indexOf('\n## [Unreleased]') + 1));
+  const { open } = floorEntry(changelog, announced, manifest.version);
 
   it('has one entry for the floor', () => {
     expect(entries).toHaveLength(1);
   });
 
-  it('while the entry is unreleased, it names every CI runtime the docs and examples show', () => {
-    if (!unreleased.includes(entries[0])) return;
+  it('the entry is in the section of the release that carries the floor, and names the release before it as the one to stay on', () => {
+    expect(floorEntryFaults(changelog, announced, manifest.version)).toEqual([]);
+  });
+
+  it('while the entry is unreleased, under [Unreleased] or in the section of the version the manifest carries, it names every CI runtime the docs and examples show', () => {
+    if (!open) return;
     const cited = new Set(
       CI_RUNTIME_FILES.flatMap(f => ciRuntimes(f.read())).map(r => r.spelling.cite(r.spec)),
     );
     expect([...cited]).toContain('node-version');
     expect([...cited].filter(c => !entries[0].includes(c))).toEqual([]);
+  });
+});
+
+describe('the changelog reader of the floor entry', () => {
+  const announced = '- opena2a-cli requires Node.js 22.12 or later';
+  const entry = (stayOn: string) =>
+    `${announced}. Upgrade Node.js, or stay on opena2a-cli ${stayOn}, the last release whose \`engines.node\` admits them.`;
+  const log = (...sections: Array<[string, ...string[]]>) =>
+    ['# Changelog', '', ...sections.flatMap(([heading, ...lines]) => [`## ${heading}`, '', ...lines, ''])].join('\n');
+  const CUT = '[0.11.0] - 2026-12-28';
+  const PRIOR = '[0.10.13] - 2026-08-05';
+  const OLDER = '[0.10.12] - 2026-07-29';
+
+  it('fails the entry as it was written: under [Unreleased], naming the manifest version, with that version\'s section written', () => {
+    const was = log(['[Unreleased]', '### Changed', entry('0.11.0')], [CUT, '### Fixed', '- a fix'], [PRIOR], [OLDER]);
+    expect(floorEntryFaults(was, announced, '0.11.0')).toEqual([
+      "the entry is under [Unreleased] while the section [0.11.0] of the manifest's version is written: the release 0.11.0 carries the floor",
+      'the entry says to stay on 0.11.0, and the release before 0.11.0, which carries the floor, is 0.10.13',
+    ]);
+  });
+
+  it('fails each half on its own', () => {
+    const misplaced = log(['[Unreleased]', '### Changed', entry('0.10.13')], [CUT], [PRIOR]);
+    expect(floorEntryFaults(misplaced, announced, '0.11.0')).toHaveLength(1);
+    expect(floorEntryFaults(misplaced, announced, '0.11.0')[0]).toMatch(/^the entry is under \[Unreleased\]/);
+    const misnamed = log(['[Unreleased]'], [CUT, '### Changed', entry('0.11.0')], [PRIOR]);
+    expect(floorEntryFaults(misnamed, announced, '0.11.0')).toEqual([
+      'the entry says to stay on 0.11.0, and the release before 0.11.0, which carries the floor, is 0.10.13',
+    ]);
+    const tooOld = log(['[Unreleased]'], [CUT, '### Changed', entry('0.10.12')], [PRIOR], [OLDER]);
+    expect(floorEntryFaults(tooOld, announced, '0.11.0')).toEqual([
+      'the entry says to stay on 0.10.12, and the release before 0.11.0, which carries the floor, is 0.10.13',
+    ]);
+  });
+
+  it('passes the entry in the section of the manifest version, and keeps passing after later releases', () => {
+    const cut = log(['[Unreleased]'], [CUT, '### Changed', entry('0.10.13')], [PRIOR], [OLDER]);
+    expect(floorEntryFaults(cut, announced, '0.11.0')).toEqual([]);
+    const later = log(['[Unreleased]', '### Fixed', '- a fix'], ['[0.11.1] - 2027-01-15'], [CUT, '### Changed', entry('0.10.13')], [PRIOR]);
+    expect(floorEntryFaults(later, announced, '0.11.1')).toEqual([]);
+    expect(floorEntryFaults(later, announced, '0.12.0')).toEqual([]);
+  });
+
+  it('passes an entry under [Unreleased] while the section of the manifest version is not written, and reads the release before from the manifest', () => {
+    const ahead = log(['[Unreleased]', '### Changed', entry('0.10.13')], [PRIOR], [OLDER]);
+    expect(floorEntryFaults(ahead, announced, '0.11.0')).toEqual([]);
+    expect(floorEntryFaults(ahead, announced, '0.10.13')).toEqual([
+      "the entry is under [Unreleased] while the section [0.10.13] of the manifest's version is written: the release 0.10.13 carries the floor",
+      'the entry says to stay on 0.10.13, and the release before 0.10.13, which carries the floor, is 0.10.12',
+    ]);
+  });
+
+  it('fails an entry that names no release, two releases, or sits in a release above the manifest version', () => {
+    const none = log(['[Unreleased]'], [CUT, '### Changed', `${announced}. Upgrade Node.js.`], [PRIOR]);
+    expect(floorEntryFaults(none, announced, '0.11.0')).toEqual(['the entry names 0 release(s) to stay on, and one is expected']);
+    const two = log(['[Unreleased]'], [CUT, '### Changed', `${entry('0.10.13')} Before that, upgrade, or stay on opena2a-cli 0.10.12, the last release whose \`engines.node\` admits them.`], [PRIOR]);
+    expect(floorEntryFaults(two, announced, '0.11.0')).toEqual(['the entry names 2 release(s) to stay on, and one is expected']);
+    const above = log(['[Unreleased]'], [CUT, '### Changed', entry('0.10.13')], [PRIOR]);
+    expect(floorEntryFaults(above, announced, '0.10.13')[0]).toBe("the entry is under [0.11.0], a release above the manifest's version 0.10.13");
+    expect(floorEntryFaults(log(['[Unreleased]'], [CUT]), announced, '0.11.0')).toEqual([`no entry starts with "${announced}"`]);
+    const first = log(['[Unreleased]'], [CUT, '### Changed', entry('0.10.13')]);
+    expect(floorEntryFaults(first, announced, '0.11.0')).toEqual(['the changelog has no dated release below 0.11.0']);
+  });
+
+  it('counts the entry as unreleased under [Unreleased] and in the section of the manifest version, and as released below it', () => {
+    const cut = log(['[Unreleased]'], [CUT, '### Changed', entry('0.10.13')], [PRIOR]);
+    expect(floorEntry(cut, announced, '0.11.0').open).toBe(true);
+    expect(floorEntry(cut, announced, '0.11.1').open).toBe(false);
+    const ahead = log(['[Unreleased]', '### Changed', entry('0.10.13')], [CUT], [PRIOR]);
+    expect(floorEntry(ahead, announced, '0.11.0').open).toBe(true);
+    expect(floorEntry(log(['[Unreleased]'], [CUT]), announced, '0.11.0').open).toBe(false);
+  });
+
+  it('reads a heading with a date as a release and any other as none', () => {
+    const sections = changelogSections(log(['[Unreleased]', '- a'], [CUT, '- b', '- c'], ['[0.9.0]', '### Added', '- d', '- e']));
+    expect(sections.map(s => [s.name, s.release, s.lines.filter(l => l !== '').length])).toEqual([
+      ['Unreleased', null, 1],
+      ['0.11.0', [0, 11, 0], 2],
+      ['0.9.0', null, 3],
+    ]);
   });
 });
 
