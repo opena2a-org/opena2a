@@ -190,10 +190,10 @@ Every name `@opena2a/cli-ui` exports, grouped by topic, with what a function tak
 
 ### Sharing consent text
 
-- `contributionConsentLines(options?: ContributionConsentOptions): string[]` — The text that asks whether scan results may be shared with the OpenA2A Registry, as lines of at most 76 characters; it is built here, and opena2a-cli prints it from its next change. Takes one optional `ContributionConsentOptions` and returns an array of strings; throws when a key it is given has no phrase.
+- `contributionConsentLines(options?: ContributionConsentOptions): string[]` — The text that asks whether scan results may be shared with the OpenA2A Registry, as lines of at most 76 characters; opena2a-cli prints it. Takes one optional `ContributionConsentOptions` and returns an array of strings; throws when a key it is given has no phrase.
 - `contributionConsentText(options?: ContributionConsentOptions): string` — The same text as one string. Takes one optional `ContributionConsentOptions` and returns a string.
 - `describeContributionChoice(choice: boolean | undefined): string` — The saved sharing choice in words. Takes `true`, `false` or `undefined` for no saved choice, and returns a string.
-- `contributionChoiceLine(input: ContributionChoiceLineInput): string` — The help footer line for the saved sharing choice; it is built here, and opena2a-cli prints it from its next change. Takes one `ContributionChoiceLineInput` and returns a string.
+- `contributionChoiceLine(input: ContributionChoiceLineInput): string` — The help footer line for the saved sharing choice; opena2a-cli prints it. Takes one `ContributionChoiceLineInput` and returns a string.
 - `CONTRIBUTION_KEY_PHRASES: readonly KeyPhrase[]` — One phrase for every key of the contribution format, an array of `KeyPhrase` pairs.
 - `PUBLISHED_SCAN_KEY_PHRASES: readonly KeyPhrase[]` — One phrase for every key of a published scan, an array of `KeyPhrase` pairs.
 - `PUBLISHING_COMMANDS: readonly string[]` — The opena2a-cli commands that publish a scan, as the text names them, an array of strings.

@@ -21,8 +21,8 @@
   (`CONTRIBUTION_TOOLS`), what comes back and how to turn sharing on and
   off. They throw when a key they are given
   has no phrase. `contributionChoiceLine` and `describeContributionChoice`
-  give the help footer line for the saved choice. Both texts are built
-  here, and opena2a-cli prints them from its next change.
+  give the help footer line for the saved choice. opena2a-cli prints
+  both texts.
 - `escapePathForDisplay`, `escapeForDisplay`, `hasDisplayHazard`,
   `escapeJsonDisplayHazards`, `quotePathForDisplay` and
   `excerptLinesForDisplay` render a name taken from a scanned tree on one

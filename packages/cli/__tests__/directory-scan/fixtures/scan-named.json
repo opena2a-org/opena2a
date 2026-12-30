@@ -1,0 +1,206 @@
+{
+  "hackmyagentVersion": "0.33.0",
+  "timestamp": "2026-12-27T15:03:33.522Z",
+  "platform": "generic",
+  "projectType": "library",
+  "findings": [
+    {
+      "checkId": "GIT-001",
+      "name": "Missing .gitignore",
+      "description": "No .gitignore file to prevent accidental commits",
+      "category": "git",
+      "severity": "low",
+      "passed": false,
+      "message": "Create .gitignore to protect sensitive files",
+      "file": ".gitignore",
+      "fixable": true,
+      "fixed": false,
+      "fix": "opena2a secure --fix",
+      "guidance": "Without .gitignore, sensitive files (.env, secrets.json, *.pem, *.key) can be accidentally committed to version control and exposed.",
+      "attackClass": "RETROACTIVE-PRIV",
+      "redactionStatus": "clean",
+      "redactedShapes": []
+    },
+    {
+      "checkId": "DEP-001",
+      "name": "Dependency Lock File",
+      "description": "No dependency lock file found",
+      "category": "dependencies",
+      "severity": "medium",
+      "passed": false,
+      "message": "No lock file found - dependency versions may vary between installs",
+      "fixable": false,
+      "guidance": "Without a lock file, npm install can resolve to different package versions on different machines, including versions with known vulnerabilities or supply-chain backdoors.",
+      "file": "package-lock.json",
+      "attackClass": "ORG-SKILL-SPREAD",
+      "redactionStatus": "clean",
+      "redactedShapes": []
+    }
+  ],
+  "allFindings": [
+    {
+      "checkId": "PERM-001",
+      "name": "Sensitive File Permissions",
+      "description": "Sensitive files have overly permissive permissions",
+      "category": "permissions",
+      "severity": "high",
+      "passed": true,
+      "message": "All sensitive files have appropriate permissions",
+      "fixable": true,
+      "fixed": false,
+      "guidance": "Overly broad file permissions let any user on the system read sensitive config files that may contain credentials or API keys.",
+      "attackClass": "NEMO-SANDBOX-ESCAPE",
+      "redactionStatus": "clean",
+      "redactedShapes": []
+    },
+    {
+      "checkId": "GIT-001",
+      "name": "Missing .gitignore",
+      "description": "No .gitignore file to prevent accidental commits",
+      "category": "git",
+      "severity": "low",
+      "passed": false,
+      "message": "Create .gitignore to protect sensitive files",
+      "file": ".gitignore",
+      "fixable": true,
+      "fixed": false,
+      "fix": "opena2a secure --fix",
+      "guidance": "Without .gitignore, sensitive files (.env, secrets.json, *.pem, *.key) can be accidentally committed to version control and exposed.",
+      "attackClass": "RETROACTIVE-PRIV",
+      "redactionStatus": "clean",
+      "redactedShapes": []
+    }
+  ],
+  "score": 93,
+  "rawScore": 93,
+  "scoreClamped": false,
+  "maxScore": 100,
+  "coverage": {
+    "filesExamined": 2,
+    "executions": [
+      {
+        "method": "checkCredentialExposure",
+        "prefixes": [
+          "CRED"
+        ],
+        "completed": true,
+        "filesRead": 0,
+        "pathsInspected": 1
+      },
+      {
+        "method": "checkClaudeMd",
+        "prefixes": [
+          "CLAUDE"
+        ],
+        "completed": true,
+        "filesRead": 0,
+        "pathsInspected": 0
+      }
+    ],
+    "truncations": [],
+    "filesReadByCategory": {
+      "credentials": 2,
+      "config": 2,
+      "audit": 2,
+      "supply-chain": 2,
+      "auth": 2,
+      "sandbox": 2,
+      "network": 2,
+      "injection": 2,
+      "session": 2,
+      "encryption": 2,
+      "CVE": 1,
+      "unicode-stego": 2,
+      "identity": 1,
+      "sandbox-escape": 1,
+      "LLM risk": 1,
+      "memory": 1
+    },
+    "decode": {
+      "maxDepth": 3,
+      "artifactsRead": 2,
+      "artifactsWithPayloads": 0,
+      "payloads": 0,
+      "deepestDepth": 0,
+      "haltedAtBound": false
+    },
+    "suppressedFailures": [
+      {
+        "checkId": "SANDBOX-001",
+        "name": "Container Isolation",
+        "category": "sandboxing",
+        "severity": "medium"
+      }
+    ],
+    "unevidencedFailures": 36,
+    "unreadableInputs": {
+      "count": 0,
+      "codes": {},
+      "directories": 0
+    },
+    "measured": true,
+    "examined": 2,
+    "total": 2,
+    "unit": "file",
+    "categories": [
+      {
+        "category": "A2A",
+        "state": "not-examined",
+        "methods": [],
+        "filesRead": 0,
+        "reason": "these checks read no file of this kind in the target"
+      },
+      {
+        "category": "audit",
+        "state": "examined",
+        "methods": [
+          "checkLoggingSecurity",
+          "checkRateLimiting"
+        ],
+        "filesRead": 2
+      }
+    ],
+    "unreachableCheckPrefixes": [
+      "CODEINJ",
+      "TMPPATH"
+    ],
+    "semanticCompileSetTruncated": false,
+    "semanticFamilyCoverage": {
+      "totalFamilies": 7,
+      "artifactsCompiled": 2,
+      "fullyExamined": 0,
+      "partial": [
+        {
+          "artifactType": "unknown",
+          "route": "not_routed",
+          "familiesExamined": [],
+          "artifacts": 1,
+          "examplePaths": [
+            "package.json"
+          ]
+        },
+        {
+          "artifactType": "source_code",
+          "route": "source_code",
+          "familiesExamined": [
+            "credentials",
+            "code"
+          ],
+          "artifacts": 1,
+          "examplePaths": [
+            "index.js"
+          ]
+        }
+      ]
+    }
+  },
+  "verdict": "warn",
+  "exitCode": 0,
+  "measured": true,
+  "counts": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 1
+  }
+}

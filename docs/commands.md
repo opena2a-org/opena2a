@@ -139,7 +139,7 @@ Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 
 ## Sharing scan results
 
-Sharing scan results with the OpenA2A Registry is off until you turn it on. The text below says what sharing sends and what it does not. It is built in `@opena2a/cli-ui` from the list of keys that are sent, and `opena2a` prints it from its next change. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
+Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
 
 ```text
 Share scan results with the OpenA2A Registry? Sharing is off until you turn
