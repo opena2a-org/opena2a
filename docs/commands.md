@@ -82,6 +82,12 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | `opena2a trust <pkg>` | Read-only Registry lookup for an npm or PyPI package. |
 | `opena2a benchmark` | Map a project directory to OASB-1 controls. Evaluates only a subset (3 of 39 at L1); the rest are reported as not evaluated. |
 | `opena2a benchmark run` | Run the OASB attack-scenario suite from `@opena2a/oasb` against ARP and print how many scenarios passed, in total and per group. Not bundled: needs `@opena2a/oasb`, `vitest` and `arp-guard` installed where `opena2a-cli` is, or `--suite <path>` for a checkout of the suite. |
+| `opena2a comply ./support-ticket.txt` | Classify content for PII, credentials, and regulated data before it reaches an LLM. |
+| `opena2a registry <pkg>` | Query the OpenA2A Trust Registry for package security data. |
+| `opena2a publish` | Verify a package's trust score before publishing. |
+| `opena2a verify` | Hash installed OpenA2A tools and look the hashes up in the registry. |
+| `opena2a crypto scan` | Cryptographic inventory and PQC readiness (CryptoServe). |
+| `opena2a nanomind status` | Install or check the NanoMind-Guard daemon that `check --nanomind` uses (HackMyAgent). |
 
 ### Protect
 
@@ -92,6 +98,8 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | `opena2a harden-skill <path>` | Frontmatter validation, permission scoping, integrity pinning on a skill file (`SKILL.md` or `*.skill.md`). |
 | `opena2a guard sign` | Sign and watch config files (`mcp.json`, `claude_desktop_config.json`, etc.). Alerts on unauthorized changes. |
 | `opena2a shield init` | One-shot 11-step setup: review, protect, identity, guard, secrets, runtime, policy, hooks. |
+| `opena2a fix-all --dry-run` | Run every fix plugin: credentials, AI visibility, signing, skill safety (HackMyAgent). `--dry-run` previews the fixes. |
+| `opena2a rollback` | Undo the changes the last `opena2a secure --fix` made, from its backup (HackMyAgent). |
 
 #### Optional AAP gate on `protect`
 
@@ -128,12 +136,22 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 | `opena2a identity sign --data X` | Sign arbitrary bytes with the agent's Ed25519 key. |
 | `opena2a runtime tail [-c N]` | Tail the HMA ARP runtime event stream for the current project. |
 | `opena2a secrets ...` | Credential management via Secretless. `secret set`, `secret list`, `run`, `vault revoke`. |
+| `opena2a broker status` | Identity-aware credential broker daemon: `start`, `stop`, `status`. |
 | `opena2a mcp ...` | MCP server lifecycle: `audit`, `sign`, `verify`. `mcp audit` and `mcp verify` ask the Registry about each configured MCP server that is started from an npm package: one `GET /api/v1/trust/query` per server with the package name and the type `mcp_server`, waiting at most 5 seconds. The label the server has in your config file is not sent. `--ci` sends no lookup. |
 | `opena2a status` | What's running, what's protected, what's missing. |
 | `opena2a login` | OAuth 2.0 device flow against AIM Cloud or your self-hosted server. |
 | `opena2a whoami` | Current auth status. |
+| `opena2a logout` | Remove stored authentication credentials. |
+| `opena2a setup` | One-command agent setup: authenticate, create identity, discover MCPs, show trust score. |
+| `opena2a watch` | Live tail of agent activity events. |
+| `opena2a claim my-agent` | Claim ownership of a discovered agent in the trust registry. |
 | `opena2a skill create <name>` | Scaffold a new skill with a heartbeat and an opena2a-guard hash pin (not a signature: `scan` reports it unsigned). |
 | `opena2a train` | Boot DVAA, the deliberately vulnerable AI agent, for security training. |
+| `opena2a demo aim` | Run interactive demos (scenarios: `aim`, `dvaa`). |
+| `opena2a baselines --package langchain` | Collect behavioral observations for crowdsourced agent profiles (opt-in). |
+| `opena2a config show` | Manage OpenA2A configuration. |
+| `opena2a self-register --dry-run` | Register OpenA2A tools in the public registry with security scan results. `--dry-run` shows what would happen without making changes. |
+| `opena2a admin sensors list-pending` | Registry operator tooling: `sensors list-pending`, `sensors approve`, `sensors reject`. |
 
 Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 
