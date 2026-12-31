@@ -1474,9 +1474,10 @@ Valid actions:
   if (shouldTryNaturalLanguageFallback(rawArgs)) {
     const fullPhrase = rawArgs.join(' ');
     const nlMatch = matchIntent(fullPhrase);
-    // The classifier gate lives inside handleNaturalLanguage and runs FIRST,
-    // so any phrase that reaches it (here, or the unconditional quoted/`~`
-    // path above) is classified before it can become a command. A phrase that
+    // The classifier gate lives inside handleNaturalLanguage and is off unless
+    // OPENA2A_NANOMIND_BLOCK=1 is set. When on it runs FIRST, so any phrase
+    // that reaches it (here, or the unconditional quoted/`~` path above) is
+    // classified before it can become a command. A phrase that
     // misses matchIntent is NOT a trust-boundary hole: it falls through to
     // Commander, which has no catch-all/default command, so an unknown first
     // word errors out ("unknown command") and never dispatches. Only an

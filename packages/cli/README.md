@@ -43,6 +43,8 @@ opena2a find hardcoded credentials  # Natural language command matching
 opena2a                             # Interactive guided wizard (no args)
 ```
 
+The NanoMind classifier check on natural-language commands is off unless `OPENA2A_NANOMIND_BLOCK=1` is set; it has no measured false-positive figure yet.
+
 ## Commands
 
 | Command | What it does |

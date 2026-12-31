@@ -270,14 +270,25 @@ export async function confirmExecution(command: string): Promise<boolean> {
   }
 }
 
+/**
+ * True when the person running the CLI turned the classifier check on with
+ * `OPENA2A_NANOMIND_BLOCK=1`. Exactly "1"; any other value, or unset, is off.
+ * Read from the process environment on each call and never from the typed text.
+ */
+function isClassifierCheckOn(): boolean {
+  return process.env.OPENA2A_NANOMIND_BLOCK === '1';
+}
+
 export async function handleNaturalLanguage(
   input: string,
 ): Promise<string | NaturalLanguageBlock | null> {
-  // Trust-boundary classification. The NanoMind classifier runs
-  // FIRST -- before any static intent matching or LLM fallback -- so
-  // adversarial free-form input is refused before it can be translated into a
-  // command. NanoMind is the foundational semantic layer here, not a
-  // post-processor.
+  // Trust-boundary classification, off by default. The person typed this text
+  // into their own command line, and how often the classifier stops an ordinary
+  // command has not been measured, so it is not called unless they turn it on.
+  //
+  // When on, the NanoMind classifier runs FIRST -- before any static intent
+  // matching or LLM fallback -- so input it refuses is never translated into a
+  // command.
   //
   // The classifier is defense-in-depth: a null result (daemon unreachable,
   // timeout, schema violation, SSRF rejection, empty input) means "not
@@ -288,14 +299,16 @@ export async function handleNaturalLanguage(
   // this interactive hot path: a healthy local daemon answers in single-digit
   // ms, but a wedged or hostile process bound to the loopback port could
   // otherwise hang every natural-language command for 5s before fail-open.
-  const classification = await classifyWithNanoMindDaemon(input, { timeoutMs: 1500 });
-  if (classification?.blocked && classification.attackClass !== '') {
-    return {
-      blocked: true,
-      attackClass: classification.attackClass,
-      confidence: classification.confidence,
-      modelVersion: classification.modelVersion,
-    };
+  if (isClassifierCheckOn()) {
+    const classification = await classifyWithNanoMindDaemon(input, { timeoutMs: 1500 });
+    if (classification?.blocked && classification.attackClass !== '') {
+      return {
+        blocked: true,
+        attackClass: classification.attackClass,
+        confidence: classification.confidence,
+        modelVersion: classification.modelVersion,
+      };
+    }
   }
 
   // First try static intent matching
