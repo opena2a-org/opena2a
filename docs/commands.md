@@ -65,6 +65,22 @@ opena2a benchmark
 
 Maps a project directory, the current one by default, to the OASB-1 controls of a level (`--level L1`, the default, or `L2`, `L3`) and evaluates only the controls its checks cover: today the three credential controls, so 3 of the 39 at L1. Every other control is reported as not evaluated and never counted as passing, so the rating is `Partial` at best until coverage is complete. It runs no attack scenarios.
 
+## Type a request in plain words
+
+Type what you want done in quotes, for example `opena2a "find leaked credentials"`. The CLI matches the words to one of its commands and prints that command. On a terminal it asks before it runs the command; without one, or when `CI` is set, it runs nothing.
+
+The NanoMind classifier can check a typed request for attacks such as prompt injection. This check is off unless you turn it on: by default no classifier reads the request, and none stops it. To turn it on, set the environment variable `OPENA2A_NANOMIND_BLOCK=1`. Any value other than `1` leaves it off.
+
+With the check on, the CLI sends the request to the NanoMind daemon on your own machine (`http://127.0.0.1:47200`) before it offers a command. When the daemon names an attack class with a confidence above 80%, the CLI stops the request: it offers and runs no command, exits 1 and prints these lines, with the class, the confidence and the model version the daemon gave:
+
+- `Input refused at the trust boundary`
+- `NanoMind flagged this input as prompt injection (prompt_injection) with 93.0% confidence.`
+- `Refusing to translate it into a command.`
+- a line that says to rephrase the request, or to run the intended command explicitly
+- `Model: <version>`
+
+When the daemon is not running, does not answer within 1.5 seconds or gives an answer the CLI cannot read, the request goes on as if the check were off, and no message says so.
+
 ## Command reference
 
 Three job categories: assess, protect, operate. Run any with `--help` for full flags.
