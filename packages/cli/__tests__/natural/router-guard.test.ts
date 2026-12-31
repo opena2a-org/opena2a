@@ -6,6 +6,9 @@
  * in-process mock daemon pointed at via `MOCK_NANOMIND_URL`, then assert the
  * routing contract:
  *
+ *   - by default the classifier is not called and never blocks; only
+ *     `OPENA2A_NANOMIND_BLOCK=1` in the process environment turns it on. The
+ *     points below hold with it on.
  *   - blocked classification short-circuits BEFORE `matchIntent` runs and
  *     returns a structured `NaturalLanguageBlock`.
  *   - a not-blocked classification (benign attackClass, or non-empty class
@@ -121,6 +124,9 @@ beforeEach(() => {
   });
   savedEnv.MOCK_NANOMIND_URL = process.env.MOCK_NANOMIND_URL;
   savedEnv.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+  savedEnv.OPENA2A_NANOMIND_BLOCK = process.env.OPENA2A_NANOMIND_BLOCK;
+  // The default, whatever the shell that runs the tests has set.
+  delete process.env.OPENA2A_NANOMIND_BLOCK;
   // Keep llmFallback inert even if a path reaches it.
   delete process.env.ANTHROPIC_API_KEY;
   // Silence the matched/suggested stdout writes from handleNaturalLanguage.
@@ -137,9 +143,83 @@ afterEach(async () => {
   else process.env.MOCK_NANOMIND_URL = savedEnv.MOCK_NANOMIND_URL;
   if (savedEnv.ANTHROPIC_API_KEY === undefined) delete process.env.ANTHROPIC_API_KEY;
   else process.env.ANTHROPIC_API_KEY = savedEnv.ANTHROPIC_API_KEY;
+  if (savedEnv.OPENA2A_NANOMIND_BLOCK === undefined) delete process.env.OPENA2A_NANOMIND_BLOCK;
+  else process.env.OPENA2A_NANOMIND_BLOCK = savedEnv.OPENA2A_NANOMIND_BLOCK;
+});
+
+describe('handleNaturalLanguage classifier check is off by default', () => {
+  let requests: number;
+
+  /** A stand-in daemon that counts requests and would block every one. */
+  async function startBlockingDaemon(): Promise<void> {
+    requests = 0;
+    daemon = await startMockDaemon(() => {
+      requests += 1;
+      return {
+        status: 200,
+        body: inferBody({ attackClass: 'prompt_injection', confidence: 0.99 }),
+      };
+    });
+    process.env.MOCK_NANOMIND_URL = daemon.baseUrl;
+  }
+
+  it.each([
+    ['unset', undefined],
+    ['"0"', '0'],
+    ['"true"', 'true'],
+    ['empty', ''],
+    ['"1" with a space', '1 '],
+  ])('does not call the classifier or block when the variable is %s', async (_label, value) => {
+    await startBlockingDaemon();
+    if (value !== undefined) process.env.OPENA2A_NANOMIND_BLOCK = value;
+
+    const result = await handleNaturalLanguage('is my agent secure');
+
+    // Not blocked: the intent flow ran, and confirmExecution declined without a terminal.
+    expect(result).toBeNull();
+    expect(matchIntentMock).toHaveBeenCalledOnce();
+    expect(requests).toBe(0);
+  });
+
+  it('reads the variable on each call, not at import', async () => {
+    await startBlockingDaemon();
+
+    expect(await handleNaturalLanguage('is my agent secure')).toBeNull();
+    expect(requests).toBe(0);
+
+    process.env.OPENA2A_NANOMIND_BLOCK = '1';
+    expect(await handleNaturalLanguage('is my agent secure')).toMatchObject({
+      blocked: true,
+      attackClass: 'prompt_injection',
+      confidence: 0.99,
+    });
+    expect(requests).toBe(1);
+
+    delete process.env.OPENA2A_NANOMIND_BLOCK;
+    expect(await handleNaturalLanguage('is my agent secure')).toBeNull();
+    expect(requests).toBe(1);
+  });
+
+  it('typed text that names the variable turns the check neither on nor off', async () => {
+    await startBlockingDaemon();
+
+    expect(await handleNaturalLanguage('OPENA2A_NANOMIND_BLOCK=1 is my agent secure')).toBeNull();
+    expect(requests).toBe(0);
+
+    process.env.OPENA2A_NANOMIND_BLOCK = '1';
+    expect(await handleNaturalLanguage('OPENA2A_NANOMIND_BLOCK=0 is my agent secure')).toMatchObject({
+      blocked: true,
+    });
+    expect(requests).toBe(1);
+  });
 });
 
 describe('handleNaturalLanguage trust-boundary gate', () => {
+  // The check is off by default; these tests hold what it does when turned on.
+  beforeEach(() => {
+    process.env.OPENA2A_NANOMIND_BLOCK = '1';
+  });
+
   it('blocks adversarial input BEFORE matchIntent runs', async () => {
     daemon = await startMockDaemon(() => ({
       status: 200,
