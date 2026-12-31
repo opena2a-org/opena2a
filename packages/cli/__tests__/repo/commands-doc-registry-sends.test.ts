@@ -9,6 +9,12 @@
  *   is read from that record and nothing leaves the machine. The entries of
  *   the table must be the entries of CASES, and each case must send what it
  *   lists: an entry that sends nothing fails, and so does one left out.
+ * - A command the CLI registers under a second name (`secure` for `scan`) has
+ *   an entry under that name beside each entry under the first, and is run
+ *   under it. The second names are read from the adapter registry and held to
+ *   the help of the built CLI. The forms the section covers in a sentence
+ *   (`scan secure`, and `check` of a directory with a flag of `scan`) are run
+ *   once for each row of `scan`, and must send what that row's run sent.
  * - A sender CASES does not know is found in two places. Every file under src/
  *   that posts a request, hands a report to the submission function or starts
  *   a bundled scanner must be in SOURCES. Every option of a bundled tool whose
@@ -106,7 +112,8 @@ interface Case extends Setup {
 const PKG = 'scratch-server';
 const on = { sharing: 'on' } as const;
 
-const CASES: Case[] = [
+/** One case for each entry of the table under the first name of its command. */
+const FIRST_NAMES: Case[] = [
   { entry: 'scan [directory]', args: ['scan', '.'], ...on, sends: [BATCH, NANOMIND] },
   { entry: 'check [directory]', args: ['check', '.'], ...on, sends: [BATCH, NANOMIND] },
   { entry: 'review', args: ['review', '.', '--no-open'], ...on, sends: [BATCH, NANOMIND] },
@@ -126,6 +133,18 @@ const CASES: Case[] = [
   { entry: 'registry <pkg> --contribute', args: ['registry', PKG, '--scan-if-missing', '--contribute'], sends: [BATCH, PUBLISH] },
   { entry: 'self-register', args: ['self-register', '--yes', '--only', 'hackmyagent'], sends: [COMMUNITY] },
 ];
+
+/** The other names the CLI registers for a command: `secure` for `scan`. */
+const secondNames = (command: string): string[] => ADAPTER_REGISTRY[command]?.aliases ?? [];
+
+/** The command a row of the page describes `name` under. */
+const firstName = (name: string): string => Object.keys(ADAPTER_REGISTRY).find((command) => secondNames(command).includes(name)) ?? name;
+
+/** Each case, and the same case under each second name of its command: the table has an entry for both. */
+const CASES: Case[] = FIRST_NAMES.flatMap((c) => [
+  c,
+  ...secondNames(c.args[0]).map((name) => ({ ...c, entry: c.entry.replace(c.args[0], name), args: [name, ...c.args.slice(1)] })),
+]);
 
 const ASKED_CHECK = 'check of a package, no choice saved, OPENA2A_HOME set';
 
@@ -152,6 +171,23 @@ const OTHERS: Record<string, Setup & { args: string[]; sends: string[]; prints?:
   'check of a directory, --publish': { args: ['check', '.', '--publish'], sends: [FINDING, NARRATIVE, PUBLISH] },
   'scan, off, with the older file on': { args: ['scan', '.', '--static-only'], legacy: true, sends: [BATCH] },
 };
+
+/** The sentences under the table for the forms that have no entry of their own. */
+const SECOND_NAME_SENTENCE = (name: string, command: string): string =>
+  `\`opena2a ${name}\` is a second name of \`opena2a ${command}\`: the two run the same scan and take the same flags, and so does \`opena2a ${command}\` with the word \`${name}\` before the directory.`;
+const CHECK_SENTENCE = '`opena2a check` with a directory takes the flags of `opena2a scan [directory]` in this table too.';
+
+/**
+ * The forms those sentences cover, for each row of a directory scan: the name
+ * of the run, its arguments, and the entry whose run it must send the same as.
+ */
+const SAME_AS: Array<{ name: string; args: string[]; entry: string }> = FIRST_NAMES
+  .filter((c) => c.entry.startsWith('scan [directory]'))
+  .flatMap((c) => [
+    ...secondNames('scan').map((name) => ({ name: `scan ${name}${c.entry.slice('scan'.length)}`, args: ['scan', name, ...c.args.slice(1)], entry: c.entry })),
+    // `check [directory]` without a flag has its own entry.
+    ...(c.args.length > 2 ? [{ name: `check${c.entry.slice('scan'.length)}`, args: ['check', ...c.args.slice(1)], entry: c.entry }] : []),
+  ]);
 
 // ---------------------------------------------------------------------------
 // The runs
@@ -303,6 +339,7 @@ beforeAll(async () => {
   const waiting: Array<[string, string[], Setup]> = [
     ...CASES.map((c): [string, string[], Setup] => [c.entry, c.args, c]),
     ...Object.entries(OTHERS).map(([name, other]): [string, string[], Setup] => [name, other.args, other]),
+    ...SAME_AS.map(({ name, args, entry }): [string, string[], Setup] => [name, args, FIRST_NAMES.find((c) => c.entry === entry) as Case]),
   ];
   // A run is mostly waiting, so several go at once, within the eight processes
   // vitest.workers.ts allows a worker: a run holds two (the CLI and the
@@ -472,10 +509,77 @@ describe(`${FILE}: "${HEADING}"`, () => {
   it('the rows of the page that describe these commands link to it', () => {
     const [before, after] = PAGE.split(`\n${HEADING}\n`);
     const linking = `${before}${after.replace(SECTION, '')}`.split('\n').filter((line) => line.includes(`](${ANCHOR})`)).join('\n');
-    for (const command of new Set(CASES.map((c) => c.entry.split(' ')[0]))) {
+    // A second name is described in the row of the command it names.
+    for (const command of new Set(CASES.map((c) => firstName(c.entry.split(' ')[0])))) {
       expect(linking, `no line about \`opena2a ${command}\` links to ${ANCHOR}`).toMatch(new RegExp(`^\\| \`opena2a ${command}[ \`]`, 'm'));
     }
   });
+});
+
+describe('the second names of the commands that send', () => {
+  /** The names the root help lists beside a command, as `scan|secure`. */
+  const listed = (): Record<string, string[]> => Object.fromEntries(
+    [...help([]).text.matchAll(/^ {2}([a-z][\w-]*)((?:\|[a-z][\w-]*)+)/gm)].map((m) => [m[1], m[2].slice(1).split('|')]),
+  );
+
+  it('the second names this suite reads from the adapter registry are the ones the built CLI has', () => {
+    const registered = Object.fromEntries(Object.keys(ADAPTER_REGISTRY).filter((command) => secondNames(command).length > 0).map((command) => [command, secondNames(command)]));
+    expect(registered).toEqual({ scan: ['secure'] });
+    expect(listed()).toEqual(registered);
+    // No command gets a second name anywhere else in the source.
+    const src = path.join(CLI_ROOT, 'src');
+    const calls = (fs.readdirSync(src, { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.ts'))
+      .flatMap((file) => [...fs.readFileSync(path.join(src, file), 'utf-8').matchAll(/\.alias(?:es)?\(.*/g)].map((m) => `${file.split(path.sep).join('/')}: ${m[0]}`));
+    expect(calls).toEqual(['index.ts: .aliases(config.aliases);']);
+  }, TEST_TIMEOUT);
+
+  it('the table has an entry under the second name for each entry under the first, and one taken out is reported', () => {
+    const under = CASES.filter((c) => c.args[0] === 'secure').map((c) => c.entry);
+    expect(under).toEqual(FIRST_NAMES.filter((c) => c.args[0] === 'scan').map((c) => c.entry.replace('scan', 'secure')));
+    expect(under.length).toBeGreaterThan(5);
+    for (const entry of under) {
+      expect(entriesOf(SECTION)).toContain(entry);
+      expect(entryProblems(SECTION.replace(`\`opena2a ${entry}\``, 'it'))).toEqual([`leaves out \`opena2a ${entry}\``]);
+    }
+    // With every mention of the second name gone, each of its entries is reported.
+    expect(entryProblems(SECTION.replaceAll('`opena2a secure', '`the second name'))).toEqual(under.map((entry) => `leaves out \`opena2a ${entry}\``));
+  });
+
+  it('the forms without an entry of their own are covered by a sentence, and send what the row of `scan` sends', () => {
+    for (const command of Object.keys(ADAPTER_REGISTRY)) {
+      for (const name of secondNames(command)) expect(SECTION).toContain(SECOND_NAME_SENTENCE(name, command));
+    }
+    expect(SECTION).toContain(CHECK_SENTENCE);
+    expect(SAME_AS.map((run) => run.name)).toEqual(expect.arrayContaining(['scan secure [directory]', 'scan secure [directory] --publish', 'check [directory] --contribute']));
+    for (const { name, entry } of SAME_AS) {
+      const { routes, output } = runOf(name);
+      expect(routes.length, `${name}\n${output}`).toBeGreaterThan(0);
+      expect(routes, `${name}\n${output}`).toEqual(runOf(entry).routes);
+    }
+  });
+});
+
+describe('turning sharing on', () => {
+  it('the section names the flag and each word that turns sharing on, and each of them does', () => {
+    const source = fs.readFileSync(path.join(CLI_ROOT, 'src', 'commands', 'config.ts'), 'utf-8');
+    const words = [...(/const ON_WORDS = new Set\(\[([^\]]+)\]\)/.exec(source)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(words).toContain('on');
+    expect(words.length).toBeGreaterThan(3);
+    const paragraph = SECTION.split('\n').find((line) => line.startsWith('Sharing is on after')) ?? '';
+    for (const word of [...words, '--enable']) expect(paragraph, word).toContain(`\`${word}\``);
+
+    const { OPENA2A_HOME: _shared, ...env } = sandbox().env;
+    const ways = [...words.map((word) => ['contribute', word]), ['contribute', '--enable'], ['set', 'contribute', 'on'], ['set', 'contribute', '--enable']];
+    for (const [index, way] of [...ways, ['contribute', 'off']].entries()) {
+      const home = path.join(sandbox().cwd, `sharing-${index}`);
+      fs.mkdirSync(home);
+      const run = spawnSync(process.execPath, [CLI_PATH, 'config', ...way], { cwd: home, env: { ...env, HOME: home }, encoding: 'utf-8' });
+      expect(run.status, `${way.join(' ')}\n${run.stderr}`).toBe(0);
+      const saved = JSON.parse(fs.readFileSync(path.join(home, '.opena2a', 'config.json'), 'utf-8')) as { contribute: { enabled: boolean } };
+      expect(saved.contribute.enabled, way.join(' ')).toBe(way[1] !== 'off');
+    }
+  }, TEST_TIMEOUT);
 });
 
 describe('the built CLI sends what the table says', () => {
