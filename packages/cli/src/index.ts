@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+// First, before any other module loads: refuses a Node.js under the floor.
+import './node-floor.js';
 import { spawn } from 'node:child_process';
 import { Command, Help } from 'commander';
 import type { TelemetryAction } from '@opena2a/cli-ui' with { 'resolution-mode': 'import' };

@@ -513,4 +513,11 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'scratch folder with its stand-ins and preload; plus spawnSync(node -e <one refused ' +
       'connection>), one at a time',
   },
+  'node-floor.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node --require <preload> dist/index.js --version) from a scratch cwd and HOME, ' +
+      'the preload making process.versions.node report the version under test, one at a time',
+  },
 };
