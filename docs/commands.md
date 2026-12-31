@@ -31,7 +31,7 @@ The init entry of the command index (`packages/cli/src/semantic/command-index.js
 opena2a check <target>
 ```
 
-Check a specific MCP server, skill, npm package, or GitHub repo. Standalone: `hackmyagent check <target>`, after `npm install -g hackmyagent`.
+Check a specific MCP server, skill, npm package, or GitHub repo. Standalone: `hackmyagent check <target>`, after `npm install -g hackmyagent`. [What it sends to the Registry](#which-commands-send-scan-results).
 
 ## Run a command with injected credentials
 
@@ -90,17 +90,17 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | Command | What it does |
 |---|---|
 | `opena2a init` | Read-only security assessment with a trust score for your project. Start here. |
-| `opena2a review` | Full security dashboard. 6-phase assessment, HTML report. First run downloads the NanoMind model files; `--no-open` skips the browser. |
-| `opena2a detect` | Shadow AI discovery. Finds undeclared agents, MCP servers, AI configs. Returns a governance score. |
-| `opena2a scan [directory]` | Static, semantic, and adversarial-payload checks via HackMyAgent (current counts: `hackmyagent --help`). Scans a local directory, the current one by default, or a path to a standalone SOUL.md. For an npm package, GitHub repo, MCP server or skill, use `opena2a check <target>`. |
-| `opena2a check <target>` | Pre-install trust check. Queries the OpenA2A Registry and runs HMA locally. |
+| `opena2a review` | Full security dashboard. 6-phase assessment, HTML report. First run downloads the NanoMind model files; `--no-open` skips the browser. [What it sends to the Registry](#which-commands-send-scan-results). |
+| `opena2a detect` | Shadow AI discovery. Finds undeclared agents, MCP servers, AI configs. Returns a governance score. [What it sends to the Registry](#which-commands-send-scan-results). |
+| `opena2a scan [directory]` | Static, semantic, and adversarial-payload checks via HackMyAgent (current counts: `hackmyagent --help`). Scans a local directory, the current one by default, or a path to a standalone SOUL.md. For an npm package, GitHub repo, MCP server or skill, use `opena2a check <target>`. [What it sends to the Registry](#which-commands-send-scan-results). |
+| `opena2a check <target>` | Pre-install trust check. Queries the OpenA2A Registry and runs HMA locally. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a scan-soul <path>` | Governance controls across every ABGS domain, profile-aware. |
 | `opena2a trust <pkg>` | Read-only Registry lookup for an npm or PyPI package. |
 | `opena2a benchmark` | Map a project directory to OASB-1 controls. Evaluates only a subset (3 of 39 at L1); the rest are reported as not evaluated. |
 | `opena2a benchmark run` | Run the OASB attack-scenario suite from `@opena2a/oasb` against ARP and print how many scenarios passed, in total and per group. Not bundled: needs `@opena2a/oasb`, `vitest` and `arp-guard` installed where `opena2a-cli` is, or `--suite <path>` for a checkout of the suite. |
 | `opena2a comply ./support-ticket.txt` | Classify content for PII, credentials, and regulated data before it reaches an LLM. |
-| `opena2a registry <pkg>` | Query the OpenA2A Trust Registry for package security data. |
-| `opena2a publish` | Verify a package's trust score before publishing. |
+| `opena2a registry <pkg>` | Query the OpenA2A Trust Registry for package security data. [What it sends to the Registry](#which-commands-send-scan-results). |
+| `opena2a publish` | Verify a package's trust score before publishing. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a verify` | Hash installed OpenA2A tools and look the hashes up in the registry. |
 | `opena2a crypto scan` | Cryptographic inventory and PQC readiness (CryptoServe). |
 | `opena2a nanomind status` | Install or check the NanoMind-Guard daemon that `check --nanomind` uses (HackMyAgent). |
@@ -172,16 +172,16 @@ This integration newly defends **T-3002** (cross-tenant grant leakage), **T-3003
 | `opena2a skill create <name>` | Scaffold a new skill with a heartbeat and an opena2a-guard hash pin (not a signature: `scan` reports it unsigned). |
 | `opena2a train` | Boot DVAA, the deliberately vulnerable AI agent, for security training. |
 | `opena2a demo aim` | Run interactive demos (scenarios: `aim`, `dvaa`). |
-| `opena2a baselines --package langchain` | Collect behavioral observations for crowdsourced agent profiles (opt-in). |
-| `opena2a config show` | Manage OpenA2A configuration. |
-| `opena2a self-register --dry-run` | Register OpenA2A tools in the public registry with security scan results. `--dry-run` shows what would happen without making changes. |
+| `opena2a baselines --package langchain` | Collect behavioral observations for crowdsourced agent profiles (opt-in). [What it sends to the Registry](#which-commands-send-scan-results). |
+| `opena2a config show` | Manage OpenA2A configuration. `opena2a config contribute` with `on` or `off` sets whether [scan results are shared](#which-commands-send-scan-results). |
+| `opena2a self-register --dry-run` | Register OpenA2A tools in the public registry with security scan results. `--dry-run` shows what would happen without making changes. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a admin sensors list-pending` | Registry operator tooling: `sensors list-pending`, `sensors approve`, `sensors reject`. |
 
 Full command reference: [opena2a.org/docs](https://opena2a.org/docs).
 
 ## Sharing scan results
 
-Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`.
+Sharing scan results with the OpenA2A Registry is off until you turn it on, and `opena2a --help` reports the saved choice. While sharing is off, a scan run on a terminal prints the text below to stderr once three scans have run, and at most once in 30 days; it asks nothing and the scan does not wait for an answer. The setting is `contribute.enabled` in `~/.opena2a/config.json`. Some flags send a scan while sharing is off: [Which commands send scan results](#which-commands-send-scan-results) names every command and flag that sends one.
 
 ```text
 Share scan results with the OpenA2A Registry? Sharing is off until you turn
@@ -246,6 +246,42 @@ What you get: the shared scan counts and trust levels that check, detect
 Turn on:  opena2a config contribute on
 Turn off: opena2a config contribute off
 ```
+
+## Which commands send scan results
+
+Nothing of a scan is sent to the OpenA2A Registry without one of the commands and flags in this section. It covers scan results and findings. Usage events are a different subject, described under [Self-host or AIM Cloud](#self-host-or-aim-cloud), and a lookup names a package and carries no result.
+
+Sharing is on after you run `opena2a config contribute` with the value `on` or the flag `--enable`, or `opena2a config set` with `contribute on`, and after a yes to a question that offers to share, where the table says that saves the choice. A directory scan also turns it on when `~/.hackmyagent/config.json`, the file of an older `hackmyagent`, holds `"contribute": true`, even if you had saved it as off. In both `config` commands `true`, `enable`, `enabled`, `yes` and `1` are read as `on`, and `--enable` stands for it.
+
+| Sends when | Command or flag | What it sends | Asks first |
+|---|---|---|---|
+| Sharing is on | `opena2a scan [directory]`, `opena2a secure [directory]`, `opena2a check [directory]` | a batch event and NanoMind records | No |
+| Sharing is on | `opena2a review` | the same, from the directory scan it runs | No |
+| Sharing is on, for a package or repository | `opena2a check <target>`, `opena2a scan <target>`, `opena2a secure <target>` | NanoMind records; on a terminal also a published scan with the text of each finding | No. Only with `OPENA2A_HOME` set, on a terminal, from the third scan on and while no choice is saved, it asks `Share scans with the community? [Y/n]`; Enter means yes, and the answer is saved as the sharing choice. |
+| Sharing is on | `opena2a detect --registry` | a batch event and a published scan for each installed MCP server package the Registry has no scan of | Before it scans: `Scan them now with HackMyAgent to contribute trust data? [y/N]`. With `--auto-scan` it does not ask. |
+| Sharing is on; it stops with an error otherwise | `opena2a baselines --package <name>` | an observation of an installed package: its name, its version, the time, the number of files, their total size, the number of dependencies, and whether it has a lock file, test, lint and install scripts, and an `engines` field | No |
+| Always | `opena2a scan [directory] --contribute`, `opena2a secure [directory] --contribute` | a batch event | No |
+| Always | `opena2a scan [directory] --publish`, `opena2a secure [directory] --publish` | a published scan with the text of each finding, the counts by severity, the coverage, the exit code and a hash of the files; then, for each failed finding, its check id, severity, category and file path; for a skill or an MCP server also a description built from its files, such as its permissions and the external services it names | No |
+| Always, except with `--json` | `opena2a scan [directory] --registry-report`, `opena2a secure [directory] --registry-report` | the package name and version, the status, the counts by severity, and the check id, severity, name and description of failed findings | No |
+| Always, except with `--json`; needs a Registry API key | `opena2a scan [directory] --version-id <id>`, `opena2a secure [directory] --version-id <id>` | the version id, the status, the counts by severity, the check id, severity, name and description of each failed finding, and the capabilities seen | No |
+| Always, except with `--json`; needs `CI_SCAN_HMAC_SECRET` | `opena2a scan [directory] --ci-publish`, `opena2a secure [directory] --ci-publish` | the package name and version, the repository URL, the status, the counts by severity, the score, the coverage and a hash of the files | No |
+| It scans a package the Registry does not have, **also while sharing is off** | `opena2a registry <pkg>`, `opena2a publish` | the package name, the score and the verdict, without the token of this device; while sharing is on also a batch event, NanoMind records and a published scan with the text of each finding | On a terminal: `No trust data yet. Scan it now? [Y/n]`, where a yes sends the name, score and verdict; then, while sharing is off, `Share this scan with the community? [Y/n]` for the rest, and the answer is saved as the sharing choice. Without a terminal it neither asks nor scans. |
+| Always, once it has scanned | `opena2a registry <pkg> --scan-if-missing`, `opena2a registry <pkg> --rescan` | the same as `opena2a registry <pkg>` | It scans without asking. The question about sharing the rest is asked on a terminal, for a package the Registry does not have. |
+| It scans a package | `opena2a registry <pkg> --contribute` | the package name, the score and the verdict, a batch event, and a published scan with the text of each finding | Before the scan only, as above |
+| Always, except with `--dry-run` | `opena2a self-register` | for each OpenA2A tool in its own list, not your project: the name, version, type, repository URL, license and tags of the tool, the status, the counts by severity, and the check id, severity, name and description of each failed finding | `Publish these records?`, on a terminal. Without one it stops unless `--yes` is given; `--yes` skips the question. |
+
+`opena2a secure` is a second name of `opena2a scan`: the two run the same scan and take the same flags, and so does `opena2a scan` with the word `secure` before the directory. `opena2a check` with a directory takes the flags of `opena2a scan [directory]` in this table too.
+
+What the terms in the table stand for:
+
+- **A batch event** is one event of the batch listed under [Sharing scan results](#sharing-scan-results), with the token of this device. It names the package scanned: its name, its version, its ecosystem. It holds the scan summary: the number of checks run, the number of checks passed, the number of critical failures, the number of high failures, the number of medium failures, the number of low failures, the score, the verdict, how long the scan took, the exit code of the run, the score before it was clamped, whether the clamp changed the score, the suppressed checks, the out-of-scope checks. It holds no finding.
+- **A published scan** holds the name of the package, its version, its package type, its ecosystem, the score, the highest possible score, the name of the scanner, the version of the scanner, the findings, the time of sending, the verdict. Each finding holds the id of the check, the same id as its name, its severity, whether the check passed, an empty message, its category, its attack class. A scanner that lacks one of these leaves it out.
+- **With the text of each finding** means that the name of the check and a message stand where the published scan above has the id again and an empty message. The message can quote a line of the scanned files.
+- **NanoMind records** are one record for each file the classifier reads: the kind of file, a SHA-256 hash of its content, the class, the confidence, the verdict and the version of the model.
+
+To send nothing, keep sharing off, use none of the flags above, do not run `self-register`, and answer no when `registry` or `publish` offers to scan. For one run while sharing is on, `--no-contribute` keeps back only the batch event of a directory scan; the NanoMind records still go out, unless `scan` is run with `--static-only`. `detect` and a `check` of a package do not read `--contribute` or `--no-contribute`, and `registry` stops with an error on `--no-contribute`.
+
+The text the CLI prints about sharing, shown above, does not mention the NanoMind records, the scan `review` runs, or what `registry` sends while sharing is off. This section says what the code does.
 
 ## Self-host or AIM Cloud
 

@@ -522,4 +522,14 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'with its stand-ins and its preload that refuses connections to other hosts; plus ' +
       'spawnSync(node dist/index.js protect --help) through that module, one at a time',
   },
+  'repo/commands-doc-registry-sends.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 4,
+    spawns:
+      'spawnSync(tar) once for a scratch package, then spawn(node dist/index.js <command that sends a ' +
+      'scan>) once per case, four at a time where the CLI starts one scanner and two at a time where ' +
+      'ai-trust starts it (8 processes worst case), in the scratch folder of readme-commands.ts with ' +
+      'stand-ins for npm, npx and fetch; plus spawnSync(node dist/index.js <command> --help) through ' +
+      'that module, one at a time',
+  },
 };
