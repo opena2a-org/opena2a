@@ -117,6 +117,14 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | `opena2a fix-all --dry-run` | Run every fix plugin: credentials, AI visibility, signing, skill safety (HackMyAgent). `--dry-run` previews the fixes. |
 | `opena2a rollback` | Undo the changes the last `opena2a secure --fix` made, from its backup (HackMyAgent). |
 
+#### When `protect` contacts a key's issuer
+
+Without `--check-liveness`, `protect` makes no request to a key's issuer. The issuer is contacted only with `--check-liveness`, to ask whether a found key is live.
+
+With `--check-liveness`, a found Google API key is sent to Google in the URL of a GET to `generativelanguage.googleapis.com`; a found AWS access key ID that has its secret key within five lines of it is sent to AWS in a request to `sts.amazonaws.com` signed with that secret, which is not sent itself, and when AWS accepts the request a second, signed the same way, goes to `bedrock.us-east-1.amazonaws.com`. No other kind of key has such a check.
+
+`--skip-liveness` is still accepted, so an older script that passes it keeps working. With it there is no request, also when `--check-liveness` is passed beside it. Alone it changes nothing: the check is already off.
+
 #### Optional AAP gate on `protect`
 
 `protect` can be gated by the [Agent Authorization Protocol](https://github.com/opena2a-standards/agent-authorization-protocol). When `--grant` is set, the CLI presents an ATX and a grant reference to the local Secretless broker before any scan runs. The broker is the policy decision point; the CLI proceeds only if the broker authorizes.

@@ -513,4 +513,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'scratch folder with its stand-ins and preload; plus spawnSync(node -e <one refused ' +
       'connection>), one at a time',
   },
+  'repo/commands-doc-protect-liveness.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js protect <dir> --dry-run --ci [--check-liveness] ' +
+      '[--skip-liveness] --json) on a scratch project, in the scratch folder of readme-commands.ts ' +
+      'with its stand-ins and its preload that refuses connections to other hosts; plus ' +
+      'spawnSync(node dist/index.js protect --help) through that module, one at a time',
+  },
 };
