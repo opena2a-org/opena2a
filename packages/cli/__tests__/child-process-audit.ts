@@ -547,4 +547,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'spawnSync(node dist/index.js init <dir> --no-advisories [--json]) in a scratch HOME, ' +
       'TMPDIR and cwd with OPENA2A_TELEMETRY=off, one at a time',
   },
+  'repo/readme-builtin-help-examples.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js <the search and the phrase the root README writes under ' +
+      '"Built-in help"> | <a search and a phrase that match nothing>) in the scratch folder of ' +
+      'readme-commands.ts with its stand-ins and its preload that refuses connections to other ' +
+      'hosts; plus spawnSync(node dist/index.js --help) through that module, one at a time',
+  },
 };
