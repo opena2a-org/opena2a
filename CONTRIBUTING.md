@@ -104,7 +104,17 @@ cd packages/cli && npx vitest
    npx turbo test
    ```
 
-5. **Submit a pull request** to `main` with a clear description of the
+5. **Regenerate the cryptography inventory** when a line that hashes, signs, encrypts, makes
+   random bytes or opens a TLS connection is added, removed or moved. `npm run test:scripts`
+   fails until you do, and names the file and line:
+   ```bash
+   node scripts/generate-cbom.mjs
+   ```
+   A new use also needs a record in `scripts/crypto-uses.json`: what it protects, for how long,
+   where its data names the algorithm, and how the algorithm would be replaced. The result is
+   [`docs/cryptography-inventory.md`](docs/cryptography-inventory.md).
+
+6. **Submit a pull request** to `main` with a clear description of the
    change.
 
 ## Code Style
