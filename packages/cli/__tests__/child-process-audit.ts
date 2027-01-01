@@ -540,4 +540,11 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'log, each in a scratch HOME (one of them with OPENA2A_HOME set) with OPENA2A_TELEMETRY=off, ' +
       'one at a time',
   },
+  'commands/init-exit-code-policy.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js init <dir> --no-advisories [--json]) in a scratch HOME, ' +
+      'TMPDIR and cwd with OPENA2A_TELEMETRY=off, one at a time',
+  },
 };
