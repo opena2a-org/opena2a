@@ -91,7 +91,7 @@ describe('adapterSourceLine', () => {
   it('states each tool\'s real install path and never calls it bundled', () => {
     expect(lineFor('crypto')).toContain('python3 -m cryptoserve');
     expect(lineFor('crypto')).toContain('pipx run cryptoserve');
-    expect(lineFor('train')).toContain('opena2a/dvaa Docker image');
+    expect(lineFor('train')).toContain('opena2a/dvaa:0.10.0 Docker image');
     expect(lineFor('train')).toContain('needs Docker');
     for (const name of ['scan', 'secrets', 'registry']) {
       expect(lineFor(name)).toContain('npm dependency installed with opena2a-cli');

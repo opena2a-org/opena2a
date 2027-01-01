@@ -21,7 +21,7 @@ export interface AdapterConfig {
    * whole `secretless-ai ...` usage for `broker --help`).
    */
   ownHelp?: string;
-  /** Port mappings for docker() adapters (e.g. ['3001-3008:3001-3008']) */
+  /** Port mappings for docker() adapters with their host address (e.g. ['127.0.0.1:7001-7023:7001-7023']) */
   ports?: string[];
   /** Description shown in help text */
   description: string;

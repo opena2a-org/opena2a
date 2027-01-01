@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- `opena2a train` publishes the lab's ports 9000 and 7001 to 7023 on 127.0.0.1 and starts the image at version 0.10.0. The ports were published with no host address, so Docker's default address applied, which is every interface of the machine unless Docker is set up otherwise, and the lab is vulnerable on purpose. The port list was the lab's old one (3001 to 3008, 3010 to 3013, 3020, 3021 and 9000), so the lab's agents could not be reached, and the image was `opena2a/dvaa` with no version, which is whatever `latest` names. The image is now `opena2a/dvaa:0.10.0`. The Docker adapter puts `127.0.0.1:` in front of any port mapping that has no address.
+
 ## [0.11.0] - 2026-12-28
 
 ### What this release does not fix
