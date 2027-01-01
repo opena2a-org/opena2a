@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bold, green, yellow, red, dim } from '../util/colors.js';
+import { getVersion } from '../util/version.js';
 
 // --- Types ---
 
@@ -23,7 +24,17 @@ export interface InstallResult {
 const HOOK_MARKER = '# opena2a-guard pre-commit hook';
 const HOOK_END_MARKER = '# end opena2a-guard pre-commit hook';
 
+const VERIFY_ARGS = 'guard verify --ci --format text';
+
 // --- Hook script ---
+
+/**
+ * The line of the hook that starts the CLI. It names the package this project
+ * publishes, opena2a-cli, at the exact version of the CLI that writes the hook.
+ */
+function getVerifyLine(): string {
+  return `npx opena2a-cli@${getVersion()} ${VERIFY_ARGS}`;
+}
 
 function getHookScript(): string {
   return [
@@ -34,7 +45,7 @@ function getHookScript(): string {
     '  echo "[guard] SKIP_GUARD_VERIFY is set -- skipping config integrity check."',
     'else',
     '  if [ -f ".opena2a/guard/signatures.json" ]; then',
-    '    npx opena2a guard verify --ci --format text',
+    `    ${getVerifyLine()}`,
     '    GUARD_EXIT=$?',
     '    if [ $GUARD_EXIT -ne 0 ]; then',
     '      echo ""',
@@ -147,6 +158,33 @@ function isHookInstalled(targetDir: string): boolean {
   return content.includes(HOOK_MARKER);
 }
 
+/**
+ * The lines of a hook block that start `guard verify`: every line that names
+ * it and is neither a comment nor an echo.
+ */
+function verifyLinesOf(block: string): string[] {
+  return block
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => /\bguard\s+verify\b/.test(line) && !/^(#|echo\b)/.test(line));
+}
+
+/**
+ * True when the installed block starts `guard verify` with exactly the line
+ * getHookScript writes today. False when no block is installed.
+ */
+function isHookCurrent(targetDir: string): boolean {
+  const hookPath = path.join(targetDir, '.git', 'hooks', 'pre-commit');
+  if (!fs.existsSync(hookPath)) return false;
+  const content = fs.readFileSync(hookPath, 'utf-8');
+  const start = content.indexOf(HOOK_MARKER);
+  if (start < 0) return false;
+  const end = content.indexOf(HOOK_END_MARKER, start);
+  const block = end >= 0 ? content.slice(start, end) : content.slice(start);
+  const lines = verifyLinesOf(block);
+  return lines.length === 1 && lines[0] === getVerifyLine();
+}
+
 // --- CLI handler ---
 
 export async function guardHook(
@@ -179,6 +217,11 @@ export async function guardHook(
       const installed = isHookInstalled(targetDir);
       if (installed) {
         process.stdout.write(bold('ConfigGuard pre-commit hook: ') + green('installed') + '\n');
+        if (!isHookCurrent(targetDir)) {
+          process.stdout.write(
+            yellow('The hook is out of date. Update it: opena2a guard hook install') + '\n',
+          );
+        }
       } else {
         process.stdout.write(bold('ConfigGuard pre-commit hook: ') + yellow('not installed') + '\n');
         process.stdout.write(dim('Install: opena2a guard hook install\n'));
@@ -198,8 +241,10 @@ export async function guardHook(
 export const _internals = {
   HOOK_MARKER,
   HOOK_END_MARKER,
+  getVerifyLine,
   getHookScript,
   installPreCommitHook,
   uninstallPreCommitHook,
   isHookInstalled,
+  isHookCurrent,
 };
