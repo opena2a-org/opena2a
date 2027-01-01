@@ -532,4 +532,12 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'stand-ins for npm, npx and fetch; plus spawnSync(node dist/index.js <command> --help) through ' +
       'that module, one at a time',
   },
+  'repo/post-incident-review-doc.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js identity log --action <action>) once per write to the audit ' +
+      'log, each in a scratch HOME (one of them with OPENA2A_HOME set) with OPENA2A_TELEMETRY=off, ' +
+      'one at a time',
+  },
 };
