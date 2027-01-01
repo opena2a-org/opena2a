@@ -19,6 +19,21 @@ function toolEnv(config: AdapterConfig): NodeJS.ProcessEnv {
   );
 }
 
+/** An IPv4 address, or an IPv6 address in brackets, in front of a port mapping. */
+const HOST_ADDRESS = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]):/i;
+
+/**
+ * Give a port mapping without a host address the loopback one. Docker would
+ * otherwise publish it on its default address, which is every interface.
+ */
+function withHostAddress(mapping: string): string {
+  if (HOST_ADDRESS.test(mapping)) return mapping;
+  // ':8080:80' has an empty address, and '80' names only the container port,
+  // which docker takes after an address as '127.0.0.1::80'.
+  if (mapping.startsWith(':')) return `127.0.0.1${mapping}`;
+  return mapping.includes(':') ? `127.0.0.1:${mapping}` : `127.0.0.1::${mapping}`;
+}
+
 export class DockerAdapter implements Adapter {
   readonly config: AdapterConfig;
 
@@ -39,9 +54,9 @@ export class DockerAdapter implements Adapter {
     }
 
     // Map port ranges from adapter config, or fall back to a default
-    const ports = this.config.ports ?? ['3000:3000'];
+    const ports = this.config.ports ?? ['127.0.0.1:3000:3000'];
     for (const mapping of ports) {
-      dockerArgs.push('-p', mapping);
+      dockerArgs.push('-p', withHostAddress(mapping));
     }
     dockerArgs.push(image);
     dockerArgs.push(...options.args.filter(a => a !== '--interactive' && a !== '-it'));

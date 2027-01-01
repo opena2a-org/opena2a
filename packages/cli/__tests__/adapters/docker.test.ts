@@ -30,55 +30,73 @@ describe('DockerAdapter', () => {
     vi.clearAllMocks();
   });
 
-  it('uses configured ports from adapter config', async () => {
+  /** The values run() passes after each -p, and the whole argument list. */
+  async function dockerArgsFor(ports?: string[]): Promise<{ published: string[]; args: string[] }> {
     const { spawn } = await import('node:child_process');
-
     const config: AdapterConfig = {
       name: 'test',
       method: 'docker',
       image: 'test/image',
-      ports: ['3001-3008:3001-3008', '9000:9000'],
       description: 'Test adapter',
+      ...(ports ? { ports } : {}),
     };
 
-    const adapter = new DockerAdapter(config);
-    await adapter.run({ args: [], quiet: true });
+    await new DockerAdapter(config).run({ args: [], quiet: true });
 
-    expect(spawn).toHaveBeenCalledWith(
-      'docker',
-      expect.arrayContaining(['-p', '3001-3008:3001-3008', '-p', '9000:9000', 'test/image']),
-      expect.any(Object),
-    );
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const [command, args] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[]];
+    expect(command).toBe('docker');
+    return { published: args.filter((_, i) => args[i - 1] === '-p'), args };
+  }
+
+  it('puts 127.0.0.1 in front of a configured mapping without an address', async () => {
+    const { published, args } = await dockerArgsFor(['3001-3008:3001-3008', '9000:9000']);
+
+    expect(published).toEqual(['127.0.0.1:3001-3008:3001-3008', '127.0.0.1:9000:9000']);
+    expect(args).not.toContain('3001-3008:3001-3008');
+    expect(args).not.toContain('9000:9000');
+    expect(args.at(-1)).toBe('test/image');
   });
 
-  it('falls back to port 3000 when no ports configured', async () => {
-    const { spawn } = await import('node:child_process');
+  it.each([
+    ['an empty address', ':8080:80', '127.0.0.1:8080:80'],
+    ['only a container port', '80', '127.0.0.1::80'],
+    ['a protocol', '53:53/udp', '127.0.0.1:53:53/udp'],
+  ])('publishes a mapping with %s on 127.0.0.1', async (_form, mapping, expected) => {
+    expect((await dockerArgsFor([mapping])).published).toEqual([expected]);
+  });
 
-    const config: AdapterConfig = {
-      name: 'test',
-      method: 'docker',
-      image: 'test/image',
-      description: 'Test adapter',
-    };
+  it('passes a mapping that carries an address as written', async () => {
+    const ports = ['127.0.0.1:9000:9000', '192.0.2.10:8080:80', '[::1]:7001-7023:7001-7023'];
+    expect((await dockerArgsFor(ports)).published).toEqual(ports);
+  });
 
-    const adapter = new DockerAdapter(config);
-    await adapter.run({ args: [], quiet: true });
-
-    expect(spawn).toHaveBeenCalledWith(
-      'docker',
-      expect.arrayContaining(['-p', '3000:3000', 'test/image']),
-      expect.any(Object),
-    );
+  it('falls back to port 3000 on 127.0.0.1 when no ports configured', async () => {
+    expect((await dockerArgsFor()).published).toEqual(['127.0.0.1:3000:3000']);
   });
 
   it('train adapter has DVAA port mappings', () => {
-    const train = ADAPTER_REGISTRY['train'];
-    expect(train).toBeDefined();
-    expect(train.ports).toBeDefined();
-    expect(train.ports).toContain('3001-3008:3001-3008');
-    expect(train.ports).toContain('3010-3013:3010-3013');
-    expect(train.ports).toContain('3020-3021:3020-3021');
-    expect(train.ports).toContain('9000:9000');
+    const ports = ADAPTER_REGISTRY['train'].ports ?? [];
+    expect(ports).toEqual(['127.0.0.1:9000:9000', '127.0.0.1:7001-7023:7001-7023']);
+    for (const mapping of ports) {
+      expect(mapping.startsWith('127.0.0.1:'), mapping).toBe(true);
+      expect(mapping).not.toMatch(/\b30[012]\d\b/);
+    }
+  });
+
+  it('train adapter names the lab image at a three-part version', () => {
+    expect(ADAPTER_REGISTRY['train'].image).toMatch(/^opena2a\/dvaa:\d+\.\d+\.\d+$/);
+  });
+
+  it('every docker entry names an image version and a host address per port', () => {
+    const entries = Object.values(ADAPTER_REGISTRY).filter(e => e.method === 'docker');
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.image, entry.name).toMatch(/:v?\d+(\.\d+)+$/);
+      for (const mapping of entry.ports ?? []) {
+        expect(mapping, entry.name).toMatch(/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]):/i);
+      }
+    }
   });
 
   it('passes additional args after image name', async () => {

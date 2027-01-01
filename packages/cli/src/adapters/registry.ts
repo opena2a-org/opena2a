@@ -329,8 +329,8 @@ export const ADAPTER_REGISTRY: Record<string, AdapterConfig> = {
   train: {
     name: 'train',
     method: 'docker',
-    image: 'opena2a/dvaa',
-    ports: ['3001-3008:3001-3008', '3010-3013:3010-3013', '3020-3021:3020-3021', '9000:9000'],
+    image: 'opena2a/dvaa:0.10.0',
+    ports: ['127.0.0.1:9000:9000', '127.0.0.1:7001-7023:7001-7023'],
     description: 'Launch vulnerable AI agent for training (DVAA)',
     ...CHILD_ENV_CONTRACTS.docker,
   },
