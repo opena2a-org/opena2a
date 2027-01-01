@@ -95,13 +95,13 @@ Three job categories: assess, protect, operate. Run any with `--help` for full f
 | `opena2a scan [directory]` | Static, semantic, and adversarial-payload checks via HackMyAgent (current counts: `hackmyagent --help`). Scans a local directory, the current one by default, or a path to a standalone SOUL.md. For an npm package, GitHub repo, MCP server or skill, use `opena2a check <target>`. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a check <target>` | Pre-install trust check. Queries the OpenA2A Registry and runs HMA locally. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a scan-soul <path>` | Governance controls across every ABGS domain, profile-aware. |
-| `opena2a trust <pkg>` | Read-only Registry lookup for an npm or PyPI package. |
+| `opena2a trust <pkg>` | Read-only Registry lookup for an npm or PyPI package. [What the lookup sends](#which-commands-make-a-registry-lookup). |
 | `opena2a benchmark` | Map a project directory to OASB-1 controls. Evaluates only a subset (3 of 39 at L1); the rest are reported as not evaluated. |
 | `opena2a benchmark run` | Run the OASB attack-scenario suite from `@opena2a/oasb` against ARP and print how many scenarios passed, in total and per group. Not bundled: needs `@opena2a/oasb`, `vitest` and `arp-guard` installed where `opena2a-cli` is, or `--suite <path>` for a checkout of the suite. |
 | `opena2a comply ./support-ticket.txt` | Classify content for PII, credentials, and regulated data before it reaches an LLM. |
 | `opena2a registry <pkg>` | Query the OpenA2A Trust Registry for package security data. [What it sends to the Registry](#which-commands-send-scan-results). |
 | `opena2a publish` | Verify a package's trust score before publishing. [What it sends to the Registry](#which-commands-send-scan-results). |
-| `opena2a verify` | Hash installed OpenA2A tools and look the hashes up in the registry. |
+| `opena2a verify` | Hash installed OpenA2A tools and look the hashes up in the registry. [What the lookup sends](#which-commands-make-a-registry-lookup). |
 | `opena2a crypto scan` | Cryptographic inventory and PQC readiness (CryptoServe). |
 | `opena2a nanomind status` | Install or check the NanoMind-Guard daemon that `check --nanomind` uses (HackMyAgent). |
 
@@ -249,7 +249,7 @@ Turn off: opena2a config contribute off
 
 ## Which commands send scan results
 
-Nothing of a scan is sent to the OpenA2A Registry without one of the commands and flags in this section. It covers scan results and findings. Usage events are a different subject, described under [Self-host or AIM Cloud](#self-host-or-aim-cloud), and a lookup names a package and carries no result.
+Nothing of a scan is sent to the OpenA2A Registry without one of the commands and flags in this section. It covers scan results and findings. Usage events are a different subject, described under [Self-host or AIM Cloud](#self-host-or-aim-cloud), and a lookup names a package and carries no result: see [Which commands make a Registry lookup](#which-commands-make-a-registry-lookup).
 
 Sharing is on after you run `opena2a config contribute` with the value `on` or the flag `--enable`, or `opena2a config set` with `contribute on`, and after a yes to a question that offers to share, where the table says that saves the choice. A directory scan also turns it on when `~/.hackmyagent/config.json`, the file of an older `hackmyagent`, holds `"contribute": true`, even if you had saved it as off. In both `config` commands `true`, `enable`, `enabled`, `yes` and `1` are read as `on`, and `--enable` stands for it.
 
@@ -282,6 +282,27 @@ What the terms in the table stand for:
 To send nothing, keep sharing off, use none of the flags above, do not run `self-register`, and answer no when `registry` or `publish` offers to scan. For one run while sharing is on, `--no-contribute` keeps back only the batch event of a directory scan; the NanoMind records still go out, unless `scan` is run with `--static-only`. `detect` and a `check` of a package do not read `--contribute` or `--no-contribute`, and `registry` stops with an error on `--no-contribute`.
 
 The text the CLI prints about sharing, shown above, does not mention the NanoMind records, the scan `review` runs, or what `registry` sends while sharing is off. This section says what the code does.
+
+## Which commands make a Registry lookup
+
+A lookup asks the OpenA2A Registry about a package, an MCP server, a skill or a repository by its name, or reads a list from it. It carries no scan result: [Which commands send scan results](#which-commands-send-scan-results) covers those. No command makes a lookup but the ones in this table, and each of them makes it whether sharing is on or off.
+
+| Command or flag | What the lookup sends | How to stop it |
+|---|---|---|
+| `opena2a init`, `opena2a review` | `GET /api/v1/trust/advisories` with a date 30 days back and the number 100, to read the list of published advisories. Nothing about the project. | `--no-advisories` or `OPENA2A_ADVISORIES=off` |
+| `opena2a detect --registry` | `POST /api/v1/trust/batch` with, for each MCP server found that is started from a package, the package name and the type `mcp_server`, and for a PyPI package its ecosystem. The label a server has in your config file is not sent. | Leave `--registry` out: without it `detect` makes no lookup. |
+| `opena2a verify` | For each of `hackmyagent`, `secretless-ai` and `ai-trust` that is installed, or for the one package named with `--package <name>`: `GET /api/v1/trust/query` with the package name and a SHA-256 hash of its main file, `GET /api/v1/trust/query` with the package name and, unless the name has a scope, the type `ai_tool`, and `GET /api/v1/oracle/<name>`. Nothing about the project. | No switch stops it. |
+| `opena2a mcp audit`, `opena2a mcp verify <server>` | `GET /api/v1/trust/query` with the package name and the type `mcp_server`, once for each configured MCP server that is started from an npm package; `mcp verify` asks about the one server it names, and only when that server is signed. The label a server has in your config file is not sent. | `--ci` |
+| `opena2a trust [package]` | `GET /v1/trust/lookup` with the package name and a source: `npm`, then `pypi` and `github` while the Registry has no record, or only the one given with `--source`. While it still has none, `GET /api/v1/registry/search` with the package name. Without a package, the name is read from the `package.json` of the current directory, which can be your own project's. | No switch stops it. |
+| `opena2a claim [package]` | `GET /v1/trust/lookup` with the package name and the source `npm`, or the one given with `--source`. Without a package, the name is read from the `package.json` of the current directory. | No switch stops it. |
+| `opena2a secure <target>`, `opena2a scan <target>`, `opena2a check <target>` | For a package or a repository: `GET /api/v1/trust/query` with the name you gave. A directory makes no lookup. | `--no-registry` |
+| `opena2a check skill:<name>`, `opena2a check mcp:<name>` | For a skill or an MCP server named this way: `GET /api/v1/trust/query` with the name, twice, and `GET /api/v1/trust/narrative` with the name, the type (`skill` or `mcp`) and the version `latest`. `scan` and `secure` send the same for such a target. | No switch stops it. |
+| `opena2a registry <pkg>`, `opena2a publish` | `GET /api/v1/trust/query` with the package name, and with the type when `registry` is given `--type`. `publish` without a name reads it from the `package.json` of the current directory, which can be your own project's. | No switch stops it. |
+| `opena2a self-register` | For each OpenA2A tool in its own list, not your project: `GET /api/v1/registry/packages/by-name/<type>/<name>` and then, before it sends the scan of that tool, `POST /api/v1/registry/community/request-scan-token` with the name, the type and the version of the tool. | `--dry-run` |
+
+Where the table says that no switch stops a lookup, the code has none: the only way to keep the name from the Registry is not to run the command. `--ci` does not stop the lookup of `verify`, `check` or `registry`: it changes what is printed or asked, and the request is sent all the same. On `registry`, `--no-scan` does not stop it either: it keeps the package from being scanned. The help of `scan` lists `--no-registry`; the help of `check` does not, and `check` honours it all the same. For a `skill:<name>` or `mcp:<name>` target that flag stops one request of the three, and the other two are sent. `trust`, `claim` and `publish` send the name of your own project when you give no name, so give one to keep it back. `claim` can go on to send a proof that the package is yours; that request is not a lookup, and this section does not describe it.
+
+`opena2a admin` is tooling for the operators of the Registry: with an admin key it reads and changes sensor enrolments there, and without a key it stops before any request.
 
 ## Self-host or AIM Cloud
 
