@@ -14,6 +14,13 @@
  *   row that names a switch the code does not honour for its command fails: the
  *   runs of NOT_STOPPING show such switches still sending. A row of a command
  *   with no switch must say so in plain words.
+ * - What a command asks can depend on what the Registry answers, so each entry
+ *   is run twice: against a Registry with no record of anything, and against
+ *   one with a record of whatever it is asked about. `trust` is also run
+ *   against one where only the search finds the name. Both runs must make the
+ *   lookups the case lists, and the row must have the words for each. The
+ *   forms a name can take (a GitHub URL, a `pip:` name, a name with a scope, a
+ *   server started from PyPI) have runs of their own.
  * - Each request's route must stand in the row in a code span, and each field
  *   it carries must have its words there. No request carries the path of the
  *   project or the label of a server.
@@ -39,6 +46,10 @@ const HEADING = '## Which commands make a Registry lookup';
 const SENDS_HEADING = '## Which commands send scan results';
 const ANCHOR = '#which-commands-make-a-registry-lookup';
 const NO_SWITCH = 'No switch stops it.';
+const ADVISORIES_KEPT = 'A list it has read is kept for five minutes in `~/.opena2a/cache/advisories.json`, and a run within that time sends no request.';
+const GITHUB_SENT = 'A `https://github.com/` URL is sent as `owner/repo`, with the source `github`';
+const TARGET_SENT = 'with the name of the package, without a `pip:` or `pypi:` before it, or with `owner/repo` for the repository, also when you gave its URL. A directory makes no lookup, and neither does a URL that is not of a GitHub repository.';
+const TRUST_AGAIN = 'When the search returns a package of exactly that name, `GET /v1/trust/lookup` is sent again with the name and each of `npm`, `pypi` and `github` in turn until one has a record, whatever `--source` was given.';
 const PAGE = fs.readFileSync(path.resolve(CLI_ROOT, '..', '..', FILE), 'utf-8').replace(/\r\n/g, '\n');
 const TEST_TIMEOUT = 120_000;
 
@@ -93,6 +104,38 @@ const PROJECT = 'scratch-project';
 /** The label the scratch project gives its MCP server; it names nothing in the Registry. */
 const LABEL = 'scratch-label';
 
+/** What the Registry of a run holds. Without it the Registry has no record of anything. */
+interface Holds {
+  /** The paths that answer with a record, by their start: `['/']` is every lookup. */
+  has?: string[];
+  /** The search answers with a package of another name, not the one asked about. */
+  near?: boolean;
+}
+
+/** The Registry has a record of whatever a lookup asks about. */
+const EVERYTHING: Holds = { has: ['/'] };
+/** The lookup by name and source has no record, and the search finds the name. */
+const SEARCH_ONLY: Holds = { has: ['/api/v1/registry/search'] };
+
+/** A repository named by its URL, and the name that is sent for it. */
+const GITHUB_NAME = `scratch-owner/${PKG}`;
+const GITHUB_URL = `https://github.com/${GITHUB_NAME}`;
+/** The forms a target can take beside a package name, and the name each is sent under. */
+const TARGET_FORMS: Array<[string, string, string]> = [
+  ['a repository', GITHUB_NAME, GITHUB_NAME],
+  ['a repository by its URL', GITHUB_URL, GITHUB_NAME],
+  ['a `pip:` package', `pip:${PKG}`, PKG],
+  ['a `pypi:` package', `pypi:${PKG}`, PKG],
+];
+const OTHER_URL = 'a URL that is not of a GitHub repository';
+/** A package with a scope that is installed with the CLI, and an MCP server started from PyPI. */
+const SCOPED = '@opena2a/registry-client';
+const PYPI_PKG = 'scratch-pypi';
+const PYPI_SERVER = { 'scratch-python': { command: 'uvx', args: [PYPI_PKG] } };
+
+/** The name of the run of an entry against a Registry that has a record of what it asks about. */
+const recordName = (entry: string): string => `${entry}, when the Registry has a record`;
+
 /** The name of the run of an entry with a switch. */
 const stopName = (entry: string, named: string): string => `${entry}, with ${named}`;
 
@@ -111,6 +154,8 @@ interface Case {
   before?: string[][];
   /** The lookups the run makes, each route once, sorted. */
   asks: string[];
+  /** The lookups it makes when the Registry has a record, where they are not the same. */
+  found?: string[];
   /** The name every lookup of the run carries. */
   names: string;
   /** Each switch that stops the lookup; none when the code has no switch. */
@@ -133,7 +178,7 @@ const CASES: Case[] = [
   { entry: 'verify', args: ['verify'], asks: [ORACLE, QUERY], names: 'hackmyagent', stops: [] },
   { entry: 'mcp audit', args: ['mcp', 'audit'], asks: [QUERY], names: PKG, stops: [flag(['mcp', 'audit'], '--ci')] },
   { entry: 'mcp verify <server>', args: ['mcp', 'verify', LABEL], before: SIGNED, asks: [QUERY], names: PKG, stops: [flag(['mcp', 'verify', LABEL], '--ci')] },
-  { entry: 'trust [package]', args: ['trust', PKG], asks: [SEARCH, LOOKUP], names: PKG, stops: [] },
+  { entry: 'trust [package]', args: ['trust', PKG], asks: [SEARCH, LOOKUP], found: [LOOKUP], names: PKG, stops: [] },
   { entry: 'claim [package]', args: ['claim', PKG], asks: [LOOKUP], names: PKG, stops: [] },
   { entry: 'scan <target>', args: ['scan', PKG], asks: [QUERY], names: PKG, stops: [flag(['scan', PKG], '--no-registry')] },
   { entry: 'secure <target>', args: ['secure', PKG], asks: [QUERY], names: PKG, stops: [flag(['secure', PKG], '--no-registry')] },
@@ -156,13 +201,33 @@ const NOT_STOPPING: Array<{ entry: string; named: string; args: string[] }> = [
 ];
 
 /** What the section says in a sentence, with the run that shows it. */
-const OTHERS: Record<string, { args: string[]; asks: string[]; names?: string; env?: Record<string, string>; before?: string[][] }> = {
+const OTHERS: Record<string, Setup & { args: string[]; asks: string[]; names?: string }> = {
   'check of a directory': { args: ['check', '.'], asks: [] },
   'scan of a directory': { args: ['scan', '.'], asks: [] },
   'verify of one package': { args: ['verify', '--package', 'ai-trust'], asks: [ORACLE, QUERY], names: 'ai-trust' },
   'trust without a package': { args: ['trust'], asks: [SEARCH, LOOKUP], names: PROJECT },
   'trust with a source': { args: ['trust', PKG, '--source', 'pypi'], asks: [SEARCH, LOOKUP], names: PKG },
   'claim without a package': { args: ['claim'], asks: [LOOKUP], names: PROJECT },
+  // What `trust` and `claim` ask depends on what the Registry answers, and on the form of the name.
+  'trust with a source, when the Registry has a record': { args: ['trust', PKG, '--source', 'pypi'], asks: [LOOKUP], names: PKG, ...EVERYTHING },
+  'trust, when only the search has the name': { args: ['trust', PKG], asks: [SEARCH, LOOKUP], names: PKG, ...SEARCH_ONLY },
+  'trust with a source, when only the search has the name': { args: ['trust', PKG, '--source', 'pypi'], asks: [SEARCH, LOOKUP], names: PKG, ...SEARCH_ONLY },
+  'trust with a source, when the search has another name': { args: ['trust', PKG, '--source', 'pypi'], asks: [SEARCH, LOOKUP], names: PKG, ...SEARCH_ONLY, near: true },
+  'trust of a GitHub URL': { args: ['trust', GITHUB_URL], asks: [SEARCH, LOOKUP], names: GITHUB_NAME },
+  'claim of a GitHub URL': { args: ['claim', GITHUB_URL], asks: [LOOKUP], names: GITHUB_NAME },
+  'claim with a source, when the Registry has a record': { args: ['claim', PKG, '--source', 'pypi'], asks: [LOOKUP], names: PKG, ...EVERYTHING },
+  // The forms a target of `check` can take. `--no-scan` ends the run at the record, before anything is fetched.
+  ...Object.fromEntries(TARGET_COMMANDS.flatMap((command) => [
+    ...TARGET_FORMS.map(([form, target, name]) => [`${command} of ${form}`, { args: [command, target, '--no-scan'], asks: [QUERY], names: name, ...EVERYTHING }]),
+    [`${command} of ${OTHER_URL}`, { args: [command, `https://gitlab.com/${GITHUB_NAME}.git`], asks: [] }],
+  ])),
+  'verify of a package with a scope': { args: ['verify', '--package', SCOPED], asks: [ORACLE, QUERY], names: SCOPED },
+  'verify of a package that is not installed': { args: ['verify', '--package', 'scratch-absent'], asks: [] },
+  'detect --registry, with a server from PyPI': { args: ['detect', '--registry'], asks: [BATCH], servers: PYPI_SERVER },
+  'mcp audit, with a server from PyPI': { args: ['mcp', 'audit'], asks: [QUERY], names: PKG, servers: PYPI_SERVER },
+  // The list of advisories is kept, so a run that follows one that read it asks nothing.
+  'init after a run that read the list': { args: ['init'], before: [['init']], asks: [], ...EVERYTHING },
+  'review after a run that read the list': { args: ['review', '.', '--no-open'], before: [['init']], asks: [], ...EVERYTHING },
   'claim with a source': { args: ['claim', PKG, '--source', 'pypi'], asks: [LOOKUP], names: PKG },
   'publish without a name': { args: ['publish'], asks: [QUERY], names: PROJECT },
   'registry with a type': { args: ['registry', PKG, '--type', 'mcp_server'], asks: [QUERY], names: PKG },
@@ -214,11 +279,23 @@ const BIN_DIR = path.resolve(createRequire(path.join(CLI_ROOT, 'package.json')).
 
 /**
  * Stands in for `fetch`: records, answers, and connects nowhere. A lookup is
- * answered with "no record" and a request with a body is accepted. A server on
- * this machine is reported as not running.
+ * answered with "no record", or with a record where the run's Registry holds
+ * one, and a request that sends something is accepted. A server on this
+ * machine is reported as not running.
  */
-const recorder = (log: string): string => `
+const recorder = (log: string, { has = [], near = false }: Holds): string => `
 const fs = require('node:fs');
+const HAS = ${JSON.stringify(has)};
+const record = (url, body) => {
+  const name = url.searchParams.get('name') || url.searchParams.get('package') || url.searchParams.get('q') || decodeURIComponent(url.pathname.split('/').pop());
+  const base = { found: true, id: 'scratch-id', packageId: 'scratch-id', agentId: 'scratch-id', name, version: '2.0.0', type: 'mcp_server', packageType: 'mcp_server', publisher: 'scratch', publisherVerified: false, trustScore: 0.9, verdict: 'safe', scanStatus: 'passed', source: 'npm', profileUrl: 'https://opena2a.org/agents/scratch', lastScannedAt: new Date().toISOString() };
+  if (url.pathname === '/v1/trust/lookup') return { ...base, trustLevel: 'claimed' };
+  if (url.pathname === '/api/v1/registry/search') return { packages: [{ name: name + ${JSON.stringify(near ? '-other' : '')}, latestVersion: '2.0.0', description: 'scratch' }] };
+  if (url.pathname === '/api/v1/trust/advisories') return { advisories: [], total: 0 };
+  if (url.pathname.startsWith('/api/v1/oracle/')) return { verdict: 'trusted', signatureValid: true };
+  if (url.pathname === '/api/v1/trust/batch') return { results: (body.packages || []).map((p) => ({ ...base, name: p.name, trustLevel: 3 })), meta: { total: 1, found: 1, notFound: 0 } };
+  return { ...base, trustLevel: 3 };
+};
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input.url || input));
   const method = init.method || 'GET';
@@ -226,14 +303,16 @@ globalThis.fetch = async (input, init = {}) => {
   let body = {};
   try { body = JSON.parse(init.body || '{}'); } catch { body = { unread: String(init.body) }; }
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method, path: url.pathname, query: Object.fromEntries(url.searchParams), body }) + '\\n');
-  const answer = method === 'GET' ? null : { accepted: true, scanToken: 't', scanId: 's', publishId: 'p', status: 'accepted', valid: true, results: [] };
+  const asks = method === 'GET' || url.pathname === '/api/v1/trust/batch';
+  const answer = asks && HAS.some((start) => url.pathname.startsWith(start)) ? record(url, body)
+    : method === 'GET' ? null : { accepted: true, scanToken: 't', scanId: 's', publishId: 'p', status: 'accepted', valid: true, results: [] };
   return new Response(JSON.stringify(answer || {}), { status: answer ? 200 : 404, headers: { 'content-type': 'application/json' } });
 };
 `;
 
 let tools = '';
 
-/** Stand-ins for npm, whose only use here is `npm pack` of the scratch package, and npx, which starts what is on the PATH. */
+/** Stand-ins for npm, whose only use here is `npm pack` of the scratch package, npx, which starts what is on the PATH, and git. */
 function makeTools(): void {
   tools = path.join(sandbox().cwd, 'lookup-tools');
   const source = path.join(tools, 'package');
@@ -247,6 +326,8 @@ while [ $# -gt 0 ]; do [ "$1" = --pack-destination ] && to=$2; shift; done
 cp '${tarball}' "$to/" && echo ${PKG}.tgz
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(tools, 'npx'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+  // No run fetches a repository: a clone fails here, before it leaves the machine.
+  fs.writeFileSync(path.join(tools, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 }
 
 const SKILL = '---\nname: scratch\ndescription: scratch\n---\n# Scratch\nA skill of the scratch package.\n';
@@ -258,7 +339,14 @@ function packageFiles(dir: string): void {
 
 let made = 0;
 
-function runBuilt(args: string[], setup: { env?: Record<string, string>; before?: string[][] }): Promise<Run> {
+interface Setup extends Holds {
+  env?: Record<string, string>;
+  before?: string[][];
+  /** MCP servers the project configures beside the scratch one. */
+  servers?: Record<string, { command: string; args: string[] }>;
+}
+
+function runBuilt(args: string[], setup: Setup): Promise<Run> {
   const { env: base } = sandbox();
   const dir = path.join(sandbox().cwd, `lookup-run-${made++}`);
   const [home, project, tmp] = ['home', 'project', 'tmp'].map((name) => path.join(dir, name));
@@ -272,12 +360,12 @@ function runBuilt(args: string[], setup: { env?: Record<string, string>; before?
   fs.writeFileSync(path.join(home, '.opena2a', 'config.json'), JSON.stringify({ contribute: { enabled: false } }));
   fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: PROJECT, version: '1.2.3' }));
   fs.writeFileSync(path.join(project, 'SKILL.md'), SKILL);
-  fs.writeFileSync(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { [LABEL]: { command: 'npx', args: ['-y', PKG] } } }));
+  fs.writeFileSync(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { [LABEL]: { command: 'npx', args: ['-y', PKG] }, ...setup.servers } }));
   packageFiles(installed);
 
   const log = path.join(dir, 'sent.jsonl');
   const preload = path.join(dir, 'recorder.cjs');
-  fs.writeFileSync(preload, recorder(log));
+  fs.writeFileSync(preload, recorder(log, setup));
   const { OPENA2A_HOME: _shared, ...env } = base;
   const start = (words: string[]): Promise<string> => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI_PATH, ...words], {
@@ -322,7 +410,7 @@ const runOf = (name: string): Run => {
   return run;
 };
 
-type Waiting = [string, string[], { env?: Record<string, string>; before?: string[][] }];
+type Waiting = [string, string[], Setup];
 
 /** Runs every entry of `waiting`, at most `atOnce` at a time. */
 async function runAll(waiting: Waiting[], atOnce: number): Promise<void> {
@@ -335,7 +423,8 @@ beforeAll(async () => {
   sandbox().env.PATH += `${path.delimiter}${BIN_DIR}`;
   makeTools();
   const waiting: Waiting[] = [
-    ...CASES.map((c): Waiting => [c.entry, c.args, c]),
+    ...CASES.map((c): Waiting => [c.entry, c.args, { before: c.before }]),
+    ...CASES.map((c): Waiting => [recordName(c.entry), c.args, { before: c.before, ...EVERYTHING }]),
     ...CASES.flatMap((c) => c.stops.map((stop): Waiting => [stopName(c.entry, stop.named), stop.args, { env: stop.env, before: c.before }])),
     ...NOT_STOPPING.map(({ entry, named, args }): Waiting => [stopName(entry, named), args, {}]),
     ...Object.entries(OTHERS).map(([name, other]): Waiting => [name, other.args, other]),
@@ -384,7 +473,7 @@ function unsaid(row: Row, asked: Sent[]): string[] {
 }
 
 /** Every value a request carries, in its path, its query and its body. */
-const carried = ({ path: pathname, query, body }: Sent): string => [pathname, ...Object.values(query), JSON.stringify(body)].join('\n');
+const carried = ({ path: pathname, query, body }: Sent): string => [pathname, decodeURIComponent(pathname), ...Object.values(query), JSON.stringify(body)].join('\n');
 
 // ---------------------------------------------------------------------------
 // The suite
@@ -501,6 +590,26 @@ describe('the built CLI asks what the table says', () => {
     else expect(naming).toEqual(asked);
   });
 
+  it.each(CASES)('opena2a $entry, when the Registry has a record of what it asks about', ({ entry, asks, found, names }) => {
+    const { routes, output, asked, all, dir } = runOf(recordName(entry));
+    expect(routes, output).toEqual([...(found ?? asks)].sort());
+    // The row has the words for what this run sent, as for the run without a record.
+    expect(unsaid(rowOf(entry), asked)).toEqual([]);
+    for (const request of all) {
+      expect(carried(request)).not.toContain(dir);
+      expect(carried(request)).not.toContain(LABEL);
+    }
+    if (names === '') expect(asked.map(carried).join('\n')).not.toMatch(new RegExp(`${PKG}|${PROJECT}`));
+    else if (entry !== 'verify') expect(asked.filter((request) => carried(request).includes(names))).toEqual(asked);
+  });
+
+  it('a record changes what only `trust` asks: every other entry sends the same requests with it and without', () => {
+    const sent = (name: string): string[] => runOf(name).asked.map(({ route, query, body }) => `${route} ${JSON.stringify({ ...query, ...body, hash: undefined, since: undefined, version: undefined })}`).sort();
+    const changed = CASES.filter(({ entry }) => JSON.stringify(sent(entry)) !== JSON.stringify(sent(recordName(entry)))).map(({ entry }) => entry);
+    expect(changed).toEqual(['trust [package]']);
+    expect(CASES.filter((c) => c.found).map((c) => c.entry)).toEqual(changed);
+  });
+
   it.each(Object.keys(OTHERS))('%s', (name) => {
     const { asks, names } = OTHERS[name];
     const { routes, output, asked, all } = runOf(name);
@@ -520,6 +629,16 @@ describe('the built CLI asks what the table says', () => {
     }
   });
 
+  it('a run that follows one that read the list of advisories asks nothing, as the row says', () => {
+    expect(rowOf('init').what).toContain(ADVISORIES_KEPT);
+    const source = fs.readFileSync(path.join(CLI_ROOT, 'src', 'util', 'advisories.ts'), 'utf-8');
+    expect(source).toContain('const CACHE_TTL_MS = 5 * 60 * 1000;');
+    expect(source).toContain("path.join(os.homedir(), '.opena2a', 'cache', 'advisories.json')");
+    for (const name of ['init after a run that read the list', 'review after a run that read the list']) expect(runOf(name).all, name).toEqual([]);
+    // A list that was not read is not kept: the run after a refusal asks again.
+    expect(runOf('init').routes).toEqual([ADVISORIES]);
+  });
+
   it('`detect --registry` sends the package name and the type of each server, and not its label', () => {
     const [{ body }] = runOf('detect --registry').asked;
     expect(body).toEqual({ packages: [{ name: PKG, type: 'mcp_server' }] });
@@ -527,6 +646,26 @@ describe('the built CLI asks what the table says', () => {
     for (const entry of ['mcp audit', 'mcp verify <server>']) {
       expect(runOf(entry).asked.map(({ query }) => query)).toEqual([expect.objectContaining({ name: PKG, type: 'mcp_server' })]);
       expect(rowOf(entry).what).toContain('The label a server has in your config file is not sent.');
+    }
+    // A server started from PyPI: `detect` sends its ecosystem too, and `mcp audit` does not ask about it.
+    const bodies = runOf('detect --registry, with a server from PyPI').asked.map(({ body }) => body);
+    expect(bodies).toEqual(expect.arrayContaining([{ packages: [{ name: PKG, type: 'mcp_server' }] }, { packages: [{ name: PYPI_PKG, type: 'mcp_server', ecosystem: 'pypi' }] }]));
+    expect(bodies).toHaveLength(2);
+    expect(rowOf('detect --registry').what).toContain('and for a PyPI package its ecosystem');
+    expect(runOf('mcp audit, with a server from PyPI').asked.map(({ query }) => query.name)).toEqual([PKG]);
+    expect(rowOf('mcp audit').what).toContain('once for each configured MCP server that is started from an npm package');
+  });
+
+  it('a target of `check`, `scan` and `secure` is sent under the name the row says', () => {
+    expect(rowOf('check <target>').what).toContain(TARGET_SENT);
+    for (const command of TARGET_COMMANDS) {
+      expect(rowOf(`${command} <target>`)).toBe(rowOf('check <target>'));
+      for (const [form, , name] of TARGET_FORMS) {
+        const { asked, output } = runOf(`${command} of ${form}`);
+        expect(refused(output), output).toBe(false);
+        expect(asked.map(({ query }) => query.name), `${command} of ${form}`).toEqual([name]);
+      }
+      expect(runOf(`${command} of ${OTHER_URL}`).all, command).toEqual([]);
     }
   });
 
@@ -549,6 +688,12 @@ describe('the built CLI asks what the table says', () => {
     }
     expect(what).toContain('the type `ai_tool`');
     expect(runOf('verify of one package').asked.map(({ route }) => route).sort()).toEqual([ORACLE, QUERY, QUERY]);
+    // A name with a scope goes without the type, and a package that is not installed is not asked about.
+    const scoped = runOf('verify of a package with a scope').asked;
+    expect(scoped.map(({ route }) => route).sort()).toEqual([ORACLE, QUERY, QUERY]);
+    expect(scoped.filter(({ query }) => 'type' in query)).toEqual([]);
+    expect(what).toContain('unless the name has a scope, the type `ai_tool`');
+    expect(what).toContain('that is installed');
   });
 
   it('`trust` and `claim` send the source their rows say, and `registry` the type it is given', () => {
@@ -556,6 +701,25 @@ describe('the built CLI asks what the table says', () => {
     expect(sources('trust [package]')).toEqual(['npm', 'pypi', 'github']);
     expect(rowOf('trust [package]').what).toContain('a source: `npm`, then `pypi` and `github` while the Registry has no record, or only the one given with `--source`');
     expect(sources('trust with a source')).toEqual(['pypi']);
+    // The case the passage once left out: the search finds the name, and the
+    // lookup is made again under every source, whatever `--source` was.
+    expect(sources('trust, when only the search has the name')).toEqual(['npm', 'pypi', 'github', 'npm', 'pypi', 'github']);
+    expect(sources('trust with a source, when only the search has the name')).toEqual(['pypi', 'npm', 'pypi', 'github']);
+    expect(rowOf('trust [package]').what).toContain(TRUST_AGAIN);
+    // A search that returns other names is followed by no lookup, and a record ends the run at the lookup that found it.
+    expect(sources('trust with a source, when the search has another name')).toEqual(['pypi']);
+    expect(sources(recordName('trust [package]'))).toEqual(['npm']);
+    expect(sources('trust with a source, when the Registry has a record')).toEqual(['pypi']);
+    // A GitHub URL: the repository's name, under `github` alone.
+    expect(sources('trust of a GitHub URL')).toEqual(['github']);
+    expect(rowOf('trust [package]').what).toContain(`${GITHUB_SENT} alone unless \`--source\` names another.`);
+    expect(sources('claim of a GitHub URL')).toEqual(['github']);
+    expect(rowOf('claim [package]').what).toContain(`${GITHUB_SENT} unless \`--source\` names another.`);
+    for (const name of ['trust of a GitHub URL', 'claim of a GitHub URL']) {
+      for (const request of runOf(name).asked) expect(carried(request)).not.toContain('https://');
+    }
+    expect(sources(recordName('claim [package]'))).toEqual(['npm']);
+    expect(sources('claim with a source, when the Registry has a record')).toEqual(['pypi']);
     expect(sources('claim [package]')).toEqual(['npm']);
     expect(rowOf('claim [package]').what).toContain('the source `npm`, or the one given with `--source`');
     expect(sources('claim with a source')).toEqual(['pypi']);
