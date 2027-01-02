@@ -163,6 +163,7 @@ import {
   loadCanonicalPatterns,
   loadCanonicalAllowlist,
   collectCatalogMatches, credentialTypeCount, describeMigrationOutcome,
+  type CanonicalCredentialPattern,
   type CredentialMatch,
 } from '../util/credential-patterns.js';
 import {
@@ -170,7 +171,7 @@ import {
   applyLivenessResults,
   type LivenessResult,
 } from '../util/drift-verification.js';
-import { scanMcpCredentials, scanAiConfigFiles } from '../util/ai-config.js';
+import { scanMcpCredentials, scanAiConfigFiles, loadMcpScanCatalog } from '../util/ai-config.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
 import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
@@ -246,6 +247,26 @@ function reportedLivenessResults(
   return reported;
 }
 
+/**
+ * The base the MCP scan numbered a match's name from: the prefix of the local
+ * pattern or of the catalog entry its findingId names. The name itself, less
+ * a number at its end, for a finding neither list holds.
+ */
+function envVarBaseOf(match: CredentialMatch, catalog: CanonicalCredentialPattern[]): string {
+  const local = CREDENTIAL_PATTERNS.find(p => p.id === match.findingId);
+  if (local) return local.envVarPrefix;
+  const entry = catalog.find(cp => `CRED-CAT-${cp.id}` === match.findingId);
+  return entry ? entry.envPrefix : match.envVar.replace(/_\d+$/, '');
+}
+
+/** The first of BASE, BASE_2, BASE_3, ... that `taken` does not hold. */
+function nextFreeEnvVarName(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}_${n}`)) n++;
+  return `${base}_${n}`;
+}
+
 // --- Core logic ---
 
 /**
@@ -275,14 +296,25 @@ export async function protect(options: ProtectOptions): Promise<number> {
 
   let matches = await scanForCredentials(targetDir);
 
-  // Also scan MCP config files (skipped by walkFiles due to dot-file/JSON filtering)
-  const mcpCreds = scanMcpCredentials(targetDir);
+  // Also scan MCP config files (skipped by walkFiles due to dot-file/JSON
+  // filtering), with the local patterns and then the catalog, loaded once here
+  // as the source walk loads it for itself; the two scores below use it too.
+  const mcpCatalog = await loadMcpScanCatalog();
+  const mcpCreds = scanMcpCredentials(targetDir, mcpCatalog);
+  // A value appears once, and no name is shared by two different values: each
+  // match is stored under its name, so a shared one would keep the later value
+  // only. The MCP scan numbered its names on its own, so one a source match
+  // already has goes to the next free name of its base; source matches keep theirs.
   const seenValues = new Set(matches.map(m => m.value));
+  const takenNames = new Set(matches.map(m => m.envVar));
   for (const mc of mcpCreds) {
-    if (!seenValues.has(mc.value)) {
-      matches.push(mc);
-      seenValues.add(mc.value);
+    if (seenValues.has(mc.value)) continue;
+    if (takenNames.has(mc.envVar)) {
+      mc.envVar = nextFreeEnvVarName(envVarBaseOf(mc, mcpCatalog.catalog), takenNames);
     }
+    matches.push(mc);
+    seenValues.add(mc.value);
+    takenNames.add(mc.envVar);
   }
 
   // Detect cryptographic key/cert files by extension (.key/.pem/.p12/.pfx + .crt/.cer).
@@ -311,7 +343,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
     for (const m of matches) {
       credsBySeverityBefore[m.severity] = (credsBySeverityBefore[m.severity] || 0) + 1;
     }
-    const checksBefore = runScoringChecks(targetDir, matches.length);
+    const checksBefore = runScoringChecks(targetDir, matches.length, mcpCatalog);
     scoreBefore = calculateSecurityScore(credsBySeverityBefore, checksBefore).score;
   } catch {
     // best-effort
@@ -656,7 +688,7 @@ export async function protect(options: ProtectOptions): Promise<number> {
       const sev = r.credential.severity;
       afterCredsBySeverity[sev] = (afterCredsBySeverity[sev] || 0) + 1;
     }
-    const checksAfter = runScoringChecks(targetDir, left.length);
+    const checksAfter = runScoringChecks(targetDir, left.length, mcpCatalog);
     scoreAfter = calculateSecurityScore(afterCredsBySeverity, checksAfter).score;
   } catch {
     // Score calculation is best-effort

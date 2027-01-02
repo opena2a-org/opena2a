@@ -87,6 +87,7 @@ vi.mock('../../src/shield/signing.js', () => ({
 vi.mock('../../src/util/credential-patterns.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/util/credential-patterns.js')>();
   return {
+    ...actual,
     quickCredentialScan: vi.fn(() => []),
     scanCredentialsWithCoverage: vi.fn(actual.scanCredentialsWithCoverage),
   };

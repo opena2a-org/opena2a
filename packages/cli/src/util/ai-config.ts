@@ -7,7 +7,19 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CREDENTIAL_PATTERNS, type CredentialMatch } from './credential-patterns.js';
+import {
+  CREDENTIAL_PATTERNS,
+  collectCatalogMatches,
+  deriveEnvVarName,
+  isSuppressedCredentialValue,
+  loadCanonicalAllowlist,
+  loadCanonicalPatterns,
+  loadKnownExampleKeys,
+  type CanonicalCredentialPattern,
+  type CredentialMatch,
+  type CredentialPattern,
+  type IsKnownExample,
+} from './credential-patterns.js';
 import { HARDEN_SOUL_LINE_DIGESTS } from './harden-soul-lines.js';
 import { leftOut, type PathSkip } from './project-policy.js';
 import { normaliseSoulLine, soulLineDigest } from './soul-line.js';
@@ -73,12 +85,122 @@ function withoutHardenSoulLines(content: string): string {
     .join('\n');
 }
 
+// --- MCP env values ---
+
+/**
+ * What the two MCP scans match an env value with, beside the local
+ * CREDENTIAL_PATTERNS. The caller loads the catalog and its allowlist once
+ * (loadMcpScanCatalog), as scanCredentialsWithCoverage does for the source
+ * walk. Without a catalog or its allowlist only the local patterns run.
+ */
+export interface McpScanOptions {
+  /** The project file's path rule: a config it leaves out is not read. */
+  skip?: PathSkip;
+  /** The canonical catalog; its entries in BREADTH_DETECT_IDS are matched. */
+  catalog?: CanonicalCredentialPattern[];
+  /** The catalog's allowlist of published examples and placeholders. */
+  isKnownExample?: IsKnownExample | null;
+  /** Published example values a local pattern match is dropped for. When
+   *  absent, no local match is dropped as a published example. */
+  knownExampleKeys?: ReadonlySet<string>;
+}
+
+let _catalogLoadFailureSaid = false;
+
+/**
+ * The catalog, its allowlist and its published example values, loaded once
+ * for the two MCP scans by their async caller (protect, init, shield init)
+ * through the dynamic import of credential-patterns.ts. Those loaders give an
+ * empty result when the package cannot be loaded; the shipped catalog and
+ * example set are never empty, so an empty one is a failed load. It is said
+ * once on the error stream, and the scans then run the local patterns only.
+ */
+export async function loadMcpScanCatalog(): Promise<Required<Omit<McpScanOptions, 'skip'>>> {
+  const catalog = await loadCanonicalPatterns();
+  const isKnownExample = await loadCanonicalAllowlist();
+  const knownExampleKeys = await loadKnownExampleKeys();
+  if ((catalog.length === 0 || !isKnownExample || knownExampleKeys.size === 0) && !_catalogLoadFailureSaid) {
+    _catalogLoadFailureSaid = true;
+    process.stderr.write(
+      'The credential catalog (@opena2a/credential-patterns) could not be loaded: MCP configs are matched ' +
+      'with the built-in patterns only, and a published example value is not left out.\n',
+    );
+  }
+  return { catalog, isKnownExample, knownExampleKeys };
+}
+
+/** A match of one env value and, for a local match, the pattern it came from. */
+interface EnvValueMatch {
+  match: CredentialMatch;
+  local: CredentialPattern | null;
+}
+
+/**
+ * Match one env value of an MCP server as the source walk matches a line:
+ * the local CREDENTIAL_PATTERNS first, then the catalog entries of
+ * BREADTH_DETECT_IDS through collectCatalogMatches. A local match whose value
+ * isSuppressedCredentialValue drops (a published example) is not reported, a
+ * catalog match its allowlist knows is not reported, and a value `seen`
+ * already holds for this file is reported once. The matches are added to
+ * `matches` and returned; their `line` is 1, the caller places them.
+ */
+function matchEnvValue(
+  strVal: string,
+  filePath: string,
+  options: McpScanOptions,
+  seen: Set<string>,
+  matches: CredentialMatch[],
+): EnvValueMatch[] {
+  const found: EnvValueMatch[] = [];
+  const knownExampleKeys = options.knownExampleKeys;
+
+  // One local match per env value, as before: the first value no rule drops.
+  local: for (const pattern of CREDENTIAL_PATTERNS) {
+    const flags = pattern.pattern.flags.includes('g') ? pattern.pattern.flags : pattern.pattern.flags + 'g';
+    for (const m of strVal.matchAll(new RegExp(pattern.pattern.source, flags))) {
+      const value = m[1] ?? m[0];
+      if (isSuppressedCredentialValue(value, pattern, knownExampleKeys)) continue;
+      const dedupKey = `${value}:${filePath}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const match: CredentialMatch = {
+        value,
+        filePath,
+        line: 1,
+        findingId: pattern.id,
+        envVar: deriveEnvVarName(pattern.envVarPrefix, matches),
+        severity: pattern.severity,
+        title: pattern.title,
+        explanation: pattern.explanation,
+        businessImpact: pattern.businessImpact,
+      };
+      matches.push(match);
+      found.push({ match, local: pattern });
+      break local;
+    }
+  }
+
+  // The catalog pass, deduplicated against the local match by `seen`.
+  const before = matches.length;
+  collectCatalogMatches([strVal], filePath, options.catalog ?? [], options.isKnownExample ?? null, seen, matches);
+  for (const match of matches.slice(before)) found.push({ match, local: null });
+
+  return found;
+}
+
+/** The JSON of a config file as an object, or null for anything else (null, an array, a string, a number). */
+function asConfigObject(parsed: unknown): Record<string, unknown> | null {
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    ? parsed as Record<string, unknown>
+    : null;
+}
+
 // --- Scan functions ---
 
 /**
  * Scan project-level MCP config files for high-risk servers and hardcoded credentials.
  */
-export function scanMcpConfig(dir: string, options: { skip?: PathSkip } = {}): AiConfigFinding[] {
+export function scanMcpConfig(dir: string, options: McpScanOptions = {}): AiConfigFinding[] {
   const findings: AiConfigFinding[] = [];
 
   for (const configFile of MCP_CONFIG_FILES) {
@@ -87,13 +209,15 @@ export function scanMcpConfig(dir: string, options: { skip?: PathSkip } = {}): A
     // The project file's path rule: a config it leaves out is not read.
     if (leftOut(options.skip, dir, configFile)) continue;
 
-    let parsed: Record<string, unknown>;
+    let parsed: Record<string, unknown> | null;
     try {
       const raw = fs.readFileSync(fullPath, 'utf-8');
-      parsed = JSON.parse(raw);
+      parsed = asConfigObject(JSON.parse(raw));
     } catch {
       continue; // Malformed JSON -- skip silently
     }
+    // JSON that is not an object holds no server: the next config is read.
+    if (!parsed) continue;
 
     const servers = (parsed['mcpServers'] ?? parsed['mcp_servers'] ?? {}) as Record<string, unknown>;
     if (typeof servers !== 'object' || servers === null) continue;
@@ -123,15 +247,11 @@ export function scanMcpConfig(dir: string, options: { skip?: PathSkip } = {}): A
         for (const [, val] of Object.entries(env)) {
           const strVal = String(val ?? '');
           if (strVal.startsWith('$') || strVal.length < 8) continue;
-          // Run full credential patterns against the value
-          for (const pattern of CREDENTIAL_PATTERNS) {
-            const re = new RegExp(pattern.pattern.source, pattern.pattern.flags);
-            if (re.test(strVal)) {
-              credServers.push(name);
-              break;
-            }
+          // The local patterns, then the catalog: either match names the server.
+          if (matchEnvValue(strVal, fullPath, options, new Set(), []).length > 0) {
+            credServers.push(name);
+            break;
           }
-          if (credServers.includes(name)) break;
         }
       }
     }
@@ -161,12 +281,13 @@ export function scanMcpConfig(dir: string, options: { skip?: PathSkip } = {}): A
 }
 
 /**
- * Deep-scan MCP config files for credentials using the full credential
- * pattern library. Returns CredentialMatch objects so they integrate
- * into the normal credential pipeline (scoring, grouping, protect).
+ * Deep-scan MCP config files for credentials: every env value of every
+ * server is matched with the local patterns and then with the catalog the
+ * caller passed (see McpScanOptions). Returns CredentialMatch objects so they
+ * integrate into the normal credential pipeline (scoring, grouping, protect).
  */
-export function scanMcpCredentials(dir: string): CredentialMatch[] {
-  return scanMcpCredentialsWithCoverage(dir).matches;
+export function scanMcpCredentials(dir: string, options: McpScanOptions = {}): CredentialMatch[] {
+  return scanMcpCredentialsWithCoverage(dir, options).matches;
 }
 
 export interface McpCredentialScan {
@@ -184,13 +305,15 @@ export interface McpCredentialScan {
    * counts it already, so it is left out here.
    */
   filesRead: number;
+  /** The configs `filesRead` counts, as MCP_CONFIG_FILES names them. */
+  configsRead: string[];
 }
 
 /** scanMcpCredentials, plus how many dot-named MCP configs it read. */
-export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: PathSkip } = {}): McpCredentialScan {
+export function scanMcpCredentialsWithCoverage(dir: string, options: McpScanOptions = {}): McpCredentialScan {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>();
-  let filesRead = 0;
+  const configsRead: string[] = [];
 
   for (const configFile of MCP_CONFIG_FILES) {
     const fullPath = path.join(dir, configFile);
@@ -204,17 +327,21 @@ export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: Pa
     } catch {
       continue; // A directory or an unreadable file: nothing was scanned.
     }
-    if (configFile.startsWith('.')) filesRead++;
+    if (configFile.startsWith('.')) configsRead.push(configFile);
 
-    let parsed: Record<string, unknown>;
+    let parsed: Record<string, unknown> | null;
     try {
-      parsed = JSON.parse(rawContent);
+      parsed = asConfigObject(JSON.parse(rawContent));
     } catch {
       continue;
     }
+    // JSON that is not an object holds no server: the next config is read.
+    if (!parsed) continue;
 
     const servers = (parsed['mcpServers'] ?? parsed['mcp_servers'] ?? {}) as Record<string, unknown>;
     if (typeof servers !== 'object' || servers === null) continue;
+
+    const lines = rawContent.split('\n');
 
     for (const [serverName, config] of Object.entries(servers)) {
       const cfg = config as Record<string, unknown> | undefined;
@@ -227,48 +354,20 @@ export function scanMcpCredentialsWithCoverage(dir: string, options: { skip?: Pa
         const strVal = String(val ?? '');
         if (strVal.startsWith('$') || strVal.length < 8) continue;
 
-        for (const pattern of CREDENTIAL_PATTERNS) {
-          const re = new RegExp(pattern.pattern.source, pattern.pattern.flags);
-          const match = re.exec(strVal);
-          if (!match) continue;
-
-          const value = match[1] ?? match[0];
-          const dedupKey = `${value}:${fullPath}`;
-          if (seen.has(dedupKey)) continue;
-          seen.add(dedupKey);
-
-          // Find the line number in the raw file
-          const lines = rawContent.split('\n');
-          let lineNum = 1;
-          for (let i = 0; i < lines.length; i++) {
-            if (lines[i].includes(value)) {
-              lineNum = i + 1;
-              break;
-            }
+        for (const { match, local } of matchEnvValue(strVal, fullPath, options, seen, matches)) {
+          // The line of the value in the raw file; 1 when it is not found as written.
+          const at = lines.findIndex(l => l.includes(match.value));
+          match.line = at === -1 ? 1 : at + 1;
+          match.title = `${match.title} (in MCP config)`;
+          if (local) {
+            match.explanation = `${local.explanation} Found in MCP server "${serverName}" env.${envKey} in ${configFile}.`;
           }
-
-          const base = pattern.envVarPrefix;
-          const existing = matches.filter(m => m.envVar.startsWith(base));
-          const envVar = existing.length === 0 ? base : `${base}_${existing.length + 1}`;
-
-          matches.push({
-            value,
-            filePath: fullPath,
-            line: lineNum,
-            findingId: pattern.id,
-            envVar,
-            severity: pattern.severity,
-            title: `${pattern.title} (in MCP config)`,
-            explanation: `${pattern.explanation} Found in MCP server "${serverName}" env.${envKey} in ${configFile}.`,
-            businessImpact: pattern.businessImpact,
-          });
-          break; // One pattern match per env value is enough
         }
       }
     }
   }
 
-  return { matches, filesRead };
+  return { matches, filesRead: configsRead.length, configsRead };
 }
 
 /**
