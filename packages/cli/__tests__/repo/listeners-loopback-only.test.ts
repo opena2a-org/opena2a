@@ -22,10 +22,18 @@
  *     `--publish-all` and the host network, in any file;
  *   - in a file that names docker, podman or nerdctl: every `-p`, `-P`,
  *     `--network`, and each string or template shaped like a port mapping;
- *   - a command line in one string that runs a container with those flags;
+ *   - in such a file, every string with a space in it is read word by word as
+ *     a command line or a piece of one, with its quotes taken off;
+ *   - a publish flag is read the same way in an argument and in a word of a
+ *     command line: `-p X`, `-pX`, `-p=X`, `--publish X`, `--publish=X`, `-P`,
+ *     `--publish-all`, and short flags in one argument (`-dp X`, `-itP`);
  *   - each entry of a `ports: [...]` list, in any file;
  *   - a port binding of the Docker API (`HostPort`, `PublishAllPorts`,
  *     `NetworkMode`).
+ *
+ * An options object states a host only under the one key that kind of call
+ * reads (HOST_KEY): Node.js does not read `hostname` in `listen({...})`, so a
+ * host given under it is no host.
  *
  * A host counts as stated when it is a string at the place, or a `const`
  * string that the name stands for in the scope of the place. Anything else
@@ -195,6 +203,80 @@ const MAPPING_SHAPE = /^(?:(?:\[[0-9a-f:.]+\]|[\w.]*):)?(?:\d+(?:-\d+)?)?:\d+(?:
 const PORTS_ENTRY_SHAPE = /^[\w.[\]:-]*\d(?:\/[a-z]+)?$/i;
 const USES_DGRAM = /(?:from\s+|require\(\s*|import\(\s*)['"](?:node:)?dgram['"]|\bcreateSocket\b/;
 
+/**
+ * The one key of an options object that each kind of call reads its bind host
+ * from. A host under any other key is not read by the call, which then binds
+ * every interface.
+ */
+const HOST_KEY = {
+  /** `listen({...})` of a net, http or https server, and of a framework built on them. */
+  listen: 'host',
+  /** `serve({...})` of Bun, Deno and @hono/node-server. */
+  serve: 'hostname',
+  /** `bind({...})` of a dgram socket. */
+  bind: 'address',
+  /** `new WebSocketServer({...})` of ws. */
+  WebSocketServer: 'host',
+} as const;
+
+/** The mapping of a publish flag stands in the argument that follows the flag. */
+const NEXT_ARGUMENT = Symbol('next argument');
+/** Short flags of a container run that take no value: another flag may follow in the same argument. */
+const SHORT_FLAGS_WITHOUT_VALUE = 'ditq';
+/** Short flags of a container run that take a value: the rest of the argument is that value. */
+const SHORT_FLAGS_WITH_VALUE = 'acehlmuvw';
+
+interface PublishFlag {
+  /** `-P` or `--publish-all`. */
+  everyPort: boolean;
+  /** The mapping joined to the flag, or where it stands; undefined when the flag takes none. */
+  mapping: string | typeof NEXT_ARGUMENT | undefined;
+  /** A short flag the finder does not know stands in front of a `p` or `P`. */
+  unread: boolean;
+}
+
+/**
+ * What one argument of a container command publishes, the way docker, podman
+ * and nerdctl read it: `--publish`, `--publish=X`, `--publish-all`, `-p`,
+ * `-pX`, `-p=X`, `-P`, and short flags in one argument (`-dp`, `-itp`, `-dP`,
+ * `-dpX`). Undefined when the argument is no publish flag.
+ */
+function publishFlagOf(argument: string): PublishFlag | undefined {
+  const long = /^--publish(?:=([\s\S]*))?$/.exec(argument);
+  if (long) return { everyPort: false, mapping: long[1] ? long[1] : NEXT_ARGUMENT, unread: false };
+  if (/^--publish-all(?:=(?!false$)[\s\S]*)?$/.test(argument)) return { everyPort: true, mapping: undefined, unread: false };
+  if (!/^-[A-Za-z]/.test(argument)) return undefined;
+  let everyPort = false;
+  for (let i = 1; i < argument.length; i++) {
+    const letter = argument[i];
+    const rest = argument.slice(i + 1);
+    if (letter === 'P') {
+      everyPort = true;
+    } else if (letter === 'p') {
+      if (rest === '' || rest === '=') return { everyPort, mapping: NEXT_ARGUMENT, unread: false };
+      if (rest.startsWith('=')) return { everyPort, mapping: rest.slice(1), unread: false };
+      // A mapping holds a port, a colon or a value put in: `-print` is no mapping.
+      if (/[\d:$]/.test(rest)) return { everyPort, mapping: rest, unread: false };
+      break;
+    } else if (SHORT_FLAGS_WITH_VALUE.includes(letter)) {
+      break;
+    } else if (!SHORT_FLAGS_WITHOUT_VALUE.includes(letter)) {
+      // Not a flag the finder knows: if a publish flag may follow it, that is not passed over.
+      if (/^[A-Za-z]*(?:[pP]$|p(?:=|.*[\d:$]))/.test(rest)) return { everyPort, mapping: undefined, unread: true };
+      break;
+    }
+  }
+  return everyPort ? { everyPort, mapping: undefined, unread: false } : undefined;
+}
+
+/** The words of a command line, or of a piece of one, with the quotes around and inside them taken off. */
+function wordsOf(line: string): string[] {
+  return line
+    .replace(/["'`\\]/g, '')
+    .split(/\s+/)
+    .filter(word => word !== '');
+}
+
 function unwrap(node: ts.Expression): ts.Expression {
   let current = node;
   while (
@@ -347,6 +429,15 @@ function findPlaces(file: string, text: string): Place[] {
   const UNREAD_HOST = 'the host is not a string stated in this file';
   const UNREAD_OPTIONS = 'the options are not written at the call: no host can be read';
   const LISTEN_AS_VALUE = 'listen is taken as a value and called elsewhere: no host can be read';
+  /** Why options that give no host under `hostKey` bind every interface. */
+  const noHostIn = (options: ts.ObjectLiteralExpression, hostKey: string): string => {
+    const other = [...new Set<string>(Object.values(HOST_KEY))].find(
+      key => key !== hostKey && property(options, [key]) !== undefined,
+    );
+    return other === undefined
+      ? NO_HOST
+      : `the host is given as \`${other}\`, which this call does not read (it reads \`${hostKey}\`): every interface is bound`;
+  };
 
   const addListenerWithHost = (node: ts.Node, hostNode: ts.Expression | typeof UNREADABLE): void => {
     const host = hostNode === UNREADABLE ? undefined : stringOf(hostNode);
@@ -355,16 +446,16 @@ function findPlaces(file: string, text: string): Place[] {
   };
 
   /** A listener whose arguments are (port, host, ...), (options) or (socket path). */
-  const addListener = (node: ts.Node, args: readonly ts.Expression[], hostKeys: string[]): void => {
+  const addListener = (node: ts.Node, args: readonly ts.Expression[], hostKey: string): void => {
     const first = args[0];
     const options = first === undefined ? undefined : objectOf(first);
     if (options !== undefined) {
-      const hostNode = property(options, hostKeys);
+      const hostNode = property(options, [hostKey]);
       if (hostNode !== undefined) return addListenerWithHost(node, hostNode);
       if (property(options, ['path']) !== undefined && property(options, ['port']) === undefined) {
         return add(node, 'listener', 'a local socket path', null);
       }
-      return add(node, 'listener', null, NO_HOST);
+      return add(node, 'listener', null, noHostIn(options, hostKey));
     }
     const firstString = first === undefined ? undefined : stringOf(first);
     if (firstString !== undefined && !/^\d+$/.test(firstString)) return add(node, 'listener', 'a local socket path', null);
@@ -381,11 +472,11 @@ function findPlaces(file: string, text: string): Place[] {
   };
 
   /** A listener configured by one options object, wherever it is in the arguments. */
-  const addOptionsListener = (node: ts.Node, args: readonly ts.Expression[], hostKeys: string[]): void => {
+  const addOptionsListener = (node: ts.Node, args: readonly ts.Expression[], hostKey: string): void => {
     const options = args.map(arg => objectOf(arg)).find(found => found !== undefined);
     if (options === undefined) return add(node, 'listener', null, args.length === 0 ? NO_HOST : UNREAD_OPTIONS);
-    const hostNode = property(options, hostKeys);
-    if (hostNode === undefined) add(node, 'listener', null, NO_HOST);
+    const hostNode = property(options, [hostKey]);
+    if (hostNode === undefined) add(node, 'listener', null, noHostIn(options, hostKey));
     else addListenerWithHost(node, hostNode);
   };
 
@@ -403,8 +494,8 @@ function findPlaces(file: string, text: string): Place[] {
         if (!isWebSocketServer || property(options, ['noServer', 'server']) !== undefined) return;
         return add(node, 'listener', null, UNREAD_OPTIONS);
       }
-      const hostNode = property(options, ['host']);
-      if (hostNode === undefined) add(node, 'listener', null, NO_HOST);
+      const hostNode = property(options, [HOST_KEY.WebSocketServer]);
+      if (hostNode === undefined) add(node, 'listener', null, noHostIn(options, HOST_KEY.WebSocketServer));
       else addListenerWithHost(node, hostNode);
       return;
     }
@@ -488,6 +579,8 @@ function findPlaces(file: string, text: string): Place[] {
     else addRunTime(place);
   };
 
+  const UNREAD_FLAGS = 'the short flags in this argument cannot be told apart: one of them may publish a port';
+
   /** One string that may be an argument of a container command. */
   const readContainerArgument = (node: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral): void => {
     const value = node.text;
@@ -496,24 +589,27 @@ function findPlaces(file: string, text: string): Place[] {
     const next = siblings === undefined ? undefined : siblings[siblings.indexOf(node) + 1];
     const nextString = next === undefined ? undefined : stringOf(next);
 
-    if (value === '-p' || value === '--publish') {
-      const nextIsFlag = nextString !== undefined && nextString.startsWith('-');
-      if (!runsContainer) {
-        // Not a file that runs containers: only a flag with a mapping after it is read.
-        if (nextString !== undefined && MAPPING_SHAPE.test(nextString)) readMappingValue(node.parent, next as ts.Expression);
-        return;
+    const flag = publishFlagOf(value);
+    if (flag !== undefined) {
+      // Outside a file that runs containers a short flag belongs to some other
+      // tool, unless a mapping stands after it; a long flag is read anywhere.
+      const long = value.startsWith('--');
+      if (flag.unread && runsContainer) add(node, 'published port', null, UNREAD_FLAGS);
+      if (flag.everyPort && (long || (runsContainer && siblings !== undefined))) add(node, 'published port', null, EVERY_PORT);
+      if (flag.mapping === NEXT_ARGUMENT) {
+        // A flag that ends with `=` takes its mapping from what is joined on.
+        if (value.endsWith('=')) {
+          if (long || runsContainer) addRunTime(node.parent);
+        } else if (!runsContainer) {
+          if (next !== undefined && nextString !== undefined && MAPPING_SHAPE.test(nextString)) readMappingValue(node.parent, next);
+        } else if (nextString === undefined || !nextString.startsWith('-')) {
+          if (next === undefined) addRunTime(node.parent);
+          else readMappingValue(node.parent, next);
+        }
+      } else if (flag.mapping !== undefined && (runsContainer || long || MAPPING_SHAPE.test(flag.mapping))) {
+        addMapping(node, flag.mapping);
       }
-      if (nextIsFlag) return;
-      if (next === undefined) return addRunTime(node.parent);
-      return readMappingValue(node.parent, next);
-    }
-    const joined = /^(?:-p=?(?=[\d[:])|--publish=)(.+)$/.exec(value);
-    if (joined && (runsContainer || value.startsWith('--publish=') || MAPPING_SHAPE.test(joined[1]))) {
-      return addMapping(node, joined[1]);
-    }
-    if (value === '--publish=' || (value === '-p=' && runsContainer)) return addRunTime(node.parent);
-    if (value === '--publish-all' || (value === '-P' && runsContainer && siblings !== undefined)) {
-      return add(node, 'published port', null, EVERY_PORT);
+      return;
     }
     if (/^--net(?:work)?=host$/.test(value)) return add(node, 'published port', null, HOST_NETWORK);
     if (value === '--network' || value === '--net' || value === '--network=' || value === '--net=') {
@@ -524,30 +620,60 @@ function findPlaces(file: string, text: string): Place[] {
     if (runsContainer && MAPPING_SHAPE.test(value) && !readAsMapping.has(node)) addMapping(node, value);
   };
 
-  /** A whole container command line held in one string. */
+  /**
+   * A container command line held in one string, or a piece of one. It is
+   * read word by word with its quotes taken off, so a quoted mapping and a
+   * flag inside a quoted command are read like any other. In a file that
+   * runs containers every such string is read: a piece that is joined to the
+   * command elsewhere names no container program itself.
+   */
   const readCommandLine = (node: ts.Node, line: string): void => {
-    if (!CONTAINER_COMMAND_LINE.test(line)) return;
-    for (const match of line.matchAll(/(?:^|\s)(?:-p|--publish)(?:=|\s+)([^\s'"`]+)/g)) {
-      if (match[1].includes('${')) addBuiltMapping(node, match[1].split('${')[0]);
-      else addMapping(node, match[1]);
-    }
-    // A flag the string ends with takes its mapping from what is joined on.
-    if (/(?:^|\s)(?:-p|--publish)[=\s]*[`'"]?$/.test(line)) addRunTime(node);
-    if (/(?:^|\s)(?:-P|--publish-all)(?=\s|$)/.test(line)) add(node, 'published port', null, EVERY_PORT);
-    if (/(?:^|\s)--net(?:work)?(?:=|\s+)host\b/.test(line)) add(node, 'published port', null, HOST_NETWORK);
-    else if (/(?:^|\s)--net(?:work)?(?:=|\s+)\$\{/.test(line)) add(node, 'published port', null, UNREAD_NETWORK, true);
+    if (!runsContainer && !CONTAINER_COMMAND_LINE.test(line)) return;
+    const words = wordsOf(line);
+    words.forEach((word, at) => {
+      const next: string | undefined = words[at + 1];
+      const flag = publishFlagOf(word);
+      if (flag !== undefined) {
+        if (flag.unread) add(node, 'published port', null, UNREAD_FLAGS);
+        if (flag.everyPort) add(node, 'published port', null, EVERY_PORT);
+        if (flag.mapping === undefined) return;
+        // A flag the string ends with takes its mapping from what is joined on.
+        const mapping = flag.mapping === NEXT_ARGUMENT ? (word.endsWith('=') ? undefined : next) : flag.mapping;
+        if (mapping === undefined) return addRunTime(node);
+        if (flag.mapping === NEXT_ARGUMENT && mapping.startsWith('-')) return;
+        if (mapping.includes('${')) addBuiltMapping(node, mapping.split('${')[0]);
+        else addMapping(node, mapping);
+        return;
+      }
+      const network = /^--net(?:work)?(?:=(.*))?$/.exec(word);
+      if (network) {
+        const value = network[1] === undefined ? next : network[1];
+        if (value !== undefined && /^host\b/.test(value)) add(node, 'published port', null, HOST_NETWORK);
+        else if (value === undefined || value === '' || value.startsWith('$')) add(node, 'published port', null, UNREAD_NETWORK, true);
+      }
+    });
   };
 
-  /** A template that is not a whole command line: a flag with its mapping, or a mapping. */
+  /** The text of a template with `${}` for each value put in, so that a word keeps what is written of it. */
+  const writtenOf = (node: ts.TemplateExpression): string =>
+    node.head.text + node.templateSpans.map(span => `\${}${span.literal.text}`).join('');
+
+  /** A template: a command line or a piece of one, a flag with its mapping, or a mapping. */
   const readTemplate = (node: ts.TemplateExpression): void => {
-    const source = node.getText(sf);
-    if (CONTAINER_COMMAND_LINE.test(source)) return readCommandLine(node, source);
     if (readAsMapping.has(node)) return;
-    const head = node.head.text;
-    const flag = /^(?:-p=?|--publish=)(.*)$/.exec(head);
-    if (flag && (runsContainer || head.startsWith('--publish='))) return addBuiltMapping(node, flag[1]);
-    if (/^--net(?:work)?=$/.test(head) && runsContainer) return add(node, 'published port', null, UNREAD_NETWORK, true);
-    if (runsContainer && MAPPING_SHAPE.test(shapeOf(node))) addBuiltMapping(node, head);
+    const written = writtenOf(node);
+    if (/\s/.test(written)) return readCommandLine(node, written);
+    const flag = publishFlagOf(written);
+    if (flag !== undefined) {
+      if (!runsContainer && !written.startsWith('--')) return;
+      if (flag.unread) add(node, 'published port', null, UNREAD_FLAGS);
+      if (flag.everyPort) add(node, 'published port', null, EVERY_PORT);
+      if (flag.mapping === NEXT_ARGUMENT) addRunTime(node);
+      else if (flag.mapping !== undefined) addBuiltMapping(node, flag.mapping.split('${')[0]);
+      return;
+    }
+    if (/^--net(?:work)?=$/.test(node.head.text) && runsContainer) return add(node, 'published port', null, UNREAD_NETWORK, true);
+    if (runsContainer && MAPPING_SHAPE.test(shapeOf(node))) addBuiltMapping(node, node.head.text);
   };
 
   /** Each entry of a `ports: [...]` list. */
@@ -588,9 +714,9 @@ function findPlaces(file: string, text: string): Place[] {
             : undefined;
       // By name alone, however the function was come by: imported, required,
       // taken apart from an object, or called on one.
-      if (method === 'listen') addListener(node, node.arguments, ['host', 'hostname']);
-      else if (method === 'serve') addOptionsListener(node, node.arguments, ['hostname', 'host']);
-      else if (method === 'bind' && usesDgram && !ts.isIdentifier(callee)) addListener(node, node.arguments, ['address']);
+      if (method === 'listen') addListener(node, node.arguments, HOST_KEY.listen);
+      else if (method === 'serve') addOptionsListener(node, node.arguments, HOST_KEY.serve);
+      else if (method === 'bind' && usesDgram && !ts.isIdentifier(callee)) addListener(node, node.arguments, HOST_KEY.bind);
     } else if (
       (ts.isPropertyAccessExpression(node) && node.name.text === 'listen') ||
       (ts.isElementAccessExpression(node) && isStringNode(node.argumentExpression) && node.argumentExpression.text === 'listen')
@@ -622,7 +748,7 @@ function findPlaces(file: string, text: string): Place[] {
     }
 
     if (isStringNode(node) && inExpression(node)) {
-      if (/\s/.test(node.text.trim())) readCommandLine(node, node.text);
+      if (/\s/.test(node.text)) readCommandLine(node, node.text);
       else readContainerArgument(node);
     } else if (ts.isTemplateExpression(node)) {
       readTemplate(node);
@@ -736,6 +862,14 @@ describe('listeners and published container ports are on loopback only', () => {
     ['every exposed port published', "spawn('docker', ['run', '-P', 'image']);", 'published port'],
     ['the host network', "spawn('docker', ['run', '--network', 'host', 'image']);", 'published port'],
     ['a command line in one string', "execSync('docker run -d -p 8080:80 image');", 'published port'],
+    ['a command line with short flags in one argument', "execSync('docker run -dp 8080:80 image');", 'published port'],
+    ['a command line with a quoted mapping', "execSync('docker run -p \"8080:80\" image');", 'published port'],
+    ['a command line inside a quoted command', "execSync('sh -c \"docker run -p 8080:80 image\"');", 'published port'],
+    ['a piece of a command line joined to the program', "execSync('docker ' + 'run -p 8080:80 image');", 'published port'],
+    ['short flags the finder does not know in front of a publish flag', "spawn('docker', ['run', '-xp', mapping, 'image']);", 'published port'],
+    ['a command line with a quoted host network', "execSync('docker run --network \"host\" image');", 'published port'],
+    ['a listen call whose host is under hostname', "server.listen({ port: 3000, hostname: '127.0.0.1' });", 'listener'],
+    ['a serve call whose hostname is under host', "serve({ fetch, port: 3000, host: '127.0.0.1' });", 'listener'],
     ['a ports list with no address', "const lab = { method: 'docker', ports: ['9000:9000'] };", 'published port'],
     ['a ports list on every interface', "const lab = { ports: ['0.0.0.0:9000:9000'] };", 'published port'],
     ['a ports list entry built on every interface', 'const lab = { ports: [`0.0.0.0:${port}:80`] };', 'published port'],
@@ -793,6 +927,122 @@ describe('listeners and published container ports are on loopback only', () => {
 
     expect(places.map(place => place.host)).toEqual([host]);
     expect(places[0].fault).toBeNull();
+  });
+
+  // Each way docker, podman and nerdctl take a publish flag. `X` stands for the mapping.
+  const PUBLISH_FORMS: { form: string; args: string[]; line: string }[] = [
+    { form: '-p X', args: ['-p', 'X'], line: '-p X' },
+    { form: '-pX', args: ['-pX'], line: '-pX' },
+    { form: '-p=X', args: ['-p=X'], line: '-p=X' },
+    { form: '-p "X"', args: ['-p', 'X'], line: '-p "X"' },
+    { form: "-p 'X'", args: ['-p', 'X'], line: "-p 'X'" },
+    { form: '-p="X"', args: ['-p=X'], line: '-p="X"' },
+    { form: '-dp X', args: ['-dp', 'X'], line: '-dp X' },
+    { form: '-itp X', args: ['-itp', 'X'], line: '-itp X' },
+    { form: '-dpX', args: ['-dpX'], line: '-dpX' },
+    { form: '-dp=X', args: ['-dp=X'], line: '-dp=X' },
+    { form: '-dp "X"', args: ['-dp', 'X'], line: '-dp "X"' },
+    { form: '--publish X', args: ['--publish', 'X'], line: '--publish X' },
+    { form: '--publish=X', args: ['--publish=X'], line: '--publish=X' },
+    { form: '--publish "X"', args: ['--publish', 'X'], line: '--publish "X"' },
+    { form: '--publish="X"', args: ['--publish=X'], line: '--publish="X"' },
+    { form: '-P', args: ['-P'], line: '-P' },
+    { form: '-dP', args: ['-dP'], line: '-dP' },
+    { form: '-itP', args: ['-itP'], line: '-itP' },
+    { form: '--publish-all', args: ['--publish-all'], line: '--publish-all' },
+  ];
+  /** A mapping written out is put in as it is; one built at run time is the variable `mapping`. */
+  const BUILT = 'built at run time';
+  const quoted = (text: string): string => JSON.stringify(text);
+  // Each place a publish flag can be written, one per reader of the finder.
+  const PUBLISH_CONTEXTS: { context: string; source: (program: string, form: (typeof PUBLISH_FORMS)[number], mapping: string) => string }[] = [
+    {
+      context: 'an argument array',
+      source: (program, { args }, mapping) => {
+        const written = args.map(arg => {
+          if (mapping !== BUILT) return quoted(arg.replace('X', mapping));
+          return arg === 'X' ? 'mapping' : arg.includes('X') ? `\`${arg.replace('X', '${mapping}')}\`` : quoted(arg);
+        });
+        return `spawn('${program}', ['run', '--rm', ${written.join(', ')}, 'image']);`;
+      },
+    },
+    {
+      context: 'a one-string command line',
+      source: (program, { line }, mapping) => {
+        const command = `${program} run --rm ${line} image`;
+        if (mapping !== BUILT || !command.includes('X')) return `execSync(${quoted(command.replace('X', mapping))});`;
+        const [front, back] = command.split('X');
+        return `execSync(${quoted(front)} + mapping + ${quoted(back)});`;
+      },
+    },
+    {
+      context: 'a template command line',
+      source: (program, { line }, mapping) =>
+        `execSync(\`${program} run --rm ${line.replace('X', mapping === BUILT ? '${mapping}' : mapping)} \${image}\`);`,
+    },
+  ];
+
+  it.each(PUBLISH_FORMS.flatMap(form => PUBLISH_CONTEXTS.map(context => [form.form, context.context, form, context] as const)))(
+    'the finder reads the publish flag %s in %s, and passes it only on loopback',
+    (_form, _context, form, { source }) => {
+      const takesMapping = form.line.includes('X');
+      for (const program of ['docker', 'podman', 'nerdctl']) {
+        const faulty = takesMapping ? ['8080:80', '0.0.0.0:8080:80', ':8080:80', '80', BUILT] : ['none'];
+        for (const mapping of faulty) {
+          const text = source(program, form, mapping);
+          const places = findPlaces('sample.ts', text);
+          expect(places.map(place => place.kind), text).toEqual(['published port']);
+          expect(places[0].fault, text).not.toBeNull();
+          expect(faultsOf(places), text).toHaveLength(1);
+        }
+        for (const mapping of takesMapping ? ['127.0.0.1:8080:80', '[::1]:8080:80', 'localhost:8080:80/tcp'] : []) {
+          const text = source(program, form, mapping);
+          const places = findPlaces('sample.ts', text);
+          expect(places.map(place => [place.kind, place.fault]), text).toEqual([['published port', null]]);
+        }
+      }
+    },
+  );
+
+  // The key each runtime reads the bind host from, written here from its
+  // documentation and not taken from the finder: net.Server.listen(options)
+  // of Node.js reads `host`; Bun.serve, Deno.serve and the serve of
+  // @hono/node-server read `hostname`; dgram's socket.bind(options) reads
+  // `address`; the WebSocketServer of ws reads `host`.
+  const HOST_KEY_THE_RUNTIME_READS: Record<keyof typeof HOST_KEY, { key: string; call: (key: string) => string }> = {
+    listen: { key: 'host', call: key => `server.listen({ port: 3000, ${key}: '127.0.0.1' });` },
+    serve: { key: 'hostname', call: key => `serve({ fetch, port: 3000, ${key}: '127.0.0.1' });` },
+    bind: {
+      key: 'address',
+      call: key => `import dgram from 'node:dgram';\ndgram.createSocket('udp4').bind({ port: 5353, ${key}: '127.0.0.1' });`,
+    },
+    WebSocketServer: { key: 'host', call: key => `new WebSocketServer({ port: 8080, ${key}: '127.0.0.1' });` },
+  };
+  /** Every key the finder accepts for some kind of call, and names a host is often given under by mistake. */
+  const HOST_KEYS_TRIED = [...new Set([...Object.values(HOST_KEY), 'host', 'hostname', 'address', 'ip', 'bind', 'interface'])];
+
+  it.each(
+    (Object.keys(HOST_KEY) as (keyof typeof HOST_KEY)[]).flatMap(kind => HOST_KEYS_TRIED.map(key => [kind, key] as const)),
+  )('the finder reads the host of a %s call from the key the runtime reads, and %s is that key or a fault', (kind, key) => {
+    const runtime = HOST_KEY_THE_RUNTIME_READS[kind];
+    expect(runtime, `no sample for the ${kind} call`).toBeDefined();
+
+    const places = findPlaces('sample.ts', runtime.call(key));
+
+    expect(places.map(place => place.kind)).toEqual(['listener']);
+    if (key === runtime.key) expect([places[0].host, places[0].fault]).toEqual(['127.0.0.1', null]);
+    else expect([places[0].host, faultsOf(places).length]).toEqual([null, 1]);
+  });
+
+  it('the finder takes the host key of every kind of call from HOST_KEY', () => {
+    expect(Object.keys(HOST_KEY).sort()).toEqual(Object.keys(HOST_KEY_THE_RUNTIME_READS).sort());
+
+    // Each call in the finder that reads a host from options names its key in HOST_KEY.
+    const finder = fs.readFileSync(__filename, 'utf-8').split('\nconst SOURCE_FILE = ')[0];
+    const keysGiven = [...finder.matchAll(/add(?:Options)?Listener\(node, node\.arguments, ([^)]*)\)/g)].map(match => match[1]);
+    expect(keysGiven.sort()).toEqual(['HOST_KEY.bind', 'HOST_KEY.listen', 'HOST_KEY.serve']);
+    const keysRead = [...finder.matchAll(/property\(options, \[([^\]]*)\]\)/g)].map(match => match[1]);
+    expect([...new Set(keysRead)].sort()).toEqual(["'noServer', 'server'", "'path'", "'port'", 'HOST_KEY.WebSocketServer', 'hostKey', 'key']);
   });
 
   it('the finder does not take another tool\'s -p, or text about docker, for a published port', () => {
