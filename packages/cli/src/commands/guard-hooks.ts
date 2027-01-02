@@ -5,8 +5,10 @@
  * before each commit, preventing commits when config files have been tampered.
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { buildChildEnv } from '../util/child-env.js';
 import { bold, green, yellow, red, dim } from '../util/colors.js';
 import { getVersion } from '../util/version.js';
 
@@ -21,6 +23,7 @@ export interface InstallResult {
 
 // --- Constants ---
 
+const HOOK_NAME = 'pre-commit';
 const HOOK_MARKER = '# opena2a-guard pre-commit hook';
 const HOOK_END_MARKER = '# end opena2a-guard pre-commit hook';
 
@@ -61,11 +64,83 @@ function getHookScript(): string {
   ].join('\n');
 }
 
+// --- Hook location ---
+
+function sameDirectory(a: string, b: string): boolean {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The environment git is asked in: the base every child gets, and the
+ * variables that hand git its configuration, which decide the folder.
+ *
+ * Those pass by exact name. `GIT_CONFIG_KEY_<n>` reads like a credential to
+ * the name guard, and git refuses a `GIT_CONFIG_COUNT` that lacks its keys.
+ * They are git's own settings, handed to git, for a query that stays local.
+ *
+ * GIT_DIR and its like do not pass: set by a calling hook, they would make
+ * git answer for another repository than the one at targetDir.
+ */
+function hooksQueryEnv(): NodeJS.ProcessEnv {
+  return buildChildEnv({
+    allow: Object.keys(process.env).filter(name => /^GIT_CONFIG_/i.test(name)),
+    ignoreOverride: true,
+  });
+}
+
+/**
+ * The folder git runs hooks from for the repository whose top level is
+ * `targetDir`, or null when `targetDir` holds no `.git`.
+ *
+ * Git is asked, because only git knows: the folder is not `.git/hooks` when
+ * `core.hooksPath` is set, nor in a linked worktree, where `.git` is a file.
+ * A hook written anywhere else never runs and says nothing.
+ *
+ * `.git/hooks` is the answer only when git gives none for `targetDir` itself
+ * (git is not installed, or the `.git` directory is not a repository yet).
+ */
+function hooksDirOf(targetDir: string): string | null {
+  const root = path.resolve(targetDir);
+  const dotGit = path.join(root, '.git');
+  if (!fs.existsSync(dotGit)) return null;
+
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', root, '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel', '--git-path', 'hooks'],
+      {
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10_000,
+        env: hooksQueryEnv(),
+      },
+    );
+    const [top, hooks] = out.split(/\r?\n/);
+    // A `.git` that is no repository makes git answer for a repository
+    // further up. That answer is about another tree, and is not used.
+    if (top && hooks && sameDirectory(top, root)) return path.resolve(root, hooks);
+  } catch {
+    // No answer from git: fall through.
+  }
+
+  return fs.statSync(dotGit).isDirectory() ? path.join(dotGit, 'hooks') : null;
+}
+
+/** The hook file git runs on a commit in `targetDir`, or null: see hooksDirOf. */
+function hookPathOf(targetDir: string): string | null {
+  const hooksDir = hooksDirOf(targetDir);
+  return hooksDir === null ? null : path.join(hooksDir, HOOK_NAME);
+}
+
 // --- Install ---
 
 function installPreCommitHook(targetDir: string): InstallResult {
-  const gitDir = path.join(targetDir, '.git');
-  if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) {
+  const hooksDir = hooksDirOf(targetDir);
+  if (hooksDir === null) {
     return {
       installed: false,
       path: '',
@@ -74,10 +149,9 @@ function installPreCommitHook(targetDir: string): InstallResult {
     };
   }
 
-  const hooksDir = path.join(gitDir, 'hooks');
   fs.mkdirSync(hooksDir, { recursive: true });
 
-  const hookPath = path.join(hooksDir, 'pre-commit');
+  const hookPath = path.join(hooksDir, HOOK_NAME);
   const hookScript = getHookScript();
   let appended = false;
 
@@ -125,8 +199,8 @@ function installPreCommitHook(targetDir: string): InstallResult {
 // --- Uninstall ---
 
 function uninstallPreCommitHook(targetDir: string): boolean {
-  const hookPath = path.join(targetDir, '.git', 'hooks', 'pre-commit');
-  if (!fs.existsSync(hookPath)) return false;
+  const hookPath = hookPathOf(targetDir);
+  if (hookPath === null || !fs.existsSync(hookPath)) return false;
 
   const content = fs.readFileSync(hookPath, 'utf-8');
   if (!content.includes(HOOK_MARKER)) return false;
@@ -152,8 +226,8 @@ function uninstallPreCommitHook(targetDir: string): boolean {
 // --- Status ---
 
 function isHookInstalled(targetDir: string): boolean {
-  const hookPath = path.join(targetDir, '.git', 'hooks', 'pre-commit');
-  if (!fs.existsSync(hookPath)) return false;
+  const hookPath = hookPathOf(targetDir);
+  if (hookPath === null || !fs.existsSync(hookPath)) return false;
   const content = fs.readFileSync(hookPath, 'utf-8');
   return content.includes(HOOK_MARKER);
 }
@@ -174,8 +248,8 @@ function verifyLinesOf(block: string): string[] {
  * getHookScript writes today. False when no block is installed.
  */
 function isHookCurrent(targetDir: string): boolean {
-  const hookPath = path.join(targetDir, '.git', 'hooks', 'pre-commit');
-  if (!fs.existsSync(hookPath)) return false;
+  const hookPath = hookPathOf(targetDir);
+  if (hookPath === null || !fs.existsSync(hookPath)) return false;
   const content = fs.readFileSync(hookPath, 'utf-8');
   const start = content.indexOf(HOOK_MARKER);
   if (start < 0) return false;
@@ -239,6 +313,7 @@ export async function guardHook(
 // --- Testable internals ---
 
 export const _internals = {
+  HOOK_NAME,
   HOOK_MARKER,
   HOOK_END_MARKER,
   getVerifyLine,
