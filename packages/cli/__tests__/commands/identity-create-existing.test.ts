@@ -311,7 +311,10 @@ describe('opena2a identity create, where an identity already exists (from the bu
       for (const args of [['--name', 'first'], ['--name', 'second'], ['--name', 'first', '--type', 'custom'], ['--name', 'first', '--format', 'json']]) {
         const refused = cli('identity', 'create', ...args);
         expect(refused.code, args.join(' ')).toBe(1);
-        expect(refused.err).toContain(`An identity file already exists at ${fs.realpathSync(identityFile())}, but ${says}.`);
+        // The path is printed as OPENA2A_HOME names it, symbolic links not
+        // followed: a temporary folder behind a link (/var/folders on macOS)
+        // reads here as it was given.
+        expect(refused.err).toContain(`An identity file already exists at ${identityFile()}, but ${says}.`);
         expect(refused.err).toContain(REFUSED);
         expect(refused.out).toBe('');
         expect(bytes().equals(spoiled)).toBe(true);
