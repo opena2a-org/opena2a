@@ -109,6 +109,15 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
     maxSimultaneousChildren: 1,
     spawns: 'execSync(cmd, { shell: /bin/sh })',
   },
+  'commands/init-fix-command.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js init [<dir>]) in a scratch HOME, TMPDIR and cwd with ' +
+      'OPENA2A_TELEMETRY=off and OPENA2A_ADVISORIES=off, then spawnSync(sh -c <each printed ' +
+      'Fix line for opena2a protect>) with a stand-in opena2a first on PATH that records its ' +
+      'words and starts nothing, one at a time',
+  },
   'commands/protect-noninteractive-and-rollback.test.ts': {
     shape: 'sync',
     maxSimultaneousChildren: 1,
