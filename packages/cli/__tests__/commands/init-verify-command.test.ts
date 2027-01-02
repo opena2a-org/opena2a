@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFileSync, execSync } from 'node:child_process';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -500,4 +500,221 @@ describe('init drift callout', () => {
     expect(fixes.length).toBeGreaterThanOrEqual(2);
     for (const line of fixes) expect(line).toMatch(/^Fix: +opena2a protect$/);
   });
+});
+
+// The README's quick start runs `npx opena2a-cli init my-agent` from the
+// directory that holds `my-agent`, and the Verify under a finding is there to
+// be copied into that same shell. So the built command (dist/index.js, `npm
+// run build` first) is run the three ways a person runs it, and every Verify
+// line it prints is handed to `sh -c` exactly as printed, in the directory
+// init was run in. A path written from the project's folder does not resolve
+// there, and a path left bare or in double quotes lets a file name of the
+// assessed project split into words or run as a command.
+//
+// init prints one Verify for a finding, over the first file that holds the
+// key, so beside the project that holds the key in every file there is one
+// project for each file, where that file alone holds it.
+describe('the Verify init prints runs as printed from the directory init was run in', () => {
+  const CLI_PATH = path.resolve(__dirname, '../../dist/index.js');
+  const PROJECT = 'my-agent';
+  /** What the `$(...)` in a file name creates if a shell runs it. */
+  const MARKER = 'VERIFY-RAN-A-FILE-NAME';
+  // A made-up key, joined here so that no line of this file holds one.
+  const KEY = [['sk', 'ant', 'api03'].join('-'), 'Vx7'.repeat(30)].join('-');
+
+  interface Placed {
+    /** The file, from the project's folder. */
+    rel: string;
+    /** The line of the file that holds the key, from 1. */
+    line: number;
+    /** That line, without its newline. */
+    text: string;
+  }
+
+  const PLACES: Placed[] = [
+    { rel: 'src/agent.js', line: 1, text: `const first = "${KEY}";` },
+    { rel: 'src/lib/client.js', line: 6, text: `  const several = "${KEY}"; // six lines down` },
+    { rel: 'src/my notes.js', line: 2, text: `const spaced = "${KEY}";` },
+    { rel: `src/it's $(touch ${MARKER}).js`, line: 3, text: `const quoted = "${KEY}";` },
+  ];
+  const QUOTED = PLACES[3];
+
+  let scratch: string;
+  let home: string;
+  /** One line for every run of init, and one for every request it tried to make; see `noNetwork`. */
+  let requests: string;
+  let noNetwork: string;
+  let projects = 0;
+
+  beforeAll(() => {
+    scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'init-verify-as-printed-')));
+    home = path.join(scratch, 'home');
+    fs.mkdirSync(home);
+    requests = path.join(scratch, 'requests.log');
+    // Loaded into the command before it starts. init looks for a local model
+    // server on two loopback ports; here that look is refused before a socket
+    // opens, so no finding depends on what this machine runs, and a socket
+    // connected any other way is recorded and closed unconnected.
+    noNetwork = path.join(scratch, 'no-network.cjs');
+    fs.writeFileSync(noNetwork, [
+      `const fs = require('node:fs');`,
+      `const net = require('node:net');`,
+      `const note = (line) => fs.appendFileSync(${JSON.stringify(requests)}, line + '\\n');`,
+      `note('loaded');`,
+      `globalThis.fetch = async (input) => {`,
+      `  note('fetch ' + String(input && input.url ? input.url : input));`,
+      `  throw new TypeError('fetch failed');`,
+      `};`,
+      `net.Socket.prototype.connect = function (...args) {`,
+      `  note('socket ' + JSON.stringify(args[0]));`,
+      `  this.destroy(new Error('the network is off in this test'));`,
+      `  return this;`,
+      `};`,
+      '',
+    ].join('\n'));
+  });
+
+  afterAll(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /**
+   * A project folder `my-agent` under a parent of its own, holding the key in
+   * `places`. Returns null where the file system refuses the name with `'`
+   * and `$(...)`.
+   */
+  function buildProject(places: Placed[]): { parent: string; project: string } | null {
+    const parent = path.join(scratch, `parent-${++projects}`);
+    const project = path.join(parent, PROJECT);
+    fs.mkdirSync(path.join(project, 'src', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({ name: PROJECT, version: '1.0.0' }) + '\n');
+    fs.writeFileSync(path.join(project, '.gitignore'), '.env\nnode_modules\n');
+    for (const place of places) {
+      const lines = Array.from({ length: place.line + 2 }, (_, i) => `// line ${i + 1}`);
+      lines[place.line - 1] = place.text;
+      try {
+        fs.writeFileSync(path.join(project, place.rel), lines.join('\n') + '\n');
+      } catch (err) {
+        if (place !== QUOTED) throw err;
+        return null;
+      }
+    }
+    return { parent, project };
+  }
+
+  /** Every file below `dir` whose name is the marker's. */
+  function markers(dir: string): string[] {
+    const found: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const child = path.join(dir, entry.name);
+      if (entry.isDirectory()) found.push(...markers(child));
+      else if (entry.name === MARKER) found.push(child);
+    }
+    return found;
+  }
+
+  /** Run the built init in `cwd` and return the command of every Verify line. */
+  function verifyCommands(cwd: string, args: string[]): string[] {
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      USERPROFILE: home,
+      TMPDIR: scratch,
+      NO_COLOR: '1',
+      OPENA2A_TELEMETRY: 'off',
+      OPENA2A_ADVISORIES: 'off',
+    };
+    const run = spawnSync(process.execPath, ['--require', noNetwork, CLI_PATH, 'init', ...args], {
+      cwd,
+      env,
+      encoding: 'utf-8',
+      timeout: 60_000,
+    });
+    if (run.error) throw run.error;
+    expect(run.signal, run.stderr).toBeNull();
+    // The run loaded `noNetwork`, and connected no socket.
+    const noted = fs.existsSync(requests) ? fs.readFileSync(requests, 'utf-8').split('\n').filter(Boolean) : [];
+    fs.rmSync(requests, { force: true });
+    expect(noted[0]).toBe('loaded');
+    expect(noted.filter(line => line.startsWith('socket '))).toEqual([]);
+    return run.stdout.replace(ANSI, '').split('\n')
+      .map(l => l.trim())
+      .filter(l => l.startsWith('Verify:'))
+      .map(l => l.slice('Verify:'.length).trim());
+  }
+
+  /** Run one printed command in a POSIX shell in `cwd`, exactly as printed. */
+  function runAsPrinted(cwd: string, command: string): { status: number | null; stdout: string; stderr: string } {
+    const run = spawnSync('sh', ['-c', command], {
+      cwd,
+      env: { PATH: process.env.PATH ?? '', HOME: home },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    if (run.error) throw run.error;
+    return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+  }
+
+  /** The three ways init is run: where it is typed, and what is typed after `init`. */
+  const WAYS: [string, (p: { parent: string; project: string }) => { cwd: string; args: string[] }][] = [
+    ['from the parent directory with the project named, as the README shows', p => ({ cwd: p.parent, args: [PROJECT] })],
+    ['inside the project with no path', p => ({ cwd: p.project, args: [] })],
+    ['from an unrelated directory with an absolute path', p => {
+      const cwd = path.join(scratch, `unrelated-${projects}`);
+      fs.mkdirSync(cwd, { recursive: true });
+      return { cwd, args: [p.project] };
+    }],
+  ];
+
+  /**
+   * Run init each of the three ways over a project that holds the key in
+   * `places`, run every Verify it prints, and hold each to a line that holds
+   * the key: the one line, when one file holds it. Returns false, with
+   * nothing run, where the project could not be built.
+   */
+  function expectVerifyRuns(places: Placed[]): boolean {
+    const built = buildProject(places);
+    if (!built) return false;
+    const keyLines = places.map(p => `${p.text}\n`);
+    for (const [way, typed] of WAYS) {
+      const { cwd, args } = typed(built);
+      const commands = verifyCommands(cwd, args);
+      expect(commands.length, `${way}: init printed no Verify line`).toBeGreaterThan(0);
+      for (const command of commands) {
+        const ran = runAsPrinted(cwd, command);
+        const told = `${way}: ${command}\n${ran.stderr}`;
+        expect(ran.status, told).toBe(0);
+        expect(keyLines, told).toContain(ran.stdout);
+        if (places.length === 1) expect(ran.stdout, told).toBe(keyLines[0]);
+      }
+    }
+    expect(markers(scratch)).toEqual([]);
+    return true;
+  }
+
+  it('the harness can fail: a double-quoted name runs its $(...) and a path from the project folder is not found', (ctx) => {
+    const built = buildProject([PLACES[0], QUOTED]);
+    if (!built) {
+      ctx.skip();
+      return;
+    }
+    const ran = runAsPrinted(built.parent, `sed -n '${QUOTED.line}p' "${PROJECT}/${QUOTED.rel}"`);
+    expect(ran.status).not.toBe(0);
+    expect(markers(scratch)).toEqual([path.join(built.parent, MARKER)]);
+    fs.rmSync(path.join(built.parent, MARKER));
+
+    const fromProject = runAsPrinted(built.parent, `sed -n '1p' src/agent.js`);
+    expect(fromProject.status).not.toBe(0);
+  });
+
+  it('with the key in every file, each printed Verify prints a line that holds the key', () => {
+    // Where the quoted name is refused, the other three files still stand.
+    if (!expectVerifyRuns(PLACES)) expect(expectVerifyRuns(PLACES.slice(0, 3))).toBe(true);
+  }, 180_000);
+
+  for (const place of PLACES) {
+    it(`with the key in ${JSON.stringify(place.rel)} alone on line ${place.line}, the printed Verify prints that line`, (ctx) => {
+      if (!expectVerifyRuns([place])) ctx.skip();
+    }, 180_000);
+  }
 });
