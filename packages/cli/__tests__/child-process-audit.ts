@@ -564,4 +564,12 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'protect <dir> --dry-run --ci --format json) in a scratch HOME, TMPDIR and cwd with ' +
       'OPENA2A_TELEMETRY=off, one at a time',
   },
+  'commands/init-target-path.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js init <a path that is missing | a file | an empty folder> ' +
+      '[--json]) in a scratch HOME, TMPDIR and cwd with OPENA2A_TELEMETRY=off and ' +
+      'OPENA2A_ADVISORIES=off, one at a time',
+  },
 };
