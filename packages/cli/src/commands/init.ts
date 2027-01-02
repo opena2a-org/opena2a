@@ -161,6 +161,29 @@ interface InitReport {
 
 // --- Core ---
 
+/**
+ * Why init cannot scan a target, or null when it can: the path is not there,
+ * or it is there and is not a directory (a link to a directory is one). A
+ * path that cannot be looked at reads as not found, as it did before.
+ */
+function unscannableTarget(targetDir: string): { error: string; title: string; detail?: string } | null {
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(targetDir, { throwIfNoEntry: false });
+  } catch {
+    stat = undefined;
+  }
+  if (!stat) return { error: 'directory-not-found', title: 'Directory not found' };
+  if (!stat.isDirectory()) {
+    return {
+      error: 'not-a-directory',
+      title: 'Not a directory',
+      detail: 'opena2a init expects a folder to scan, and this path is not one.',
+    };
+  }
+  return null;
+}
+
 export async function init(options: InitOptions): Promise<number> {
   // Refuse an output format init cannot produce before scanning anything.
   // The global `--format` advertises `sarif`, and it used to fall through to
@@ -176,15 +199,21 @@ export async function init(options: InitOptions): Promise<number> {
 
   const targetDir = path.resolve(options.targetDir ?? process.cwd());
 
-  if (!fs.existsSync(targetDir)) {
+  // A target init cannot scan ends the command before any scan: a path that
+  // is not there, and a path that is there and is not a directory. Only the
+  // first was checked, so a regular file was assessed as an empty project,
+  // with a score and exit 0 for a tree that was never read.
+  const refusal = unscannableTarget(targetDir);
+  if (refusal) {
     if (options.format === 'json') {
       process.stdout.write(JSON.stringify({
-        error: 'directory-not-found',
+        error: refusal.error,
         directory: targetDir,
-        message: `Directory not found: ${targetDir}`,
+        message: `${refusal.title}: ${targetDir}`,
       }) + '\n');
     } else {
-      process.stderr.write(red(`Directory not found: ${targetDir}\n`));
+      process.stderr.write(red(`${refusal.title}: ${targetDir}\n`));
+      if (refusal.detail) process.stderr.write(`  ${refusal.detail}\n`);
       process.stderr.write('\n');
       process.stderr.write(dim('  Next steps:\n'));
       process.stderr.write(dim('    Scan the current directory:  opena2a init\n'));
