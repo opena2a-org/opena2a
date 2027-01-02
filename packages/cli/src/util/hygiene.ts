@@ -10,14 +10,16 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { scanMcpConfig, scanAiConfigFiles } from './ai-config.js';
+import { scanMcpConfig, scanAiConfigFiles, type McpScanOptions } from './ai-config.js';
 import type { HygieneCheck } from './scoring.js';
 
 /**
  * Run hygiene checks needed for security scoring.
- * Fast and synchronous (no network calls).
+ * Fast and synchronous (no network calls). `mcp` is the catalog the async
+ * caller loaded (loadMcpScanCatalog): the MCP config scan matches env values
+ * with it, as init's does. Without it only the local patterns run.
  */
-export function runScoringChecks(dir: string, credCount: number): HygieneCheck[] {
+export function runScoringChecks(dir: string, credCount: number, mcp: McpScanOptions = {}): HygieneCheck[] {
   const checks: HygieneCheck[] = [];
 
   // Credential scan result
@@ -77,7 +79,7 @@ export function runScoringChecks(dir: string, credCount: number): HygieneCheck[]
   // MCP config findings — pass `items` through so the score model can read
   // structured server counts instead of parsing the user-facing detail
   // string. Closes #125.
-  for (const f of scanMcpConfig(dir)) {
+  for (const f of scanMcpConfig(dir, mcp)) {
     checks.push({ label: f.label, status: f.status, detail: f.detail, ...(f.items ? { items: f.items } : {}) });
   }
 

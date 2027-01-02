@@ -21,6 +21,7 @@ import { bold, dim, green, yellow, red, cyan } from '../util/colors.js';
 import { Spinner } from '../util/spinner.js';
 import { getAimCoreDir, displayAimCoreDir } from '../util/aim-core-dir.js';
 import { runtimeInitSilent, isGeneratedInitConfig } from '../commands/runtime.js';
+import { scanMcpCredentialsWithCoverage, loadMcpScanCatalog } from '../util/ai-config.js';
 
 /**
  * The rerun the credential audit suggests when it read no file. The directory
@@ -46,8 +47,13 @@ interface InitResult {
   /** Files the credential audit opened and read; null when the audit did not
    *  run. Zero findings over zero files is "nothing examined", not "clean". */
   credentialFilesScanned: number | null;
-  /** `Policy generation` is `skipped` when the policy already on disk was kept. */
-  steps: { name: string; status: 'done' | 'skipped' | 'warn' }[];
+  /** Credentials the audit found, in source files and in MCP configs. */
+  credentialFindings: number;
+  /** `Policy generation` is `skipped` when the policy already on disk was kept.
+   *  `mcpConfigsScanned` is present, and false, only on a `Credential audit`
+   *  whose scan of the MCP configs failed: the step is `warn`, and the files
+   *  the source audit read are all that was examined. */
+  steps: { name: string; status: 'done' | 'skipped' | 'warn'; mcpConfigsScanned?: false }[];
 }
 
 export async function shieldInit(options: {
@@ -106,19 +112,52 @@ export async function shieldInit(options: {
   if (isText) process.stdout.write(bold('Step 2: Credential Audit\n'));
   let credentialFindings = 0;
   let credentialFilesScanned: number | null = null;
+  // The message of the error that stopped the scan of the MCP configs; null
+  // when that scan ran to its end.
+  let mcpScanError: string | null = null;
   try {
     const { scanCredentialsWithCoverage } = await import('../util/credential-patterns.js');
     // A file an earlier init wrote here is scanned but not counted: on a
     // second run over a directory of skipped files it is all the audit reads,
     // and reading it says nothing about the user's code.
     const ownFiles: string[] = [];
-    const { matches, filesScanned } = await scanCredentialsWithCoverage(targetDir, {
+    const sourceScan = await scanCredentialsWithCoverage(targetDir, {
       notCounted: (filePath, content) => {
         const own = isShieldInitOutput(targetDir, filePath, content);
         if (own) ownFiles.push(relative(targetDir, filePath));
         return own;
       },
     });
+    const matches = sourceScan.matches;
+    let filesScanned = sourceScan.filesScanned;
+    // The MCP configs, as `opena2a init` adds them: the source walk skips the
+    // dot-named ones, so their matches are added by value and the configs
+    // this scan alone read are added to the count. A scan that throws leaves
+    // the source audit's findings standing and is reported below, so the
+    // step does not read as clean.
+    try {
+      const mcpScan = scanMcpCredentialsWithCoverage(targetDir, await loadMcpScanCatalog());
+      const seenValues = new Set(matches.map(m => m.value));
+      for (const mc of mcpScan.matches) {
+        if (seenValues.has(mc.value)) continue;
+        matches.push(mc);
+        seenValues.add(mc.value);
+      }
+      // A config an earlier init wrote is read but not counted, like the
+      // files of the walk above.
+      const ownConfigs = mcpScan.configsRead.filter(name => {
+        const filePath = join(targetDir, name);
+        try {
+          return isShieldInitOutput(targetDir, filePath, readFileSync(filePath, 'utf-8'));
+        } catch {
+          return false;
+        }
+      });
+      ownFiles.push(...ownConfigs);
+      filesScanned += mcpScan.filesRead - ownConfigs.length;
+    } catch (err) {
+      mcpScanError = (err instanceof Error ? err.message : String(err)).split('\n')[0];
+    }
     credentialFindings = matches.length;
     credentialFilesScanned = filesScanned;
     if (isText) {
@@ -136,7 +175,8 @@ export async function shieldInit(options: {
         process.stdout.write(dim('  dotfiles other than .env). Run it on the folder that holds your code:\n'));
         process.stdout.write(`    ${cyan(SHIELD_INIT_PROJECT_DIR_COMMAND)}\n`);
       } else if (matches.length === 0) {
-        process.stdout.write(green('  No hardcoded credentials found\n'));
+        // Not a clean result when the MCP configs were not scanned.
+        if (mcpScanError === null) process.stdout.write(green('  No hardcoded credentials found\n'));
       } else {
         process.stdout.write(yellow(`  ${matches.length} credential${matches.length !== 1 ? 's' : ''} found\n`));
         for (const m of matches.slice(0, 5)) {
@@ -147,11 +187,16 @@ export async function shieldInit(options: {
         }
         process.stdout.write(dim('  Run: opena2a protect\n'));
       }
+      if (mcpScanError !== null) {
+        process.stdout.write(yellow(`  MCP configs could not be scanned: ${mcpScanError}\n`));
+      }
     }
   } catch {
     if (isText) process.stdout.write(dim('  Credential scan skipped (module unavailable)\n'));
   }
-  steps.push({ name: 'Credential audit', status: credentialFindings > 0 ? 'warn' : 'done' });
+  steps.push(mcpScanError !== null
+    ? { name: 'Credential audit', status: 'warn', mcpConfigsScanned: false }
+    : { name: 'Credential audit', status: credentialFindings > 0 ? 'warn' : 'done' });
   if (isText) process.stdout.write('\n');
 
   // --- Step 3: Credential Protection (Secretless) ---
@@ -522,6 +567,7 @@ export async function shieldInit(options: {
     configSigning: configSigningResult,
     arpInit: arpInitResult,
     credentialFilesScanned,
+    credentialFindings,
     steps,
   };
 
@@ -535,15 +581,36 @@ export async function shieldInit(options: {
 
 /**
  * True when `filePath` is a file shield init writes into the project and its
- * content is still what init wrote: the ARP config from step 8, or a
- * CLAUDE.md holding only the Secretless (step 3) and Shield (step 9)
- * sections. A file the user has edited is theirs and is counted.
+ * content is still what init wrote: the ARP config from step 8, a CLAUDE.md
+ * holding only the Secretless (step 3) and Shield (step 9) sections, or a
+ * `.claude/settings.json` holding only the hooks and permissions Secretless
+ * (step 3) writes. A file the user has edited is theirs and is counted.
  */
 export function isShieldInitOutput(targetDir: string, filePath: string, content: string): boolean {
   const rel = relative(targetDir, filePath);
   if (rel === 'arp.yaml') return isGeneratedInitConfig(content);
   if (rel === 'CLAUDE.md') return holdsOnlyManagedSections(content);
+  if (rel === join('.claude', 'settings.json')) return holdsOnlySecretlessSettings(content);
   return false;
+}
+
+/**
+ * True for Claude Code settings that hold what Secretless writes and nothing
+ * else: a `hooks` section that names Secretless, with or without
+ * `permissions`. Settings with any other key (an MCP server, say) are the
+ * user's.
+ */
+function holdsOnlySecretlessSettings(content: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const settings = parsed as Record<string, unknown>;
+  if (!Object.keys(settings).every(key => key === 'hooks' || key === 'permissions')) return false;
+  return JSON.stringify(settings['hooks'] ?? null).includes('secretless');
 }
 
 /** The policy init kept at `policyPath`, or null when the file cannot be read as a JSON object. */

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { scanMcpConfig, scanMcpCredentials, scanMcpCredentialsWithCoverage, scanAiConfigFiles, scanSkillFiles, scanSoulFile } from '../../src/util/ai-config.js';
+import { loadCanonicalPatterns, loadCanonicalAllowlist, loadKnownExampleKeys } from '../../src/util/credential-patterns.js';
 
 describe('ai-config', () => {
   let tempDir: string;
@@ -517,5 +518,259 @@ describe('ai-config', () => {
       expect(result).not.toBeNull();
       expect(result!.items!.length).toBe(7);
     });
+  });
+});
+
+// --- The MCP scans match env values with the catalog too ---
+//
+// A dot-named MCP config is read by these scans only (the source walk skips
+// it), so a credential type only the catalog knows was reported clean there.
+// Every value below is put together from parts: no whole value stands in this
+// file.
+describe('MCP config scans use the credential catalog', () => {
+  /** Payment category, which the catalog rates critical. */
+  const PAYMENT = ['sk_', 'live_', 'aBcdEfGhIjKlMnOpQrStUvWx'].join('');
+  /** Communication category, which the catalog rates high. */
+  const MESSAGING = ['xoxb-', '1234567890-1234567890-', 'aBcdEfGhIjKlMnOpQrStUvWx'].join('');
+  /** The shape of MESSAGING, holding the placeholder word the catalog's allowlist knows. */
+  const MESSAGING_EXAMPLE = ['xoxb-', '0000000000-0000000000-', 'EXAMPLEEXAMPLEEXAMPLE000'].join('');
+  /** The access key id of the AWS documentation, which the source walk drops as a published example. */
+  const AWS_DOCS_KEY_ID = ['AKIA', 'IOSFODNN7', 'EXAMPLE'].join('');
+  /** The same local pattern, with a body that is no published example. */
+  const AWS_REAL_SHAPED = ['AKIA', 'Q7ZM2XK9', 'RT4WN8PB'].join('');
+
+  let dir: string;
+  let scan: Parameters<typeof scanMcpCredentials>[1];
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opena2a-mcp-catalog-'));
+    // Loaded once by the caller, as protect, init and shield init load them.
+    scan = {
+      catalog: await loadCanonicalPatterns(),
+      isKnownExample: await loadCanonicalAllowlist(),
+      knownExampleKeys: await loadKnownExampleKeys(),
+    };
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Writes a config with one server, `pay`, whose env holds `value`; returns the line the value is on. */
+  function writeConfig(relPath: string, value: string): number {
+    const full = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    const content = JSON.stringify({
+      mcpServers: { pay: { command: 'node', args: ['server.js'], env: { SERVICE_KEY: value } } },
+    }, null, 2);
+    fs.writeFileSync(full, content);
+    return content.split('\n').findIndex(line => line.includes(value)) + 1;
+  }
+
+  /** The servers MCP-CRED names: with the loaded catalog when called with no argument, else with `given`. */
+  function credServers(...given: [options: Parameters<typeof scanMcpConfig>[1] | undefined] | []): string[] {
+    const options = given.length === 0 ? scan : given[0];
+    return scanMcpConfig(dir, options)
+      .filter(f => f.findingId === 'MCP-CRED')
+      .flatMap(f => f.items ?? []);
+  }
+
+  it('the catalog and its allowlist load, so the cases below exercise the catalog pass', () => {
+    expect(scan?.catalog?.some(cp => cp.id === 'stripe')).toBe(true);
+    expect(typeof scan?.isKnownExample).toBe('function');
+    expect(scan?.knownExampleKeys?.has(AWS_DOCS_KEY_ID)).toBe(true);
+  });
+
+  it('reports a payment-category value in .mcp.json as a critical catalog match', () => {
+    const line = writeConfig('.mcp.json', PAYMENT);
+
+    const matches = scanMcpCredentials(dir, scan);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      value: PAYMENT,
+      findingId: 'CRED-CAT-stripe',
+      severity: 'critical',
+      title: 'Stripe Live Key (in MCP config)',
+      filePath: path.join(dir, '.mcp.json'),
+      line,
+    });
+    expect(line).toBeGreaterThan(1);
+    expect(credServers()).toEqual(['pay']);
+  });
+
+  it('reports a communication-category value in .mcp.json as a high catalog match', () => {
+    const line = writeConfig('.mcp.json', MESSAGING);
+
+    const matches = scanMcpCredentials(dir, scan);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      value: MESSAGING,
+      findingId: 'CRED-CAT-slack',
+      severity: 'high',
+      title: 'Slack Token (in MCP config)',
+      line,
+    });
+    expect(credServers()).toEqual(['pay']);
+  });
+
+  for (const relPath of ['.cursor/mcp.json', '.claude/settings.json', '.mcp/config.json']) {
+    it(`finds the payment-category value under ${relPath}`, () => {
+      writeConfig(relPath, PAYMENT);
+
+      const { matches, filesRead, configsRead } = scanMcpCredentialsWithCoverage(dir, scan);
+      expect(matches.map(m => [m.findingId, m.severity, m.filePath])).toEqual([
+        ['CRED-CAT-stripe', 'critical', path.join(dir, relPath)],
+      ]);
+      expect(filesRead).toBe(1);
+      expect(configsRead).toEqual([relPath]);
+      expect(credServers()).toEqual(['pay']);
+    });
+  }
+
+  it('reports the value once per file and names every server that holds it', () => {
+    fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({
+      mcpServers: {
+        first: { command: 'node', env: { A: PAYMENT, B: PAYMENT } },
+        second: { command: 'node', env: { C: PAYMENT } },
+      },
+    }, null, 2));
+
+    expect(scanMcpCredentials(dir, scan)).toHaveLength(1);
+    expect(credServers()).toEqual(['first', 'second']);
+  });
+
+  it('keeps the local match of a value both passes know', () => {
+    const local = ['sk', 'ant', 'api03'].join('-') + '-' + 'Zq7mW2'.repeat(14);
+    writeConfig('.mcp.json', local);
+
+    const matches = scanMcpCredentials(dir, scan);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].findingId).toBe('CRED-001');
+    expect(matches[0].title).toMatch(/ \(in MCP config\)$/);
+    expect(matches[0].explanation).toContain('Found in MCP server "pay" env.SERVICE_KEY in .mcp.json.');
+  });
+
+  it('does not report a value the catalog allowlist knows as an example', () => {
+    writeConfig('.mcp.json', MESSAGING_EXAMPLE);
+
+    expect(scanMcpCredentials(dir, scan)).toEqual([]);
+    expect(credServers()).toEqual([]);
+  });
+
+  it('without a catalog reports what the local patterns know and nothing else', () => {
+    writeConfig('.mcp.json', PAYMENT);
+    writeConfig('.cursor/mcp.json', AWS_REAL_SHAPED);
+
+    for (const options of [undefined, {}, { catalog: [], isKnownExample: scan?.isKnownExample }]) {
+      expect(scanMcpCredentials(dir, options).map(m => m.findingId)).toEqual(['DRIFT-002']);
+      expect(scanMcpConfig(dir, options).filter(f => f.findingId === 'MCP-CRED').map(f => f.detail))
+        .toEqual(['hardcoded credentials in .cursor/mcp.json']);
+    }
+  });
+
+  // --- A config whose JSON is not an object ---
+
+  for (const notAnObject of ['null', '[]', '"text"', '7', 'true']) {
+    it(`reads .mcp.json when mcp.json holds ${notAnObject}`, () => {
+      fs.writeFileSync(path.join(dir, 'mcp.json'), notAnObject);
+      writeConfig('.mcp.json', PAYMENT);
+
+      const { matches, filesRead } = scanMcpCredentialsWithCoverage(dir, scan);
+      expect(matches.map(m => m.findingId)).toEqual(['CRED-CAT-stripe']);
+      expect(filesRead).toBe(1);
+      expect(scanMcpCredentials(dir, scan)).toHaveLength(1);
+      expect(credServers()).toEqual(['pay']);
+    });
+  }
+
+  it('counts a dot-named config that is not an object as read, and reads the ones after it', () => {
+    fs.writeFileSync(path.join(dir, '.mcp.json'), 'null');
+    writeConfig('.cursor/mcp.json', PAYMENT);
+
+    const { matches, filesRead } = scanMcpCredentialsWithCoverage(dir, scan);
+    expect(matches.map(m => m.filePath)).toEqual([path.join(dir, '.cursor/mcp.json')]);
+    expect(filesRead).toBe(2);
+    expect(credServers()).toEqual(['pay']);
+  });
+
+  // --- The local pass drops what the source walk drops ---
+
+  it('does not report the AWS documentation key id when the caller passes the published example values', () => {
+    writeConfig('.mcp.json', AWS_DOCS_KEY_ID);
+
+    expect(scanMcpCredentials(dir, scan)).toEqual([]);
+    expect(credServers()).toEqual([]);
+  });
+
+  it('reports the AWS documentation key id when no published example values are passed', () => {
+    // The scan reads no catalog package on its own: what it drops as a
+    // published example is what its caller loaded and passed.
+    writeConfig('.mcp.json', AWS_DOCS_KEY_ID);
+
+    for (const options of [undefined, {}]) {
+      expect(scanMcpCredentials(dir, options).map(m => m.findingId)).toEqual(['DRIFT-002']);
+      expect(credServers(options)).toEqual(['pay']);
+    }
+  });
+
+  it('still reports a real-shaped value of the same local pattern', () => {
+    const line = writeConfig('.mcp.json', AWS_REAL_SHAPED);
+
+    for (const options of [scan, undefined]) {
+      const matches = scanMcpCredentials(dir, options);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toMatchObject({ value: AWS_REAL_SHAPED, findingId: 'DRIFT-002', line });
+      expect(credServers(options)).toEqual(['pay']);
+    }
+  });
+
+  it('reports the real-shaped value of an env that also holds the documentation key id', () => {
+    fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({
+      mcpServers: {
+        docs: { command: 'node', env: { EXAMPLE_ID: AWS_DOCS_KEY_ID } },
+        live: { command: 'node', env: { BOTH: `${AWS_DOCS_KEY_ID},${AWS_REAL_SHAPED}` } },
+      },
+    }, null, 2));
+
+    expect(scanMcpCredentials(dir, scan).map(m => m.value)).toEqual([AWS_REAL_SHAPED]);
+    expect(credServers()).toEqual(['live']);
+  });
+
+  // --- A name-gated local match (a value with no prefix, found by the name beside it) ---
+
+  /** The name the local AWS secret pattern is gated on, as an env value writes it before the secret. */
+  const SECRET_NAME = ['aws', 'secret', 'access', 'key'].join('_') + '=';
+  /** Forty characters holding a placeholder word: the secret of the AWS documentation. */
+  const SECRET_WITH_PLACEHOLDER_WORD = ['wJalrXUtnFEMI', '/K7MDENG/', 'bPxRfiCY', 'EXAMPLE', 'KEY'].join('');
+  /** Forty characters made of three distinct ones. */
+  const SECRET_OF_FEW_CHARACTERS = 'abc'.repeat(13) + 'a';
+  /** Forty characters with no placeholder word and more than six distinct ones. */
+  const SECRET_REAL_SHAPED = ['Zq7mW2xK', 'p9RtB4nL', 'c8VhY3sD', 'f6GjN1aE', 'u5TiO0rP'].join('');
+
+  for (const [what, secret] of [
+    ['a placeholder word', SECRET_WITH_PLACEHOLDER_WORD],
+    ['at most six distinct characters', SECRET_OF_FEW_CHARACTERS],
+  ] as const) {
+    it(`does not report a name-gated value that has ${what}, as the source walk does not`, () => {
+      expect(secret).toHaveLength(40);
+      writeConfig('.mcp.json', SECRET_NAME + secret);
+
+      for (const options of [scan, undefined]) {
+        expect(scanMcpCredentials(dir, options)).toEqual([]);
+        expect(credServers(options)).toEqual([]);
+      }
+    });
+  }
+
+  it('still reports a real-shaped value under the same name', () => {
+    expect(SECRET_REAL_SHAPED).toHaveLength(40);
+    const line = writeConfig('.mcp.json', SECRET_NAME + SECRET_REAL_SHAPED);
+
+    for (const options of [scan, undefined]) {
+      const matches = scanMcpCredentials(dir, options);
+      expect(matches).toHaveLength(1);
+      expect(matches[0]).toMatchObject({ value: SECRET_REAL_SHAPED, findingId: 'CRED-005', severity: 'critical', line });
+      expect(credServers(options)).toEqual(['pay']);
+    }
   });
 });

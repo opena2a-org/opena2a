@@ -318,9 +318,11 @@ describe('protect writes no credential value to a stream or a report', () => {
     for (const { at, text } of jsonStrings(report)) expectNoSecret(text, `the JSON report at ${at}`);
   });
 
-  it('two drift findings that share a variable name both keep their liveness result', async () => {
+  it('two drift findings of one kind, in a source file and in an MCP config, both keep their liveness result', async () => {
     // An MCP config is scanned apart from the source files and names its
-    // variables on its own, so its key gets the name the source key has.
+    // variables on its own, so its key came with the name the source key has.
+    // protect gives it the next free name: each value is stored under its
+    // name, and two values under one name would leave one of them behind.
     const mcpBody = 'Mc9Rt'.repeat(7);
     const mcpValue = 'AI' + 'za' + mcpBody;
     const mcpConfig = JSON.stringify({ mcpServers: { maps: { command: 'node', env: { MAPS_KEY: mcpValue } } } }, null, 2) + '\n';
@@ -334,8 +336,14 @@ describe('protect writes no credential value to a stream or a report', () => {
 
     const report = JSON.parse(stdout);
     const drifts = report.results.filter((r: { credential: { findingId: string } }) => r.credential.findingId === 'DRIFT-001');
-    expect(drifts.map((r: { credential: { envVar: string } }) => r.credential.envVar)).toEqual(['GOOGLE_API_KEY', 'GOOGLE_API_KEY']);
-    expect(Object.keys(report.livenessResults)).toEqual(['GOOGLE_API_KEY', `GOOGLE_API_KEY@.mcp.json:${mcpLine}`]);
+    expect(drifts.map((r: { credential: { envVar: string } }) => r.credential.envVar)).toEqual(['GOOGLE_API_KEY', 'GOOGLE_API_KEY_2']);
+    // The second name is the one of the key in the config, at its line.
+    expect(drifts[1].credential).toMatchObject({ filePath: path.join(projectDir, '.mcp.json'), line: mcpLine, envVar: 'GOOGLE_API_KEY_2' });
+    // One result for each finding, each under the name that finding has in `results`.
+    expect(Object.keys(report.livenessResults)).toEqual(['GOOGLE_API_KEY', 'GOOGLE_API_KEY_2']);
+    for (const name of ['GOOGLE_API_KEY', 'GOOGLE_API_KEY_2']) {
+      expect(typeof report.livenessResults[name].live).toBe('boolean');
+    }
   });
 });
 

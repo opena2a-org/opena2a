@@ -556,4 +556,12 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'readme-commands.ts with its stand-ins and its preload that refuses connections to other ' +
       'hosts; plus spawnSync(node dist/index.js --help) through that module, one at a time',
   },
+  'commands/mcp-config-credential-catalog.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawnSync(node dist/index.js init <dir> --no-advisories --format json | ' +
+      'protect <dir> --dry-run --ci --format json) in a scratch HOME, TMPDIR and cwd with ' +
+      'OPENA2A_TELEMETRY=off, one at a time',
+  },
 };

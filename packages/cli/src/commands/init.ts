@@ -23,7 +23,7 @@ import { printFooter } from '../util/footer.js';
 import { writeEvent } from '../shield/events.js';
 import { getShieldStatus } from '../shield/status.js';
 import type { EventSeverity, RiskLevel } from '../shield/types.js';
-import { scanMcpConfig, scanMcpCredentialsWithCoverage, scanAiConfigFiles, scanSkillFiles, scanSoulFile } from '../util/ai-config.js';
+import { scanMcpConfig, scanMcpCredentialsWithCoverage, loadMcpScanCatalog, scanAiConfigFiles, scanSkillFiles, scanSoulFile } from '../util/ai-config.js';
 import {
   calculateSecurityScore as calculateSecurityScoreShared,
   scoreToRiskLevel as scoreToRiskLevelShared,
@@ -239,8 +239,10 @@ export async function init(options: InitOptions): Promise<number> {
   // `mcp.json`, so only the dot-named configs are added to the files-scanned
   // count; `mcp.json` is counted once, by the walk. A config that could not
   // be read (a directory, mode 000) is not counted.
+  // Each env value is matched with the local patterns and then with the
+  // catalog, loaded once here as the source walk loads it for itself.
   const mcpScan = scansCredentials
-    ? scanMcpCredentialsWithCoverage(targetDir, scope)
+    ? scanMcpCredentialsWithCoverage(targetDir, { ...scope, ...await loadMcpScanCatalog() })
     : { matches: [] as CredentialMatch[], filesRead: 0 };
   const mcpCreds = mcpScan.matches;
   const mcpConfigsRead = mcpScan.filesRead;
@@ -652,7 +654,8 @@ async function runHygieneChecks(
   // AI-specific configuration scans. `items` is propagated to feed the
   // structured-count path in scoring.ts (closes #125).
   const scope = { skip: policy.skip };
-  for (const f of policy.runs('mcp') ? scanMcpConfig(dir, scope) : []) {
+  const mcpScope = policy.runs('mcp') ? { ...scope, ...await loadMcpScanCatalog() } : scope;
+  for (const f of policy.runs('mcp') ? scanMcpConfig(dir, mcpScope) : []) {
     add('mcp', { label: f.label, status: f.status, detail: f.detail, ...(f.items ? { items: f.items } : {}) });
   }
   const aiCfg = policy.runs('ai-config') ? scanAiConfigFiles(dir, scope) : null;
