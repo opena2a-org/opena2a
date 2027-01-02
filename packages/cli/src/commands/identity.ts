@@ -31,6 +31,9 @@ import {
   type AgentType,
 } from '../identity/agent-type.js';
 
+/** The file of the aim-core data directory that holds the identity and its key pair. */
+const IDENTITY_FILE = 'identity.json';
+
 /**
  * Commands and flags this file prints for the reader to run next. Every
  * operand the reader supplies is a shell parameter that refuses when unset:
@@ -546,10 +549,22 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
   const isJson = options.format === 'json';
 
   try {
+    const dataDir = new mod.AIMCore({ agentName: name }).getDataDir();
+
+    // aim-core writes a new key pair over an identity file it cannot read.
+    // The file may hold the only copy of a key, so create refuses before
+    // anything is written or sent, and says so.
+    const fault = identityFileFault(dataDir);
+    if (fault) {
+      process.stderr.write(`An identity file already exists at ${path.join(dataDir, IDENTITY_FILE)}, but ${fault}.\n`);
+      process.stderr.write('  Refused: the file was kept as it is and no new keys were written.\n');
+      process.stderr.write('  Restore the file, or move it away and re-run to create a new identity.\n');
+      return 1;
+    }
+
     // An identity keeps the type it was given: a second create with another
     // --type changes nothing, so it is refused, not answered as a success.
     if (type) {
-      const dataDir = new mod.AIMCore({ agentName: name }).getDataDir();
       const recorded = readStoredIdentity(dataDir)?.agentType;
       if (recorded && recorded !== type) {
         process.stderr.write(`The identity that already exists has the type ${printable(recorded)}; --type ${type} was not applied.\n`);
@@ -567,10 +582,7 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
     // Local-only creation
     const aim = new mod.AIMCore({ agentName: name, agentType: type });
 
-    const dataDir = aim.getDataDir();
-    const identityPath = await import('node:path').then(p => p.join(dataDir, 'identity.json'));
-    const { existsSync } = await import('node:fs');
-    const existing = existsSync(identityPath);
+    const existing = fs.existsSync(path.join(dataDir, IDENTITY_FILE));
 
     // A new identity is written with the type; one that exists without a type
     // gets it now. Without --type, the type it has is shown.
@@ -584,6 +596,10 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
 
     if (existing) {
       process.stdout.write(yellow('Identity already exists') + '\n');
+      process.stdout.write('  Kept as it is: no new keys were written.\n');
+      if (id.agentName !== name) {
+        process.stdout.write(`  The name "${printable(name)}" was not applied: the identity keeps the name "${printable(id.agentName)}".\n`);
+      }
       process.stdout.write(dim('  aim-core uses a single identity per data directory.') + '\n');
       process.stdout.write(dim(`  To start fresh, remove ${displayAimCoreDir()} and re-run.`) + '\n\n');
     } else {
@@ -598,6 +614,28 @@ async function handleCreate(options: IdentityOptions): Promise<number> {
   } catch (err) {
     process.stderr.write(`Failed to create identity: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
+  }
+}
+
+/**
+ * What is wrong with the identity file in dataDir, when one is there that
+ * aim-core would write a new key pair over: it cannot be read, it is not
+ * JSON, or it is the JSON null. Undefined when there is no file, or aim-core
+ * loads what the file holds. Only reads, and returns nothing of the content.
+ */
+function identityFileFault(dataDir: string): string | undefined {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(dataDir, IDENTITY_FILE), 'utf-8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return undefined;
+    return `it cannot be read${code ? ` (${printable(code)})` : ''}`;
+  }
+  try {
+    return JSON.parse(raw) === null ? 'it holds no identity' : undefined;
+  } catch {
+    return 'it is not valid JSON';
   }
 }
 
