@@ -172,6 +172,7 @@ import {
   type LivenessResult,
 } from '../util/drift-verification.js';
 import { scanMcpCredentials, scanAiConfigFiles, loadMcpScanCatalog } from '../util/ai-config.js';
+import { addReferencedNames, addProjectFileNames } from '../util/protect-names.js';
 import { keyFileRemediation, scanCryptoKeyFiles } from '../util/crypto-key-files.js';
 import { calculateSecurityScore } from '../util/scoring.js';
 import { runScoringChecks } from '../util/hygiene.js';
@@ -248,9 +249,9 @@ function reportedLivenessResults(
 }
 
 /**
- * The base the MCP scan numbered a match's name from: the prefix of the local
- * pattern or of the catalog entry its findingId names. The name itself, less
- * a number at its end, for a finding neither list holds.
+ * The base a scan numbered a match's name from, where the walk recorded none:
+ * the prefix of the local pattern or of the catalog entry its findingId names.
+ * The name itself, less a number at its end, for a finding neither list holds.
  */
 function envVarBaseOf(match: CredentialMatch, catalog: CanonicalCredentialPattern[]): string {
   const local = CREDENTIAL_PATTERNS.find(p => p.id === match.findingId);
@@ -294,7 +295,12 @@ export async function protect(options: ProtectOptions): Promise<number> {
   const spinner = new Spinner('Scanning for credentials...');
   spinner.start();
 
-  let matches = await scanForCredentials(targetDir);
+  // The walk also collects the names its files already refer to, and the base
+  // each match was numbered from.
+  const namesInUse = new Set<string>();
+  const sourceBases = new Map<CredentialMatch, string>();
+  let matches = await scanForCredentials(targetDir, { referenced: namesInUse, bases: sourceBases });
+  addProjectFileNames(targetDir, namesInUse);
 
   // Also scan MCP config files (skipped by walkFiles due to dot-file/JSON
   // filtering), with the local patterns and then the catalog, loaded once here
@@ -303,10 +309,19 @@ export async function protect(options: ProtectOptions): Promise<number> {
   const mcpCreds = scanMcpCredentials(targetDir, mcpCatalog);
   // A value appears once, and no name is shared by two different values: each
   // match is stored under its name, so a shared one would keep the later value
-  // only. The MCP scan numbered its names on its own, so one a source match
-  // already has goes to the next free name of its base; source matches keep theirs.
+  // only. That holds across runs too: a name the project's files refer to
+  // stands for a value an earlier run stored, so it is taken before any name
+  // is given, and both numberings start from that set. The walk and the MCP
+  // scan each numbered their names on their own, so a match whose name is
+  // taken goes to the next free name of its base, source matches first.
   const seenValues = new Set(matches.map(m => m.value));
-  const takenNames = new Set(matches.map(m => m.envVar));
+  const takenNames = new Set(namesInUse);
+  for (const m of matches) {
+    if (takenNames.has(m.envVar)) {
+      m.envVar = nextFreeEnvVarName(sourceBases.get(m) ?? envVarBaseOf(m, mcpCatalog.catalog), takenNames);
+    }
+    takenNames.add(m.envVar);
+  }
   for (const mc of mcpCreds) {
     if (seenValues.has(mc.value)) continue;
     if (takenNames.has(mc.envVar)) {
@@ -865,7 +880,11 @@ export function leftInSource(results: MigrationResult[]): MigrationResult[] {
 
 // --- Scanning ---
 
-async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]> {
+async function scanForCredentials(
+  targetDir: string,
+  /** Filled by the walk: the names its files refer to, and each local match's base. */
+  found?: { referenced: Set<string>; bases: Map<CredentialMatch, string> },
+): Promise<CredentialMatch[]> {
   const matches: CredentialMatch[] = [];
   const seen = new Set<string>(); // dedup by value+file
   // Loaded once before the walk so per-value label refinement + catalog
@@ -881,6 +900,7 @@ async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]>
     } catch {
       return; // skip unreadable files
     }
+    if (found) addReferencedNames(content, found.referenced);
 
     const lines = content.split('\n');
 
@@ -920,7 +940,7 @@ async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]>
           }, catalog);
           const envVar = deriveEnvVarName(refined.envVarPrefix, matches);
 
-          matches.push({
+          const credential: CredentialMatch = {
             value,
             filePath,
             line: i + 1,
@@ -934,7 +954,10 @@ async function scanForCredentials(targetDir: string): Promise<CredentialMatch[]>
             // keep the local pattern's richer provider-specific copy.
             explanation: refined.explanation ?? pattern.explanation,
             businessImpact: refined.businessImpact ?? pattern.businessImpact,
-          });
+          };
+          matches.push(credential);
+          // The label refinement can change the base, so the pattern's own is not it.
+          found?.bases.set(credential, refined.envVarPrefix);
         }
       }
     }
