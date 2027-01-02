@@ -468,8 +468,10 @@ export interface RefinedCredentialLabel {
  * local one. So this local finding carries the catalog severity whenever it is
  * the higher of the two (a Slack token or GitHub OAuth token assigned to an
  * `api_key` name is high, not the medium of the generic CRED-004 bucket). A
- * partial catalog match leaves the local severity alone: the breadth pass still
- * reports the catalog span as its own finding in that case.
+ * partial catalog match leaves the local severity alone here: the breadth pass
+ * decides that case on the line it reads, where it drops the catalog span as a
+ * part of this value and gives this finding the catalog severity when that is
+ * the higher one ({@link localFindingHolding}).
  */
 export function refineCredentialLabel(
   findingId: string,
@@ -625,12 +627,65 @@ export function deriveEnvVarName(base: string, existingMatches: CredentialMatch[
   return existing.length === 0 ? base : `${base}_${existing.length + 1}`;
 }
 
+/** The start of the finding ID of every catalog match (`CRED-CAT-<catalog id>`). */
+const CATALOG_FINDING_PREFIX = 'CRED-CAT-';
+
+/**
+ * The one rule for a credential a local pattern and a catalog entry both match
+ * with spans of different length: the local finding that already holds catalog
+ * value `value` of `line`, or undefined when there is none.
+ *
+ * A local pattern can take more of a credential than the catalog entry of the
+ * same provider does. The body of CRED-002 takes `-` and `_`, the `openai-proj`
+ * entry takes letters and digits only, so of a project key whose body goes on
+ * after a `-` the entry takes a leading span; CRED-004 takes everything between
+ * the quotes of an assignment, of which a token can be a part. The value dedup
+ * (`seen`) compares whole values and does not see that the two are one
+ * credential, so the shorter span became a second finding, which protect
+ * stored under a second name and could not replace: the first finding had
+ * taken the whole value out of the file.
+ *
+ * The holder is a finding of a local pattern in `matches`, of the same file,
+ * whose value contains `value` and is a match of a local pattern in `line`
+ * itself. A local match that was dropped (a published example, a placeholder,
+ * an env-var reference) is no finding and holds nothing, so the catalog match
+ * is then reported as before. A second occurrence of a value the file-wide
+ * dedup already counted is held by the finding of the first. Two different
+ * credentials on one line are not parts of each other and are both reported.
+ *
+ * Used by {@link collectCatalogMatches}, which the source walk runs on every
+ * line and the MCP config scan on every env value (its one-line input).
+ */
+export function localFindingHolding(
+  value: string,
+  line: string,
+  filePath: string,
+  matches: CredentialMatch[],
+): CredentialMatch | undefined {
+  const holders = matches.filter(m =>
+    m.filePath === filePath && !m.findingId.startsWith(CATALOG_FINDING_PREFIX) && m.value.includes(value));
+  if (holders.length === 0) return undefined;
+  for (const pattern of CREDENTIAL_PATTERNS) {
+    const flags = pattern.pattern.flags.includes('g') ? pattern.pattern.flags : pattern.pattern.flags + 'g';
+    for (const m of line.matchAll(new RegExp(pattern.pattern.source, flags))) {
+      const local = m[1] ?? m[0];
+      const holder = holders.find(h => h.value === local);
+      if (holder) return holder;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Detect credentials in `lines` using the canonical `@opena2a/credential-patterns`
  * catalog (issue #130: protect/review/init detected only ~7 local patterns while
  * `scan` finds ~57). Additive + deduped against `seen` (`value:filePath`), so a
  * value the local patterns already flagged keeps its richer local label and is
- * NOT re-reported here. Mutates `matches` and `seen` in place.
+ * NOT re-reported here. A catalog match that is only a part of a value a local
+ * pattern took from the same line is not reported either: the local finding
+ * stands for the whole credential ({@link localFindingHolding}), and takes the
+ * catalog severity when that is the higher one. Mutates `matches` and `seen`
+ * in place.
  *
  * Only patterns in the fail-safe {@link BREADTH_DETECT_IDS} allowlist run, so
  * value-shape-only FP-prone matchers (Supabase JWTs, telegram `id:hash`, twilio
@@ -671,15 +726,24 @@ export function collectCatalogMatches(
         if (seen.has(dedupKey)) continue;
         // Already an env-var reference (process.env.X / ${X}) — not an exposure.
         if (m.index != null && isEnvVarReference(line, m.index)) continue;
+        const severity = catalogSeverityForCategory(cp.category);
+        // A part of a credential a local pattern took whole from this line:
+        // one credential is one finding, and the local one stands. It is not
+        // less severe than the finding this pass would have added.
+        const holder = localFindingHolding(value, line, filePath, matches);
+        if (holder) {
+          if ((SEVERITY_RANK[severity] ?? -1) > (SEVERITY_RANK[holder.severity] ?? -1)) holder.severity = severity;
+          continue;
+        }
         seen.add(dedupKey);
         const envVar = deriveEnvVarName(cp.envPrefix, matches);
         matches.push({
           value,
           filePath,
           line: i + 1,
-          findingId: `CRED-CAT-${cp.id}`,
+          findingId: `${CATALOG_FINDING_PREFIX}${cp.id}`,
           envVar,
-          severity: catalogSeverityForCategory(cp.category),
+          severity,
           title: cp.name,
           // The catalog ships no prose, so neutral-but-correct copy keyed off the
           // precise provider name (vs inventing provider-specific claims).

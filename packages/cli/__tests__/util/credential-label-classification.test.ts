@@ -267,7 +267,8 @@ describe('refineCredentialLabel severity for a catalog token in a generic assign
 
   it('leaves the local severity alone when the catalog span covers only part of the value', () => {
     // CRED-004 captures the `-v2` tail too; the catalog gho_ span stops at the
-    // hyphen, so the breadth pass still reports the token as its own finding.
+    // hyphen. The label says nothing on severity for a part: the breadth pass
+    // drops the span as a part of this value and raises this finding there.
     const partial = refineCredentialLabel('CRED-004', `${GITHUB_OAUTH_FAKE}-v2`, GENERIC_ASSIGNMENT, catalog);
     expect(partial.title).toBe('GitHub OAuth Token');
     expect(partial.severity).toBeUndefined();
