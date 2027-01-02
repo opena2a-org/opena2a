@@ -52,7 +52,24 @@ describe('setup --ci without credentials', () => {
     expect(code).toBe(1);
     const text = out.join('\n');
     expect(text).toMatch(/Browser login is unavailable in --ci mode/);
+    expect(text).toMatch(/AIM_API_KEY/);
+    expect(text).not.toMatch(/--api-key/);
     expect(text).not.toMatch(/Launching browser login/);
     expect(text).not.toMatch(/Press Ctrl\+C/);
+  });
+
+  it('emits AIM_API_KEY hint without --api-key in --ci --json mode', async () => {
+    const setup = await freshSetup();
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a) => { logs.push(a.join(' ')); });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const code = await setup({ targetDir: TMP_HOME, ci: true, json: true });
+
+    expect(code).toBe(1);
+    const parsed = JSON.parse(logs[logs.length - 1]);
+    expect(parsed.error).toBe('interactive_required');
+    expect(parsed.message).toContain('AIM_API_KEY');
+    expect(parsed.message).not.toContain('--api-key');
   });
 });

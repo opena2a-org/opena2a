@@ -109,8 +109,9 @@ describe('identity policy --server <url>', () => {
     expect(stderr).toContain(`Not logged in to ${named.url}.`);
     expect(stderr).toContain(`opena2a login --server ${named.url}`);
     expect(stderr).toContain(
-      `opena2a identity policy --server ${named.url} --api-key "\${AIM_API_KEY:?set AIM_API_KEY to your API key for that AIM server}"`,
+      `set AIM_API_KEY and run: opena2a identity policy --server ${named.url}`,
     );
+    expect(stderr).not.toContain('--api-key');
   });
 
   it('uses the login token when --server names the logged-in server', async () => {

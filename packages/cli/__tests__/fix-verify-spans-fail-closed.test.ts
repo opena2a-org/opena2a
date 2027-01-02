@@ -90,12 +90,8 @@ const SPANS = {
   mcpSign: 'opena2a mcp sign "${MCP_SERVER:?set MCP_SERVER to a server name listed above}"',
   mcpVerify: 'opena2a mcp verify "${MCP_SERVER:?set MCP_SERVER to a server name listed above}"',
   identityConnect:
-    'opena2a identity connect "${AIM_SERVER_URL:?set AIM_SERVER_URL to the URL of your AIM server}"'
-    + ' --api-key "${AIM_API_KEY:?set AIM_API_KEY to your API key for that AIM server}"',
-  identityConnectLocal:
-    'opena2a identity connect localhost:8080 --api-key "${AIM_API_KEY:?set AIM_API_KEY to your API key for that AIM server}"',
+    'opena2a identity connect "${AIM_SERVER_URL:?set AIM_SERVER_URL to the URL of your AIM server}"',
   identityServerFlag: '--server "${AIM_SERVER_URL:?set AIM_SERVER_URL to the URL of your AIM server}"',
-  identityApiKeyFlag: '--api-key "${AIM_API_KEY:?set AIM_API_KEY to your API key for that AIM server}"',
   identityLogEvent:
     'opena2a identity log'
     + ' --action "${AUDIT_ACTION:?set AUDIT_ACTION to the action to record, for example db:read}"'
@@ -103,7 +99,6 @@ const SPANS = {
   identityCreateAgent:
     'opena2a identity create --name "${AGENT_NAME:?set AGENT_NAME to a name for the new agent}" --server cloud',
   hardenSkill: 'opena2a harden-skill "${SKILL_FILE:?set SKILL_FILE to the path of the skill file to harden}"',
-  loginApiKey: 'opena2a identity list --server cloud --api-key "${AIM_API_KEY:?set AIM_API_KEY to your AIM Cloud API key}"',
   setupTrust: 'opena2a trust "${PACKAGE:?set PACKAGE to an npm package or MCP server name}"',
   trustRegistryUrl: '--registry-url "${REGISTRY_URL:?set REGISTRY_URL to the base URL of the registry to query}"',
   advisoryVerify: 'opena2a verify --package "${PACKAGE:?set PACKAGE to a package named above}"',
@@ -383,9 +378,8 @@ describe('next-step lines print each operand as a refusing parameter', () => {
   it('identity next steps (exported strings)', () => {
     expect(identityModule.IDENTITY_NEXT_STEPS).toEqual({
       connect: SPANS.identityConnect,
-      connectLocal: SPANS.identityConnectLocal,
+      connectLocal: 'opena2a identity connect localhost:8080',
       serverFlag: SPANS.identityServerFlag,
-      apiKeyFlag: SPANS.identityApiKeyFlag,
       logEvent: SPANS.identityLogEvent,
       createAgent: SPANS.identityCreateAgent,
     });
@@ -408,7 +402,9 @@ describe('next-step lines print each operand as a refusing parameter', () => {
   it('login --ci, the non-interactive example', async () => {
     const r = await capture(() => login({ ci: true }));
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain(`  ${SPANS.loginApiKey}\n`);
+    expect(r.stderr).toContain('AIM_API_KEY');
+    expect(r.stderr).toContain('  opena2a identity list --server cloud\n');
+    expect(r.stderr).not.toContain('--api-key');
     expect(r.stderr).not.toMatch(PLACEHOLDER);
   });
 

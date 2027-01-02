@@ -86,6 +86,14 @@ export async function setup(options: SetupOptions): Promise<number> {
   let auth = loadAuth();
   if (!auth || !isAuthValid(auth)) {
     if (isJson) {
+      if (options.ci) {
+        const { login } = await import('./login.js');
+        return login({
+          ci: true,
+          json: true,
+          format: options.format,
+        });
+      }
       process.stdout.write(JSON.stringify({ error: 'not_authenticated', message: 'Run: opena2a login' }, null, 2) + '\n');
       return 1;
     }

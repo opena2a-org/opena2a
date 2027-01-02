@@ -13,6 +13,7 @@
 import { resolveServerUrl } from '../util/server-url.js';
 import { AimClient, AimServerError } from '../util/aim-client.js';
 import { describeProxyRoute } from '../util/env-proxy.js';
+import { AIM_API_KEY_ENV } from '../util/identity-auth-lookup.js';
 import { loadAuth, saveAuth, removeAuth, isAuthValid, type AuthCredentials } from '../util/auth.js';
 
 export interface LoginOptions {
@@ -57,15 +58,13 @@ export async function login(options: LoginOptions): Promise<number> {
     if (isJson) {
       console.log(JSON.stringify({
         error: 'interactive_required',
-        message: 'Browser login is unavailable in --ci mode. Pass --api-key to server commands, or run "opena2a login" interactively to cache credentials.',
+        message: `Browser login is unavailable in --ci mode. Set ${AIM_API_KEY_ENV} for server commands, or run "opena2a login" interactively to cache credentials.`,
         serverUrl,
       }));
     } else {
       console.error('Browser login is unavailable in --ci mode (the device-code flow needs a browser).');
-      console.error('For non-interactive use, pass an API key directly to server commands, e.g.:');
-      // The key is a shell parameter that refuses when unset: pasted before
-      // AIM_API_KEY is set, the shell prints the message and runs nothing.
-      console.error('  opena2a identity list --server cloud --api-key "${AIM_API_KEY:?set AIM_API_KEY to your AIM Cloud API key}"');
+      console.error(`For non-interactive use, set ${AIM_API_KEY_ENV} in your environment and run server commands, e.g.:`);
+      console.error('  opena2a identity list --server cloud');
       console.error('Or run "opena2a login" once on a workstation to cache credentials in the keychain.');
     }
     return 1;

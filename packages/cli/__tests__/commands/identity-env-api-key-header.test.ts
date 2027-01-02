@@ -64,8 +64,8 @@ vi.mock('@opena2a/aim-core', () => ({
   },
 }));
 
-import { identity } from '../../src/commands/identity.js';
-import { envApiKey, AIM_API_KEY_ENV, UnusableEnvApiKeyError } from '../../src/util/identity-auth-lookup.js';
+import { identity, IDENTITY_NEXT_STEPS } from '../../src/commands/identity.js';
+import { envApiKey, AIM_API_KEY_ENV, AIM_INTERNAL_API_KEY_ENV, UnusableEnvApiKeyError } from '../../src/util/identity-auth-lookup.js';
 
 type IdentityOptions = Parameters<typeof identity>[0];
 interface RecordedRequest { method: string; path: string; headers: IncomingHttpHeaders; body: string }
@@ -200,8 +200,9 @@ function expectEnvKeyInXApiKey(beside: { bearer?: string; aimApiKey?: string } =
 }
 
 beforeEach(async () => {
-  for (const name of [AIM_API_KEY_ENV, 'HOME', 'USERPROFILE']) savedEnv[name] = process.env[name];
+  for (const name of [AIM_API_KEY_ENV, AIM_INTERNAL_API_KEY_ENV, 'HOME', 'USERPROFILE']) savedEnv[name] = process.env[name];
   delete process.env[AIM_API_KEY_ENV];
+  delete process.env[AIM_INTERNAL_API_KEY_ENV];
   state.auth = null;
   state.serverConfig = null;
   state.saved = [];
@@ -769,6 +770,14 @@ describe('envApiKey', () => {
       expect((thrown as Error).message).not.toContain(value);
     }
   });
+
+  it('prefers AIM_API_KEY over OPENA2A_INTERNAL_API_KEY and falls back to OPENA2A_INTERNAL_API_KEY', () => {
+    process.env[AIM_INTERNAL_API_KEY_ENV] = 'internal-fallback-key';
+    expect(envApiKey()).toBe('internal-fallback-key');
+
+    process.env[AIM_API_KEY_ENV] = ENV_KEY;
+    expect(envApiKey()).toBe(ENV_KEY);
+  });
 });
 
 describe('the usage names the variable and the header', () => {
@@ -783,5 +792,16 @@ describe('the usage names the variable and the header', () => {
     expect(await identity({ subcommand: '' })).toBe(1);
 
     expect(stderr).toContain('The request that renews an expired login does not carry it.');
+  });
+
+  it('uses AIM_API_KEY and never expands it into --api-key in printed next steps', async () => {
+    expect(AIM_API_KEY_ENV).toBe('AIM_API_KEY');
+    for (const cmd of Object.values(IDENTITY_NEXT_STEPS)) {
+      expect(cmd).not.toMatch(/--api-key/);
+    }
+
+    await identity({ subcommand: 'create', name: 'probe-agent', server: target().url });
+    expect(stderr).toContain('AIM_API_KEY');
+    expect(stderr).not.toMatch(/--api-key\s+[^\n]*AIM_API_KEY/);
   });
 });
