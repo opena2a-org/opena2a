@@ -581,4 +581,14 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       'the installed hook with SKIP_GUARD_VERIFY=1 so that it starts no CLI; the module under ' +
       'test runs execFileSync(git rev-parse) on them, one at a time',
   },
+  'closed-output-pipe.test.ts': {
+    shape: 'async-bounded',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'spawn(node dist/index.js identity create | identity check | identity | protect ' +
+      '--dry-run) with its stdout or stderr pipe destroyed right after the spawn, awaited ' +
+      'before the next; spawnSync(bash -c exit 0) when the file loads, then spawnSync(bash -c ' +
+      '"<cli> | head -1") where bash exists; each in a scratch HOME, TMPDIR and cwd with ' +
+      'OPENA2A_TELEMETRY=off, one at a time',
+  },
 };

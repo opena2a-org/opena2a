@@ -22,6 +22,7 @@ import { telemetryHelpLine } from './util/telemetry-help.js';
 import { readContributeChoice } from './util/report-submission.js';
 import { telemetryJson } from './util/telemetry-json.js';
 import { startUsageTelemetry } from './util/usage-gate.js';
+import { installClosedOutputHandling } from './util/closed-output.js';
 import { gray } from './util/colors.js';
 import { wordWrap } from './util/format.js';
 import { trackedCommandName } from './util/tracked-command.js';
@@ -1679,6 +1680,9 @@ export function spawnHackmyagent(args: string[]): Promise<number> {
 // run spawnHmaCheck / spawnHackmyagent under a mocked `node:child_process`
 // (#246) — must not parse argv or dispatch a command.
 if (typeof module !== 'undefined' && require.main === module) {
+  // Before any command runs: a reader that closed stdout or stderr
+  // (`opena2a ... | head -1`) ends neither the command nor its exit code.
+  installClosedOutputHandling();
   main().catch((err) => {
     process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;
