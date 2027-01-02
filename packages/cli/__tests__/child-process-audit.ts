@@ -572,4 +572,13 @@ export const CHILD_PROCESS_AUDIT: Record<string, ChildProcessAuditEntry> = {
       '[--json]) in a scratch HOME, TMPDIR and cwd with OPENA2A_TELEMETRY=off and ' +
       'OPENA2A_ADVISORIES=off, one at a time',
   },
+  'commands/guard-hook-location.test.ts': {
+    shape: 'sync',
+    maxSimultaneousChildren: 1,
+    spawns:
+      'execFileSync(git init | commit | config | worktree add | rev-parse) over scratch ' +
+      'repositories with an empty global git config, and spawnSync(git commit), which runs ' +
+      'the installed hook with SKIP_GUARD_VERIFY=1 so that it starts no CLI; the module under ' +
+      'test runs execFileSync(git rev-parse) on them, one at a time',
+  },
 };
