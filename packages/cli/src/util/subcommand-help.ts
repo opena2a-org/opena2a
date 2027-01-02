@@ -526,7 +526,7 @@ export const IDENTITY_HELP: SubcommandHelpRegistry = {
   },
   check: {
     summary:
-      'Check whether the local capability policy allows a capability. Exits 0 when it is allowed and 1 when it is denied; with --json it exits 0 and the JSON carries the result.',
+      'Check whether the local capability policy allows a capability. Exits 0 when it is allowed and 1 when it is denied; with --json it exits 0 and the JSON carries the result. Every check, allowed or denied, is written to the local audit log.',
     usage: '<capability>',
     options: [
       { flag: '--plugin <plugin>', description: 'Plugin asking for the capability' },

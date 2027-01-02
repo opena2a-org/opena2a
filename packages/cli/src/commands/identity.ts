@@ -1476,6 +1476,21 @@ async function handleCheck(options: IdentityOptions): Promise<number> {
 
     const allowed = aim.checkCapability(capability, options.plugin);
 
+    // Every check is recorded, refused or allowed, before its answer is
+    // printed. A log that cannot be written does not change the answer or
+    // the exit code: one line on stderr says the check is not recorded.
+    try {
+      aim.logEvent({
+        action: 'capability:check',
+        target: capability,
+        result: allowed ? 'allowed' : 'denied',
+        plugin: options.plugin ?? '',
+      });
+    } catch (err) {
+      const reason = printable(err instanceof Error ? err.message : String(err));
+      process.stderr.write(`Audit log not written: the check of ${printable(capability)} is not recorded (${reason})\n`);
+    }
+
     if (isJson) {
       process.stdout.write(JSON.stringify({ capability, allowed, plugin: options.plugin ?? null }, null, 2) + '\n');
       return 0;
