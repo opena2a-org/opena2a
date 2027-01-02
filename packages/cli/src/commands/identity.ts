@@ -37,12 +37,10 @@ import {
  * pasted before it is set, the shell prints the message and runs nothing.
  */
 const SERVER_URL_OPERAND = '"${AIM_SERVER_URL:?set AIM_SERVER_URL to the URL of your AIM server}"';
-const API_KEY_OPERAND = '"${AIM_API_KEY:?set AIM_API_KEY to your API key for that AIM server}"';
 export const IDENTITY_NEXT_STEPS = {
-  connect: `opena2a identity connect ${SERVER_URL_OPERAND} --api-key ${API_KEY_OPERAND}`,
-  connectLocal: `opena2a identity connect localhost:8080 --api-key ${API_KEY_OPERAND}`,
+  connect: `opena2a identity connect ${SERVER_URL_OPERAND}`,
+  connectLocal: 'opena2a identity connect localhost:8080',
   serverFlag: `--server ${SERVER_URL_OPERAND}`,
-  apiKeyFlag: `--api-key ${API_KEY_OPERAND}`,
   logEvent: 'opena2a identity log'
     + ' --action "${AUDIT_ACTION:?set AUDIT_ACTION to the action to record, for example db:read}"'
     + ' --target "${AUDIT_TARGET:?set AUDIT_TARGET to what it acted on, for example customers}"',
@@ -145,7 +143,7 @@ const USAGE = [
   'tag, mcp, activity, suspend, reactivate and revoke act on the agent',
   'connected to the AIM server. Log in first with opena2a login.',
   '',
-  'With OPENA2A_INTERNAL_API_KEY set, each request a command above sends to the',
+  `With ${AIM_API_KEY_ENV} set, each request a command above sends to the`,
   'AIM server it acts on carries that key in the X-API-Key header, beside the',
   'login. The request that renews an expired login does not carry it.',
   'create and connect register the agent with the --api-key key when you type one.',
@@ -618,7 +616,7 @@ async function handleServerCreate(options: IdentityOptions, name: string, isJson
   const { token, apiKey, envKey } = authFor(serverUrl, options);
   if (!token && !apiKey && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
-    process.stderr.write(`Run "opena2a login --server ${serverUrl}" first, or use ${IDENTITY_NEXT_STEPS.apiKeyFlag}\n`);
+    process.stderr.write(`Run "opena2a login --server ${serverUrl}" first, or set ${AIM_API_KEY_ENV} in your environment.\n`);
     return 1;
   }
 
@@ -1350,7 +1348,7 @@ async function handleServerPolicies(options: IdentityOptions): Promise<number> {
   if (!options.apiKey && !accessToken && !envKey) {
     process.stderr.write(`Not logged in to ${serverUrl}.\n`);
     process.stderr.write(`Run: opena2a login --server ${serverUrl}\n`);
-    process.stderr.write(`  or: opena2a identity policy --server ${serverUrl} ${IDENTITY_NEXT_STEPS.apiKeyFlag}\n`);
+    process.stderr.write(`  or: set ${AIM_API_KEY_ENV} and run: opena2a identity policy --server ${serverUrl}\n`);
     return 1;
   }
 

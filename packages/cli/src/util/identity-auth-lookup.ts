@@ -18,19 +18,20 @@ export interface ServerSignIn {
   token?: string;
   apiKey?: string;
   agentId?: string;
-  /** The key in OPENA2A_INTERNAL_API_KEY, when the variable is set. It is kept apart from `apiKey`. */
+  /** The key in AIM_API_KEY, when the variable is set. It is kept apart from `apiKey`. */
   envKey?: string;
 }
 
 /** The environment variable identity server commands read an AIM API key from. */
-export const AIM_API_KEY_ENV = 'OPENA2A_INTERNAL_API_KEY';
+export const AIM_API_KEY_ENV = 'AIM_API_KEY';
+export const AIM_INTERNAL_API_KEY_ENV = 'OPENA2A_INTERNAL_API_KEY';
 
-/** OPENA2A_INTERNAL_API_KEY is set to a value that cannot be a request header. */
+/** An environment API key is set to a value that cannot be a request header. */
 export class UnusableEnvApiKeyError extends Error {
-  constructor() {
+  constructor(envName: string = AIM_API_KEY_ENV) {
     // The message names the variable and never its value.
     super(
-      `${AIM_API_KEY_ENV} cannot be sent: its value holds a space, a control character or a non-ASCII character. ` +
+      `${envName} cannot be sent: its value holds a space, a control character or a non-ASCII character. ` +
         'Set it to the key alone, or unset it.',
     );
     this.name = 'UnusableEnvApiKeyError';
@@ -38,18 +39,22 @@ export class UnusableEnvApiKeyError extends Error {
 }
 
 /**
- * The AIM API key in OPENA2A_INTERNAL_API_KEY, without the whitespace around
- * it. Undefined when the variable is unset or blank. A value that is not
- * printable ASCII without spaces throws UnusableEnvApiKeyError: it could not
- * be sent as a header value, so it is refused here. Everything in this file
- * that leads to a request calls this first: `authFor` before a command's own
- * requests, `refreshExpiredLogin` before the renewal of an expired login.
+ * The AIM API key in AIM_API_KEY (or OPENA2A_INTERNAL_API_KEY as fallback),
+ * without the whitespace around it. Undefined when both variables are unset
+ * or blank. A value that is not printable ASCII without spaces throws
+ * UnusableEnvApiKeyError: it could not be sent as a header value, so it is
+ * refused here. Everything in this file that leads to a request calls this
+ * first: `authFor` before a command's own requests, `refreshExpiredLogin`
+ * before the renewal of an expired login.
  */
 export function envApiKey(): string | undefined {
-  const value = process.env[AIM_API_KEY_ENV]?.trim();
-  if (!value) return undefined;
-  if (!/^[\x21-\x7e]+$/.test(value)) throw new UnusableEnvApiKeyError();
-  return value;
+  for (const envName of [AIM_API_KEY_ENV, AIM_INTERNAL_API_KEY_ENV]) {
+    const value = process.env[envName]?.trim();
+    if (!value) continue;
+    if (!/^[\x21-\x7e]+$/.test(value)) throw new UnusableEnvApiKeyError(envName);
+    return value;
+  }
+  return undefined;
 }
 
 /** The origin of a server URL or --server value, or undefined when it is not an http(s) URL. */
@@ -80,7 +85,7 @@ export interface TypedApiKey {
  * expired gives the token before a token kept with the agent connection,
  * which is a copy that is not refreshed. A key typed with --api-key replaces
  * the stored key for the server typed with it, or, typed without --server,
- * for the server the command sends to. The key in OPENA2A_INTERNAL_API_KEY
+ * for the server the command sends to. The key in AIM_API_KEY
  * is returned apart from both, as `envKey`: it is not stored for any server,
  * and it goes to the server the command sends to.
  */
@@ -122,7 +127,7 @@ export function storedServerUrl(): string | undefined {
  * Returns true if the login is now valid (was valid or refreshed), false otherwise.
  *
  * The refresh request carries the refresh token alone. The key in
- * OPENA2A_INTERNAL_API_KEY is never sent with it: the server that issued the
+ * AIM_API_KEY is never sent with it: the server that issued the
  * login need not be the one the command acts on, and the key goes only there.
  * The variable is still read before the request, so a value that cannot be a
  * header throws UnusableEnvApiKeyError and nothing is sent.

@@ -48,6 +48,7 @@ describe('identity create --type', () => {
   let stderr: string;
   let savedHome: string | undefined;
   let savedEnvKey: string | undefined;
+  let savedAimKey: string | undefined;
 
   async function run(options: IdentityOptions): Promise<{ code: number; out: string; err: string }> {
     stdout = '';
@@ -66,6 +67,8 @@ describe('identity create --type', () => {
     process.env.OPENA2A_HOME = home;
     savedEnvKey = process.env.OPENA2A_INTERNAL_API_KEY;
     delete process.env.OPENA2A_INTERNAL_API_KEY;
+    savedAimKey = process.env.AIM_API_KEY;
+    delete process.env.AIM_API_KEY;
     state.saved.length = 0;
     stdout = '';
     stderr = '';
@@ -85,6 +88,8 @@ describe('identity create --type', () => {
     else process.env.OPENA2A_HOME = savedHome;
     if (savedEnvKey === undefined) delete process.env.OPENA2A_INTERNAL_API_KEY;
     else process.env.OPENA2A_INTERNAL_API_KEY = savedEnvKey;
+    if (savedAimKey === undefined) delete process.env.AIM_API_KEY;
+    else process.env.AIM_API_KEY = savedAimKey;
     fs.rmSync(home, { recursive: true, force: true });
   });
 

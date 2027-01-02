@@ -45,7 +45,9 @@ describe('login --ci', () => {
     expect(code).toBe(1);
     const text = errs.join('\n');
     expect(text).toMatch(/--ci/);
-    expect(text).toMatch(/--api-key/);
+    expect(text).toMatch(/AIM_API_KEY/);
+    expect(text).toMatch(/opena2a identity list --server cloud/);
+    expect(text).not.toMatch(/--api-key/);
     // Must NOT have entered the device-code poll.
     expect(text).not.toMatch(/Waiting for authentication/);
   });
@@ -61,6 +63,8 @@ describe('login --ci', () => {
     expect(code).toBe(1);
     const parsed = JSON.parse(logs[logs.length - 1]);
     expect(parsed.error).toBe('interactive_required');
+    expect(parsed.message).toContain('AIM_API_KEY');
+    expect(parsed.message).not.toContain('--api-key');
   });
 
   it('completes promptly (no network poll) in --ci mode', async () => {
