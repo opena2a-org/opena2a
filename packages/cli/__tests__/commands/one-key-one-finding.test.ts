@@ -58,7 +58,7 @@ vi.mock('secretless-ai', async (importOriginal) => {
 
 import { protect, type ProtectOptions } from '../../src/commands/protect.js';
 import { scanMcpCredentials, loadMcpScanCatalog } from '../../src/util/ai-config.js';
-import { quickCredentialScan } from '../../src/util/credential-patterns.js';
+import { quickCredentialScan, localFindingHolding, type CredentialMatch } from '../../src/util/credential-patterns.js';
 
 /** The leading span the catalog entry takes: the prefix and 24 letters and digits. */
 const KEY_HEAD = ['sk-', 'proj-', 'Qw7Rt2Yp9Lm4', 'Xc6Vb1Nz8Hk3'].join('');
@@ -68,6 +68,11 @@ const KEY = [KEY_HEAD, '-', 'Jd5Fg0Sa7Pq2', '_', 'Mw4Eb9Tu6Ri1'].join('');
 const KEY_OTHER = ['sk-', 'proj-', 'Zp3Kd8Vn5Wq1', 'Gh6Ts0Lx2Bm9', '-', 'Ry4Cf7Ju1Eo5', '_', 'Na8Ik3Qb6Wd0'].join('');
 /** A value a local pattern knows whole. */
 const LOCAL = ['AKIA', 'Q7ZM2XK9', 'RT4WN8PB'].join('');
+/** A value of the first local pattern, which the MCP scan takes before any other of an env value. */
+const FIRST_LOCAL = ['sk-', 'ant-', 'api03-', 'Hy6Tg3Rf9Ed2Ws5Qa8Zx1Cv4'].join('');
+/** A token only the catalog knows, and the same token with a tail the catalog entry does not take. */
+const TOKEN = ['gho_', 'R4tY8uIo2pAs6dFg0hJk3lZx7cVb5nMq1wEr'].join('');
+const TOKEN_WITH_TAIL = [TOKEN, '-', 'v2'].join('');
 /** A different credential, of the payment category: only the catalog knows it. */
 const PAYMENT = ['sk_', 'live_', 'aBcdEfGhIjKlMnOpQrStUvWx'].join('');
 
@@ -223,10 +228,81 @@ describe('one key with a longer local span and a shorter catalog span, in .mcp.j
     expect(found.map(m => m.value)).toEqual([KEY]);
   });
 
+  it('is still reported, in part, when the one local match of its env value is another key', async () => {
+    // The MCP scan takes one local match per env value, of the first pattern
+    // that has one: the other key. No local finding holds this key, so the
+    // catalog match is not dropped and the key is not lost.
+    writeConfig(`${FIRST_LOCAL} ${KEY}`);
+    const found = scanMcpCredentials(project, await loadMcpScanCatalog());
+    expect(found.map(m => [m.findingId, m.value])).toEqual([
+      ['CRED-001', FIRST_LOCAL],
+      ['CRED-CAT-openai-proj', KEY_HEAD],
+    ]);
+  });
+
   it('two such keys in two servers are two findings', async () => {
     writeConfig(KEY, KEY_OTHER);
     const found = scanMcpCredentials(project, await loadMcpScanCatalog());
     expect(found.map(m => m.value)).toEqual([KEY, KEY_OTHER]);
+  });
+});
+
+describe('a token that is a part of the value a generic assignment holds', () => {
+  it('is one finding, with the severity of the catalog entry and not the lower local one', async () => {
+    writeSource(`const api_key = ${JSON.stringify(TOKEN_WITH_TAIL)};`);
+    const found = await quickCredentialScan(project);
+    expect(found.map(m => [m.findingId, m.value, m.severity])).toEqual([['CRED-004', TOKEN_WITH_TAIL, 'high']]);
+  });
+
+  it('is replaced whole by protect, which leaves none not replaced', async () => {
+    const file = writeSource(`const api_key = ${JSON.stringify(TOKEN_WITH_TAIL)};`);
+    const { report } = await runProtect();
+    expect(report.totalFound).toBe(1);
+    expect(report.migrated).toBe(1);
+    expect(report.results.filter(r => !r.replaced)).toEqual([]);
+    expect(report.verificationPassed).toBe(true);
+    const name = report.results[0].credential.envVar;
+    expect([...store.held.entries()]).toEqual([[name, TOKEN_WITH_TAIL]]);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(`const api_key = process.env.${name};\n`);
+  });
+
+  it('is its own finding on a line where no local pattern takes the value', async () => {
+    // No name a local pattern knows stands before the value: only the catalog matches.
+    writeSource(`const handle = ${JSON.stringify(TOKEN_WITH_TAIL)};`);
+    const found = await quickCredentialScan(project);
+    expect(found.map(m => [m.findingId, m.value])).toEqual([['CRED-CAT-github-oauth', TOKEN]]);
+  });
+});
+
+describe('the rule: a local finding holds a catalog value that is a part of its value', () => {
+  const file = '/x/app.js';
+  const finding = (findingId: string, value: string, filePath = file): CredentialMatch =>
+    ({ value, filePath, line: 1, findingId, envVar: 'NAME', severity: 'critical', title: 'A key' });
+
+  it('holds it when a local pattern takes that value from the line', () => {
+    const held = finding('CRED-002', KEY);
+    expect(localFindingHolding(KEY_HEAD, `connect("${KEY}")`, file, [held])).toBe(held);
+  });
+
+  it('holds nothing when the line has no local match of the finding\'s value', () => {
+    // The finding is of another line; this line holds the shorter value alone.
+    expect(localFindingHolding(KEY_HEAD, `connect("${KEY_HEAD}")`, file, [finding('CRED-002', KEY)])).toBeUndefined();
+  });
+
+  it('holds nothing when the local match of the line is no finding', () => {
+    // The local pass dropped it (a published example, an env-var reference).
+    expect(localFindingHolding(KEY_HEAD, `connect("${KEY}")`, file, [])).toBeUndefined();
+  });
+
+  it('holds nothing across files, and a catalog finding holds nothing', () => {
+    const line = `connect("${KEY}")`;
+    expect(localFindingHolding(KEY_HEAD, line, file, [finding('CRED-002', KEY, '/x/other.js')])).toBeUndefined();
+    expect(localFindingHolding(KEY_HEAD, line, file, [finding('CRED-CAT-openai-proj', KEY)])).toBeUndefined();
+  });
+
+  it('holds nothing for a value that is no part of the finding\'s value', () => {
+    const line = `connect("${KEY}", "${PAYMENT}")`;
+    expect(localFindingHolding(PAYMENT, line, file, [finding('CRED-002', KEY)])).toBeUndefined();
   });
 });
 

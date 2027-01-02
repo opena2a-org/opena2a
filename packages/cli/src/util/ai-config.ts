@@ -141,8 +141,11 @@ interface EnvValueMatch {
  * BREADTH_DETECT_IDS through collectCatalogMatches. A local match whose value
  * isSuppressedCredentialValue drops (a published example) is not reported, a
  * catalog match its allowlist knows is not reported, and a value `seen`
- * already holds for this file is reported once. The matches are added to
- * `matches` and returned; their `line` is 1, the caller places them.
+ * already holds for this file is reported once. A catalog match that is a
+ * part of the local match of this env value is not reported: the local match
+ * stands for the whole credential (localFindingHolding, the rule the source
+ * walk uses for a line). The matches are added to `matches` and returned;
+ * their `line` is 1, the caller places them.
  */
 function matchEnvValue(
   strVal: string,
@@ -180,7 +183,8 @@ function matchEnvValue(
     }
   }
 
-  // The catalog pass, deduplicated against the local match by `seen`.
+  // The catalog pass, deduplicated against the local match by `seen` and by
+  // the local match holding the catalog value as a part.
   const before = matches.length;
   collectCatalogMatches([strVal], filePath, options.catalog ?? [], options.isKnownExample ?? null, seen, matches);
   for (const match of matches.slice(before)) found.push({ match, local: null });
